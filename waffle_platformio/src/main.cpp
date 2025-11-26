@@ -13,7 +13,7 @@
 #include <stdio.h>
 
 #include "UIHandler.h"
-// #include "radioHandler.h"
+#include "radioHandler.h"
 
 #include "config.h"
 
@@ -52,7 +52,7 @@ UIHandler uiHandler(PIN_SDA, PIN_SCL);
 UIHandler uiHandler(MOSI, SCK, LCD_CS, LCD_DC, LCD_RST, LCD_BACKLIGHT);
 #endif
 
-// radioHandler sxradio(LORA_SCK, LORA_MISO, LORA_MOSI, LORA_SS, LORA_DIO0, LORA_DIO1, LORA_DIO2, LORA_RST);
+radioHandler sxradio(SCK, MISO, MOSI, LORA_SS, LORA_DIO0, LORA_DIO1, LORA_DIO2, LORA_RST);
 
 esp_vfs_spiffs_conf_t config = {
     .base_path              = "/spiffs",

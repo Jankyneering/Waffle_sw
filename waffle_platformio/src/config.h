@@ -1,8 +1,8 @@
 #define CODE_REV "    dev    "
 
 // Variables for radio
-#define offset 0.0035           // device specific, in MHz. See README.md for more information on the matter.
-#define frequency 439.98750     // Operational frequency
+#define OFFSET 0.0035           // device specific, in MHz. See README.md for more information on the matter.
+#define FREQUENCY 439.98750     // Operational frequency
 #define RSSI_DECAY 600          // Decay of the RSSI value in seconds
 #define BACKLIGHT_SLEEP_TIME 10 // Time in seconds before the backlight goes off
 #define DISPLAY_SLEEP_TIME 30   // Time in seconds before the display goes to sleep
@@ -49,11 +49,18 @@
 #define PIN_SCL 36
 
 #define MOSI 11
+#define MISO 13
 #define SCK 12
 #define LCD_CS 18
 #define LCD_DC 21
 #define LCD_RST 16
 #define LCD_BACKLIGHT 17
+
+#define LORA_SS 10
+#define LORA_DIO0 7
+#define LORA_DIO1 6
+#define LORA_DIO2 8
+#define LORA_RST 9
 
 #define LED GPIO_NUM_5
 #define UP GPIO_NUM_13
