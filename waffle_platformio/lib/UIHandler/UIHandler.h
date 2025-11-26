@@ -54,9 +54,9 @@ private:
     esp_log_level_t _LOG_LEVEL;
     const char *_code_rev;
     int _menu;
-    int _menuAmount = 3;
-    int _redrawFlag = 0;
-    bool _gotXTIME  = false;
+    int _menuAmount       = 3;
+    int _redrawFlag       = 0;
+    bool _gotXTIME        = false;
     bool _BACKLIGHT_STATE = true;
     void drawRSSIbars(u8g2_t _u8g2, u8g2_uint_t x, u8g2_uint_t y, int rssi);
     void createMenuBar(u8g2_t _u8g2, const char *title);
