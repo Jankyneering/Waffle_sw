@@ -81,9 +81,10 @@
 #define LCD_RST 16
 #define LCD_BACKLIGHT 17
 
-// Radio SPI host: ST7567 display uses SPI2_HOST (hardcoded in u8g2 HAL),
-// so radio must use SPI3_HOST to avoid bus conflict
-#define LORA_SPI_HOST SPI3_HOST
+// Radio SPI host: shares SPI2_HOST with the ST7567 display.
+// The bus is initialized once in app_main() with all pins (including MISO).
+// Both display and radio add their devices to the existing bus.
+#define LORA_SPI_HOST SPI2_HOST
 
 // Shared SPI pins (shares SCK/MOSI with LCD, separate CS)
 #define LORA_SCK  12

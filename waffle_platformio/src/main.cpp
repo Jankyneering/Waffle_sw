@@ -592,6 +592,29 @@ void app_main() {
     readConfig(CALLSIGN, &XTIME_ADDRESS, ADDRESSES);
     dumpMessages();
 
+#if defined(S3MINI) && defined(ST7567)
+    // --- Initialize shared SPI bus for both display (ST7567) and radio ---
+    // The display doesn't use MISO, but the radio does. Initialize the bus
+    // once with all pins so both devices can share it. Each device adds
+    // itself to the bus with its own CS pin.
+    {
+        spi_bus_config_t sharedBus = {};
+        sharedBus.sclk_io_num   = SCK;       // 12 (shared with display)
+        sharedBus.mosi_io_num   = MOSI;      // 11 (shared with display)
+        sharedBus.miso_io_num   = LORA_MISO; // 37 (radio only, display ignores)
+        sharedBus.quadwp_io_num = -1;
+        sharedBus.quadhd_io_num = -1;
+        sharedBus.max_transfer_sz = 512;
+        esp_err_t ret = spi_bus_initialize(SPI2_HOST, &sharedBus, SPI_DMA_CH_AUTO);
+        if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
+            ESP_LOGE(TAG_MAIN, "Shared SPI bus init failed: %d", ret);
+        } else {
+            ESP_LOGI(TAG_MAIN, "Shared SPI bus initialized (SCK=%d MOSI=%d MISO=%d)",
+                     SCK, MOSI, LORA_MISO);
+        }
+    }
+#endif
+
     uiHandler.init(CALLSIGN, TAG_UI, CODE_REV, ESP_LOG_WARN);
     uiHandler.splashScreen();
 
