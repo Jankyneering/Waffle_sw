@@ -181,7 +181,7 @@ void setTime(const char *msg) {
     }
 
     // Format: "XTIME=HHMM DDMM YY" -> "XTIME=HHMMDDMMYY"
-    struct tm tm = {0};
+    struct tm tm = {};
     tm.tm_year   = 2000 + (msg[14] - '0') * 10 + (msg[15] - '0') - 1900;
     tm.tm_mon    = (msg[12] - '0') * 10 + (msg[13] - '0') - 1;
     tm.tm_mday   = (msg[10] - '0') * 10 + (msg[11] - '0');
@@ -520,7 +520,9 @@ void vSerialTask(void *pvParameters) {
         .parity    = UART_PARITY_DISABLE,
         .stop_bits = UART_STOP_BITS_1,
         .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
+        .rx_flow_ctrl_thresh = 0,
         .source_clk = UART_SCLK_DEFAULT,
+        .flags = 0,
     };
 
     uart_driver_install(UART_NUM, UART_BUF_SIZE * 2, UART_BUF_SIZE * 2, 0, NULL, 0);
