@@ -56,7 +56,7 @@ private:
     const char *_code_rev    = "";
     int _menu                = 0;
     int _menuAmount          = 3;
-    volatile int _redrawFlag = 0;
+    int _redrawFlag = 0;
     bool _gotXTIME           = false;
     bool _BACKLIGHT_STATE    = true;
     void drawRSSIbars(u8g2_t *_u8g2, u8g2_uint_t x, u8g2_uint_t y, int rssi);

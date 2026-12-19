@@ -123,7 +123,7 @@ static const char *TAG = "SX1278";
 radioHandler::radioHandler(int pin_sck, int pin_miso, int pin_mosi, int pin_cs,
                            int pin_dio0, int pin_rst)
     : _pin_sck(pin_sck), _pin_miso(pin_miso), _pin_mosi(pin_mosi),
-      _pin_cs(pin_cs), _pin_dio0(pin_dio0), _pin_rst(pin_rst),
+      _pin_cs(pin_cs), _pin_rst(pin_rst), _pin_dio0(pin_dio0),
       _spi(nullptr), _spiMutex(nullptr), _irqSemaphore(nullptr),
       _tag(TAG), _frequency(0), _rxActive(false), _lastRSSI(-180),
       _msgQueue(nullptr), _currentAddress(0), _msgLen(0),
