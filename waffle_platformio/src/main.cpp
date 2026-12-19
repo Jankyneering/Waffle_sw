@@ -46,6 +46,10 @@ static volatile bool btnOkPending   = false;
 static volatile bool btnDownPending = false;
 static volatile bool displayReady   = false;
 
+// Serial output mutex: allows UI task and radio task to push events
+// without interleaving bytes with the serial command task
+static SemaphoreHandle_t serialMutex = NULL;
+
 char CALLSIGN[32] = "N0CALL";
 int XTIME_ADDRESS = 208;
 int ADDRESSES[10][2];
@@ -261,6 +265,10 @@ void vUITask(void *pvParameters) {
             uiHandler.redraw();
             uiHandler.backlight(1);
             uiHandler.sleepFlag ? uiHandler.sleep() : uiHandler.wake();
+            // Push screen update notification to web tool (if connected)
+            if (displayReady) {
+                serialWrite("EVT:SCREEN\n", 11);
+            }
         }
 
         // --- RSSI update ---
@@ -292,6 +300,9 @@ void vUITask(void *pvParameters) {
         gettimeofday(&tv, NULL);
         if (tv.tv_sec % 60 == 0) {
             uiHandler.redraw();
+            if (displayReady) {
+                serialWrite("EVT:SCREEN\n", 11);
+            }
         }
 
         vTaskDelay(pdMS_TO_TICKS(50));
@@ -349,6 +360,14 @@ void vRadioTask(void *pvParameters) {
                         snprintf(fullMessage, sizeof(fullMessage), "%d: %s", address, message);
                         newMessage = true;
 
+                        // Push message event to web tool (if connected)
+                        {
+                            char evtBuf[320];
+                            int evtLen = snprintf(evtBuf, sizeof(evtBuf),
+                                "EVT:MSG,%d,%d,%s\n", address, RSSI, message);
+                            serialWrite(evtBuf, evtLen);
+                        }
+
                         FILE *f = fopen("/spiffs/messages.csv", "a");
                         if (f != NULL) {
                             fprintf(f, "%d,%s,%d\n", address, message, RSSI);
@@ -391,10 +410,16 @@ static void IRAM_ATTR gpio_isr_handler(void *arg) {
 #define SERIAL_CMD_MAX 512
 
 // Serial output helper: writes to stdout (routes to USB-JTAG on S3 Mini,
-// UART0/CP2102 on TTGO).
+// UART0/CP2102 on TTGO). Thread-safe via mutex when available.
 static void serialWrite(const char *data, size_t len) {
+    if (serialMutex != NULL) {
+        xSemaphoreTake(serialMutex, portMAX_DELAY);
+    }
     fwrite(data, 1, len, stdout);
     fflush(stdout);
+    if (serialMutex != NULL) {
+        xSemaphoreGive(serialMutex);
+    }
 }
 
 static void saveConfig() {
@@ -603,6 +628,9 @@ void vSerialTask(void *pvParameters) {
 }
 
 void app_main() {
+    // Create serial mutex before any task can write to stdout
+    serialMutex = xSemaphoreCreateMutex();
+
     // --- Start serial task FIRST so we always have debug connectivity,
     // even if display/radio/SPIFFS init blocks or fails ---
     xTaskCreate(vSerialTask, "SerialTask", 4096, NULL, SerialTaskPriority, NULL);
