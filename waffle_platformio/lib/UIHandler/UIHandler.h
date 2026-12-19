@@ -7,11 +7,12 @@
 
 #include "esp_log.h"
 #include "u8g2.h"
-#include <list>
 #include <stdio.h>
 #include <string.h>
 
 #include "config.h"
+
+#define UI_MESSAGE_MAX 128
 
 class UIHandler {
 public:
@@ -31,38 +32,38 @@ public:
     int getRedrawFlag();
     void setRSSI(int rssi);
     void setXTIME(bool xtime);
-    int displayMessage(char message[32]);
+    int displayMessage(const char *message);
     void setNewMessage(bool newMessage);
     void upButton(void *arg);
     void okButton(void *arg);
     void downButton(void *arg);
 
-    bool sleepFlag = 0;
+    bool sleepFlag = false;
 
 private:
-    int _PIN_SDA;
-    int _PIN_SCL;
-    int _PIN_MOSI;
-    int _PIN_SCK;
-    int _PIN_CS;
-    int _PIN_DC;
-    int _PIN_RESET;
-    int _PIN_BACKLIGHT;
-    char *_callsign;
+    int _PIN_SDA       = -1;
+    int _PIN_SCL       = -1;
+    int _PIN_MOSI      = -1;
+    int _PIN_SCK       = -1;
+    int _PIN_CS        = -1;
+    int _PIN_DC        = -1;
+    int _PIN_RESET     = -1;
+    int _PIN_BACKLIGHT = -1;
+    char *_callsign    = nullptr;
     u8g2_t u8g2;
-    const char *TAG_UI;
-    esp_log_level_t _LOG_LEVEL;
-    const char *_code_rev;
-    int _menu;
-    int _menuAmount = 3;
-    int _redrawFlag = 0;
-    bool _gotXTIME  = false;
-    bool _BACKLIGHT_STATE = true;
-    void drawRSSIbars(u8g2_t _u8g2, u8g2_uint_t x, u8g2_uint_t y, int rssi);
-    void createMenuBar(u8g2_t _u8g2, const char *title);
-    int _rssi         = -180;
-    char _message[32] = "No message";
-    bool _newMessage  = 0;
+    const char *TAG_UI       = "UI";
+    esp_log_level_t _LOG_LEVEL = ESP_LOG_INFO;
+    const char *_code_rev    = "";
+    int _menu                = 0;
+    int _menuAmount          = 3;
+    volatile int _redrawFlag = 0;
+    bool _gotXTIME           = false;
+    bool _BACKLIGHT_STATE    = true;
+    void drawRSSIbars(u8g2_t *_u8g2, u8g2_uint_t x, u8g2_uint_t y, int rssi);
+    void createMenuBar(u8g2_t *_u8g2, const char *title);
+    int _rssi                              = -180;
+    char _message[UI_MESSAGE_MAX]          = "No message";
+    bool _newMessage                       = false;
 };
 
 #endif

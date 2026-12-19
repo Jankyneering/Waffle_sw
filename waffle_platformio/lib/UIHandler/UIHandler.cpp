@@ -7,18 +7,16 @@
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-#include <fstream>
 #include <sdkconfig.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/time.h>
 
 #include "UIHandler.h"
 #include "graphics.h"
 
 #define SCREEN_WIDTH 128
 #define SCREEN_HEIGHT 64
-
-const int menuAmount = 3;
 
 UIHandler::UIHandler(int pin_sda, int pin_scl) {
     _PIN_SDA = pin_sda;
@@ -38,7 +36,7 @@ UIHandler::~UIHandler() {
     ESP_LOGI(TAG_UI, "Destroying UIHandler");
 }
 
-int UIHandler::init(char *callsign, const char *tag, const char *code_rev, esp_log_level_t log_level = ESP_LOG_INFO) {
+int UIHandler::init(char *callsign, const char *tag, const char *code_rev, esp_log_level_t log_level) {
     _callsign  = callsign;
     TAG_UI     = tag;
     _LOG_LEVEL = log_level;
@@ -53,9 +51,8 @@ int UIHandler::init(char *callsign, const char *tag, const char *code_rev, esp_l
     u8g2_esp32_hal_init(u8g2_esp32_hal);
     u8g2_Setup_ssd1306_i2c_128x64_noname_f(
         &u8g2, U8G2_R0,
-        // u8x8_byte_sw_i2c,
         u8g2_esp32_i2c_byte_cb,
-        u8g2_esp32_gpio_and_delay_cb); // init u8g2 structure
+        u8g2_esp32_gpio_and_delay_cb);
     u8x8_SetI2CAddress(&u8g2.u8x8, 0x3c);
 #endif
 
@@ -68,16 +65,14 @@ int UIHandler::init(char *callsign, const char *tag, const char *code_rev, esp_l
     u8g2_esp32_hal_init(u8g2_esp32_hal);
     u8g2_Setup_st7567_enh_dg128064i_f(
         &u8g2, U8G2_R0,
-        // u8x8_byte_3wire_sw_spi,
         u8g2_esp32_spi_byte_cb,
-        u8g2_esp32_gpio_and_delay_cb); // init u8g2 structure
+        u8g2_esp32_gpio_and_delay_cb);
 
     gpio_set_direction((gpio_num_t)_PIN_BACKLIGHT, GPIO_MODE_OUTPUT);
 #endif
 
     ESP_LOGI(TAG_UI, "u8g2_InitDisplay");
-    u8g2_InitDisplay(&u8g2); // send init sequence to the display, display
-                             // is in sleep mode after this,
+    u8g2_InitDisplay(&u8g2);
 
 #ifdef ST7567
     u8g2_SetFlipMode(&u8g2, 1);
@@ -85,7 +80,6 @@ int UIHandler::init(char *callsign, const char *tag, const char *code_rev, esp_l
 #endif
 
     UIHandler::wake();
-
     return 0;
 }
 
@@ -111,10 +105,9 @@ int UIHandler::wake() {
 
 int UIHandler::backlight(bool state) {
 #ifdef ST7567
-    ESP_LOGI(TAG_UI, "Setting backlight to %d", state);
     _BACKLIGHT_STATE = state;
     gpio_set_level((gpio_num_t)_PIN_BACKLIGHT, state);
-#elif SSD1306
+#elif defined(SSD1306)
     ESP_LOGW(TAG_UI, "No backlight on SSD1306 display");
 #endif
     return 0;
@@ -125,13 +118,11 @@ int UIHandler::getBacklightState() {
 }
 
 int UIHandler::redraw() {
-    ESP_LOGI(TAG_UI, "Redrawing UI");
     showMenu(_menu);
     return 0;
 }
 
 int UIHandler::blankScreen() {
-    ESP_LOGI(TAG_UI, "Blanking screen");
     u8g2_ClearBuffer(&u8g2);
     u8g2_SendBuffer(&u8g2);
     return 0;
@@ -139,209 +130,135 @@ int UIHandler::blankScreen() {
 
 int UIHandler::splashScreen() {
     ESP_LOGI(TAG_UI, "Displaying splash screen");
-    ESP_LOGI(TAG_UI, "u8g2_ClearBuffer");
     u8g2_ClearBuffer(&u8g2);
 
-    // ESP_LOGI(TAG_UI, "u8g2_DrawBitmap");
-    // u8g2_DrawBitmap(&u8g2, 0, 40, 128 / 8, 20, fredcorp_logo);
-    // ESP_LOGI(TAG_UI, "u8g2_DrawBitmap");
-    // u8g2_DrawBitmap(&u8g2, 32, 4, 8, 54, wednesday_logo);
-
-    // ESP_LOGI(TAG_UI, "u8g2_SetFont");
-    // u8g2_SetFont(&u8g2, u8g2_font_pxplusibmvga9_t_all);
-    // ESP_LOGI(TAG_UI, "u8g2_DrawStr");
-    // u8g2_DrawStr(&u8g2, 18, 30, "fredcorp.cc");
-
-    ESP_LOGI(TAG_UI, "u8g2_DrawBitmap");
 #ifdef RELEASE
     u8g2_DrawBitmap(&u8g2, 0, 0, 8, 54, waffle_logo);
-#elif DEBUG
+#elif defined(DEBUG)
     u8g2_DrawBitmap(&u8g2, 0, 0, 8, 54, wednesday_logo);
 #endif
-    ESP_LOGI(TAG_UI, "u8g2_SetFont");
+
     u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
-    ESP_LOGI(TAG_UI, "u8g2_DrawStr");
     u8g2_DrawStr(&u8g2, 0, 64, _code_rev);
     u8g2_DrawStr(&u8g2, 72, 16, "Waffle");
-    u8g2_DrawStr(&u8g2, 72, 28, "POGSAG");
+    u8g2_DrawStr(&u8g2, 72, 28, "POCSAG");
     u8g2_DrawStr(&u8g2, 72, 44, _callsign);
+
     char resetReason[32];
     esp_reset_reason_t reset_reason = esp_reset_reason();
-    ESP_LOGI(TAG_UI, "Reset reason: %d", reset_reason);
     switch (reset_reason) {
-    case ESP_RST_UNKNOWN:
-        strcpy(resetReason, "Unknown");
-        break;
-    case ESP_RST_POWERON:
-        strcpy(resetReason, "Power on");
-        break;
-    case ESP_RST_EXT:
-        strcpy(resetReason, "External");
-        break;
-    case ESP_RST_SW:
-        strcpy(resetReason, "Software");
-        break;
-    case ESP_RST_PANIC:
-        strcpy(resetReason, "Panic");
-        break;
-    case ESP_RST_INT_WDT:
-        strcpy(resetReason, "Watchdog");
-        break;
-    case ESP_RST_TASK_WDT:
-        strcpy(resetReason, "TWatchdog");
-        break;
-    case ESP_RST_WDT:
-        strcpy(resetReason, "Watchdog");
-        break;
-    case ESP_RST_DEEPSLEEP:
-        strcpy(resetReason, "Deep sleep");
-        break;
-    case ESP_RST_BROWNOUT:
-        strcpy(resetReason, "Brownout");
-        break;
-    case ESP_RST_SDIO:
-        strcpy(resetReason, "SDIO");
-        break;
-    case ESP_RST_JTAG:
-        strcpy(resetReason, "JTAG");
-        break;
-    case ESP_RST_USB:
-        strcpy(resetReason, "USB");
-        break;
-    case ESP_RST_EFUSE:
-        strcpy(resetReason, "EFUSE");
-        break;
-    case ESP_RST_PWR_GLITCH:
-        strcpy(resetReason, "Power glitch");
-        break;
-    case ESP_RST_CPU_LOCKUP:
-        strcpy(resetReason, "CPU lockup");
-        break;
+    case ESP_RST_UNKNOWN:    strcpy(resetReason, "Unknown"); break;
+    case ESP_RST_POWERON:    strcpy(resetReason, "Power on"); break;
+    case ESP_RST_EXT:        strcpy(resetReason, "External"); break;
+    case ESP_RST_SW:         strcpy(resetReason, "Software"); break;
+    case ESP_RST_PANIC:      strcpy(resetReason, "Panic"); break;
+    case ESP_RST_INT_WDT:    strcpy(resetReason, "Int Watchdog"); break;
+    case ESP_RST_TASK_WDT:   strcpy(resetReason, "Task Watchdog"); break;
+    case ESP_RST_WDT:        strcpy(resetReason, "Watchdog"); break;
+    case ESP_RST_DEEPSLEEP:  strcpy(resetReason, "Deep sleep"); break;
+    case ESP_RST_BROWNOUT:   strcpy(resetReason, "Brownout"); break;
+    case ESP_RST_SDIO:       strcpy(resetReason, "SDIO"); break;
+    case ESP_RST_JTAG:       strcpy(resetReason, "JTAG"); break;
+    case ESP_RST_USB:        strcpy(resetReason, "USB"); break;
+    case ESP_RST_EFUSE:      strcpy(resetReason, "EFUSE"); break;
+    case ESP_RST_PWR_GLITCH: strcpy(resetReason, "Power glitch"); break;
+    case ESP_RST_CPU_LOCKUP: strcpy(resetReason, "CPU lockup"); break;
+    default:                 strcpy(resetReason, "Unknown"); break;
     }
 
     u8g2_DrawStr(&u8g2, 72, 56, resetReason);
-
-    ESP_LOGI(TAG_UI, "u8g2_SendBuffer");
     u8g2_SendBuffer(&u8g2);
-
-    // ESP_LOGI(TAG_UI, "All done!");
-
     return 0;
 }
 
 void UIHandler::setRSSI(int rssi) {
     _rssi = rssi;
-    redraw();
+    _redrawFlag++;
 }
 
 void UIHandler::setXTIME(bool xtime) {
     _gotXTIME = xtime;
-    redraw();
+    _redrawFlag++;
 }
 
-int UIHandler::displayMessage(char message[32]) {
-    // constrains message to 32 characters
-    strncpy(_message, message, 32);
-    showMenu(0);
+int UIHandler::displayMessage(const char *message) {
+    strncpy(_message, message, UI_MESSAGE_MAX - 1);
+    _message[UI_MESSAGE_MAX - 1] = '\0';
+    _redrawFlag++;
     return 0;
 }
 
 void UIHandler::setNewMessage(bool newMessage) {
     _newMessage = newMessage;
-    redraw();
+    _redrawFlag++;
 }
 
-void UIHandler::drawRSSIbars(u8g2_t _u8g2, u8g2_uint_t x, u8g2_uint_t y, int rssi) {
-    switch (rssi) {
-    case -200 ... - 175:
-        u8g2_DrawBox(&_u8g2, x, y + 8, 3, 1);
-        u8g2_DrawBox(&_u8g2, x + 4, y + 8, 3, 1);
-        u8g2_DrawBox(&_u8g2, x + 8, y + 8, 3, 1);
-        u8g2_DrawBox(&_u8g2, x + 12, y + 8, 3, 1);
-        break;
-    case -174 ... - 151:
-        u8g2_DrawBox(&_u8g2, x, y + 8, 3, 1);
-        u8g2_DrawBox(&_u8g2, x + 4, y + 8, 3, 1);
-        u8g2_DrawBox(&_u8g2, x + 8, y + 8, 3, 1);
-        u8g2_DrawBox(&_u8g2, x + 12, y + 6, 3, 3);
-        break;
-    case -150 ... - 127:
-        u8g2_DrawBox(&_u8g2, x, y + 8, 3, 1);
-        u8g2_DrawBox(&_u8g2, x + 4, y + 8, 3, 1);
-        u8g2_DrawBox(&_u8g2, x + 8, y + 4, 3, 5);
-        u8g2_DrawBox(&_u8g2, x + 12, y + 6, 3, 3);
-        break;
-    case -126 ... - 103:
-        u8g2_DrawBox(&_u8g2, x, y + 8, 3, 1);
-        u8g2_DrawBox(&_u8g2, x + 4, y + 2, 3, 7);
-        u8g2_DrawBox(&_u8g2, x + 8, y + 4, 3, 5);
-        u8g2_DrawBox(&_u8g2, x + 12, y + 6, 3, 3);
-        break;
-    case -102 ... 0:
-        u8g2_DrawBox(&_u8g2, x, y, 3, 9);
-        u8g2_DrawBox(&_u8g2, x + 4, y + 2, 3, 7);
-        u8g2_DrawBox(&_u8g2, x + 8, y + 4, 3, 5);
-        u8g2_DrawBox(&_u8g2, x + 12, y + 6, 3, 3);
-        break;
-    default:
-        ESP_LOGW(TAG_UI, "RSSI draw failed");
-        break;
+void UIHandler::drawRSSIbars(u8g2_t *u8g2, u8g2_uint_t x, u8g2_uint_t y, int rssi) {
+    int bars = 0;
+    if (rssi > -102) bars = 4;
+    else if (rssi > -126) bars = 3;
+    else if (rssi > -150) bars = 2;
+    else if (rssi > -174) bars = 1;
+
+    // Draw 4 bar segments, filled based on signal strength
+    for (int i = 0; i < 4; i++) {
+        int barHeight = 2 + i * 2;
+        int barY      = y + 8 - barHeight;
+        if (i < bars) {
+            u8g2_DrawBox(u8g2, x + i * 4, barY, 3, barHeight);
+        } else {
+            u8g2_DrawFrame(u8g2, x + i * 4, barY, 3, barHeight);
+        }
     }
 }
 
-void UIHandler::createMenuBar(u8g2_t _u8g2, const char *title) {
-    u8g2_DrawLine(&_u8g2, 0, 12, 127, 12);
+void UIHandler::createMenuBar(u8g2_t *u8g2, const char *title) {
+    u8g2_DrawLine(u8g2, 0, 12, 127, 12);
     if (_newMessage) {
-        u8g2_DrawBitmap(&_u8g2, 94, 2, 2, 7, envelope);
+        u8g2_DrawBitmap(u8g2, 94, 2, 2, 7, envelope);
     }
-    drawRSSIbars(_u8g2, 110, 1, _rssi);
+    drawRSSIbars(u8g2, 110, 1, _rssi);
 
     if (_gotXTIME) {
         struct timeval tv;
         gettimeofday(&tv, NULL);
         struct tm *tm = localtime(&tv.tv_sec);
         char timeString[6];
-        sprintf(timeString, "%02d:%02d", tm->tm_hour, tm->tm_min);
-        u8g2_SetFont(&_u8g2, u8g2_font_6x13_mf);
-        u8g2_DrawStr(&_u8g2, 50, 10, timeString);
+        snprintf(timeString, sizeof(timeString), "%02d:%02d", tm->tm_hour, tm->tm_min);
+        u8g2_SetFont(u8g2, u8g2_font_6x13_mf);
+        u8g2_DrawStr(u8g2, 50, 10, timeString);
     }
-    u8g2_SetFont(&_u8g2, u8g2_font_6x13_mf);
-    u8g2_DrawStr(&_u8g2, 0, 10, title);
+    u8g2_SetFont(u8g2, u8g2_font_6x13_mf);
+    u8g2_DrawStr(u8g2, 0, 10, title);
 }
 
 int UIHandler::showMenu(int menu) {
     _menu = menu;
-    ESP_LOGI(TAG_UI, "Displaying menu %d", _menu);
     u8g2_ClearBuffer(&u8g2);
 
     switch (_menu) {
     case 0:
-        ESP_LOGI(TAG_UI, "main");
-        createMenuBar(u8g2, _callsign);
+        createMenuBar(&u8g2, _callsign);
         u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
-        // u8g2_SetFont(&u8g2, u8g2_font_inb16_mf);
-        u8g2_DrawStr(&u8g2, 0, 40, _message);
+        u8g2_DrawStr(&u8g2, 0, 30, _message);
         break;
     case 1:
-        ESP_LOGI(TAG_UI, "Menu 1");
-        createMenuBar(u8g2, "Menu 1");
+        createMenuBar(&u8g2, "Menu 1");
         u8g2_SetFont(&u8g2, u8g2_font_inb16_mf);
         u8g2_DrawStr(&u8g2, 0, 40, "Item 1");
         break;
     case 2:
-        ESP_LOGI(TAG_UI, "Menu 2");
-        createMenuBar(u8g2, "Menu 2");
+        createMenuBar(&u8g2, "Menu 2");
         u8g2_SetFont(&u8g2, u8g2_font_inb16_mf);
         u8g2_DrawStr(&u8g2, 0, 40, "Item 2");
         break;
     case 3:
-        ESP_LOGI(TAG_UI, "Menu 3");
-        createMenuBar(u8g2, "Menu 3");
+        createMenuBar(&u8g2, "Menu 3");
         u8g2_SetFont(&u8g2, u8g2_font_inb16_mf);
         u8g2_DrawStr(&u8g2, 0, 40, "Item 3");
         break;
     default:
-        ESP_LOGI(TAG_UI, "Unknown menu");
+        createMenuBar(&u8g2, "?");
         break;
     }
 
@@ -351,15 +268,11 @@ int UIHandler::showMenu(int menu) {
 
 int UIHandler::getRedrawFlag() {
     int ret = _redrawFlag;
-    _redrawFlag--;
-    if (_redrawFlag < 0) {
-        _redrawFlag = 0;
-    }
+    _redrawFlag = 0;
     return ret;
 }
 
 void UIHandler::upButton(void *arg) {
-    // code for up
     _menu--;
     if (_menu < 0) {
         _menu = _menuAmount;
@@ -368,13 +281,11 @@ void UIHandler::upButton(void *arg) {
 }
 
 void UIHandler::okButton(void *arg) {
-    // code for ok
     sleepFlag = !sleepFlag;
     _redrawFlag++;
 }
 
 void UIHandler::downButton(void *arg) {
-    // code for down
     _menu++;
     if (_menu > _menuAmount) {
         _menu = 0;

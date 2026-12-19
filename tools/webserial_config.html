@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Waffle POCSAG - Configuration Tool</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #1a1a2e;
+            color: #e0e0e0;
+            min-height: 100vh;
+            padding: 20px;
+        }
+        .container { max-width: 800px; margin: 0 auto; }
+        h1 {
+            color: #ffd700;
+            margin-bottom: 4px;
+            font-size: 1.8em;
+        }
+        .subtitle { color: #888; margin-bottom: 24px; font-size: 0.9em; }
+        .card {
+            background: #16213e;
+            border: 1px solid #0f3460;
+            border-radius: 8px;
+            padding: 20px;
+            margin-bottom: 16px;
+        }
+        .card h2 {
+            color: #ffd700;
+            font-size: 1.1em;
+            margin-bottom: 12px;
+            border-bottom: 1px solid #0f3460;
+            padding-bottom: 8px;
+        }
+        button {
+            background: #0f3460;
+            color: #ffd700;
+            border: 1px solid #ffd700;
+            padding: 10px 20px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 0.95em;
+            margin: 4px 4px 4px 0;
+            transition: all 0.2s;
+        }
+        button:hover:not(:disabled) { background: #ffd700; color: #1a1a2e; }
+        button:disabled { opacity: 0.4; cursor: not-allowed; }
+        button.primary { background: #ffd700; color: #1a1a2e; }
+        button.primary:hover:not(:disabled) { background: #ffed4e; }
+        button.danger { border-color: #e74c3c; color: #e74c3c; }
+        button.danger:hover:not(:disabled) { background: #e74c3c; color: #fff; }
+        input, select {
+            background: #0f3460;
+            color: #e0e0e0;
+            border: 1px solid #1a1a2e;
+            padding: 8px 12px;
+            border-radius: 4px;
+            font-size: 0.95em;
+            width: 100%;
+            margin: 4px 0;
+        }
+        input:focus, select:focus { outline: none; border-color: #ffd700; }
+        label { display: block; color: #aaa; font-size: 0.85em; margin-top: 8px; }
+        .row { display: flex; gap: 12px; }
+        .row > div { flex: 1; }
+        table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+        th, td { padding: 6px 8px; text-align: left; border-bottom: 1px solid #0f3460; font-size: 0.9em; }
+        th { color: #ffd700; font-weight: 600; }
+        td input { margin: 0; padding: 4px 8px; font-size: 0.85em; }
+        #status {
+            padding: 8px 12px;
+            border-radius: 4px;
+            font-size: 0.85em;
+            margin-top: 8px;
+            display: none;
+        }
+        #status.ok { display: block; background: #1e4d2b; color: #7ee2a8; }
+        #status.err { display: block; background: #4d1e1e; color: #e27e7e; }
+        #log {
+            background: #0d1b2a;
+            border: 1px solid #0f3460;
+            border-radius: 4px;
+            padding: 12px;
+            font-family: 'Courier New', monospace;
+            font-size: 0.8em;
+            max-height: 200px;
+            overflow-y: auto;
+            white-space: pre-wrap;
+            word-break: break-all;
+            margin-top: 8px;
+        }
+        .badge {
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 10px;
+            font-size: 0.75em;
+            margin-left: 8px;
+        }
+        .badge.connected { background: #1e4d2b; color: #7ee2a8; }
+        .badge.disconnected { background: #4d1e1e; color: #e27e7e; }
+        .hidden { display: none; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🧇 Waffle POCSAG</h1>
+        <div class="subtitle">
+            Configuration Tool
+            <span id="connBadge" class="badge disconnected">Disconnected</span>
+        </div>
+
+        <div class="card">
+            <h2>Connection</h2>
+            <button id="btnConnect" class="primary">Connect Device</button>
+            <button id="btnDisconnect" disabled>Disconnect</button>
+            <div id="status"></div>
+        </div>
+
+        <div id="configPanel" class="hidden">
+            <div class="card">
+                <h2>Device Settings</h2>
+                <div class="row">
+                    <div>
+                        <label>Callsign</label>
+                        <input type="text" id="callsign" maxlength="31" placeholder="N0CALL">
+                    </div>
+                    <div>
+                        <label>XTIME Address (RIC)</label>
+                        <input type="number" id="xtimeAddress" placeholder="208">
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <h2>POCSAG Addresses (RICs)</h2>
+                <table>
+                    <thead>
+                        <tr>
+                            <th>#</th>
+                            <th>Address (RIC)</th>
+                            <th>Priority</th>
+                        </tr>
+                    </thead>
+                    <tbody id="addressTable"></tbody>
+                </table>
+                <label style="margin-top:8px">Priority: -1=ignore, 0=store, 1=vibrate+screen, 2=buzzer+vibrate+screen</label>
+            </div>
+
+            <div class="card">
+                <h2>Actions</h2>
+                <button id="btnGetConfig">Read from Device</button>
+                <button id="btnSetConfig" class="primary">Write to Device</button>
+                <button id="btnGetMessages">Read Messages</button>
+                <button id="btnClearMessages" class="danger">Clear Messages</button>
+                <button id="btnReboot" class="danger">Reboot Device</button>
+            </div>
+
+            <div class="card">
+                <h2>Console</h2>
+                <div id="log"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let port = null;
+        let reader = null;
+        let writer = null;
+        let readBuffer = '';
+
+        const $ = id => document.getElementById(id);
+
+        function log(msg) {
+            const el = $('log');
+            el.textContent += msg + '\n';
+            el.scrollTop = el.scrollHeight;
+        }
+
+        function showStatus(msg, isError) {
+            const el = $('status');
+            el.textContent = msg;
+            el.className = isError ? 'err' : 'ok';
+            setTimeout(() => { el.style.display = 'none'; }, 5000);
+            el.style.display = 'block';
+        }
+
+        function updateConnBadge(connected) {
+            const badge = $('connBadge');
+            badge.textContent = connected ? 'Connected' : 'Disconnected';
+            badge.className = 'badge ' + (connected ? 'connected' : 'disconnected');
+            $('btnConnect').disabled = connected;
+            $('btnDisconnect').disabled = !connected;
+            $('configPanel').classList.toggle('hidden', !connected);
+        }
+
+        // Build address table rows
+        function buildAddressTable() {
+            const tbody = $('addressTable');
+            tbody.innerHTML = '';
+            for (let i = 0; i < 10; i++) {
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td>${i}</td>
+                    <td><input type="number" id="addr_${i}_0" value="-1"></td>
+                    <td><input type="number" id="addr_${i}_1" value="-1"></td>
+                `;
+                tbody.appendChild(tr);
+            }
+        }
+
+        function getAddressesFromTable() {
+            const addrs = [];
+            for (let i = 0; i < 10; i++) {
+                addrs.push([
+                    parseInt($(`addr_${i}_0`).value) || -1,
+                    parseInt($(`addr_${i}_1`).value) || -1
+                ]);
+            }
+            return addrs;
+        }
+
+        function setAddressesToTable(addrs) {
+            for (let i = 0; i < 10; i++) {
+                if (addrs && addrs[i]) {
+                    $(`addr_${i}_0`).value = addrs[i][0];
+                    $(`addr_${i}_1`).value = addrs[i][1];
+                } else {
+                    $(`addr_${i}_0`).value = -1;
+                    $(`addr_${i}_1`).value = -1;
+                }
+            }
+        }
+
+        async function connect() {
+            try {
+                port = await navigator.serial.requestPort();
+                await port.open({ baudRate: 115200 });
+                updateConnBadge(true);
+                showStatus('Connected to device', false);
+                log('Serial connection opened at 115200 baud');
+                startReading();
+            } catch (e) {
+                showStatus('Connection failed: ' + e.message, true);
+                log('ERROR: ' + e.message);
+            }
+        }
+
+        async function disconnect() {
+            if (reader) { await reader.cancel(); reader = null; }
+            if (port) { await port.close(); port = null; }
+            updateConnBadge(false);
+            log('Disconnected');
+        }
+
+        async function startReading() {
+            while (port && port.readable) {
+                reader = port.readable.getReader();
+                try {
+                    while (true) {
+                        const { value, done } = await reader.read();
+                        if (done) break;
+                        if (value) {
+                            const text = new TextDecoder().decode(value);
+                            readBuffer += text;
+                            processBuffer();
+                        }
+                    }
+                } catch (e) {
+                    log('Read error: ' + e.message);
+                } finally {
+                    reader.releaseLock();
+                    reader = null;
+                }
+            }
+        }
+
+        function processBuffer() {
+            let idx;
+            while ((idx = readBuffer.indexOf('\n')) >= 0) {
+                const line = readBuffer.substring(0, idx).trim();
+                readBuffer = readBuffer.substring(idx + 1);
+                if (line) handleLine(line);
+            }
+        }
+
+        function handleLine(line) {
+            if (line.startsWith('CONFIG:')) {
+                try {
+                    const config = JSON.parse(line.substring(7));
+                    $('callsign').value = config.CALLSIGN || '';
+                    $('xtimeAddress').value = config.XTIME_ADDRESS || 208;
+                    setAddressesToTable(config.ADDRESSES);
+                    log('Config received from device');
+                    showStatus('Configuration loaded', false);
+                } catch (e) {
+                    log('Failed to parse config: ' + e.message);
+                }
+            } else if (line.startsWith('OK:')) {
+                log(line);
+                showStatus(line.substring(3), false);
+            } else if (line.startsWith('ERR:')) {
+                log(line);
+                showStatus(line.substring(4), true);
+            } else if (line.startsWith('MSGS_BEGIN')) {
+                log('--- Messages ---');
+            } else if (line.startsWith('MSGS_END')) {
+                log('--- End messages ---');
+            } else if (line.startsWith('STATUS:')) {
+                log(line);
+            } else if (line.startsWith('PONG')) {
+                log('PONG received');
+            } else {
+                // Pass through device log output
+                log('DEV: ' + line);
+            }
+        }
+
+        async function sendCommand(cmd) {
+            if (!port || !port.writable) {
+                showStatus('Not connected', true);
+                return;
+            }
+            writer = port.writable.getWriter();
+            await writer.write(new TextEncoder().encode(cmd + '\n'));
+            writer.releaseLock();
+            writer = null;
+            log('>> ' + cmd.substring(0, 80) + (cmd.length > 80 ? '...' : ''));
+        }
+
+        // Button handlers
+        $('btnConnect').addEventListener('click', connect);
+        $('btnDisconnect').addEventListener('click', disconnect);
+
+        $('btnGetConfig').addEventListener('click', () => sendCommand('CONFIG_GET'));
+
+        $('btnSetConfig').addEventListener('click', () => {
+            const config = {
+                CALLSIGN: $('callsign').value,
+                XTIME_ADDRESS: parseInt($('xtimeAddress').value) || 208,
+                ADDRESSES: getAddressesFromTable()
+            };
+            sendCommand('CONFIG_SET ' + JSON.stringify(config));
+        });
+
+        $('btnGetMessages').addEventListener('click', () => sendCommand('MSG_GET'));
+        $('btnClearMessages').addEventListener('click', () => {
+            if (confirm('Clear all stored messages?')) sendCommand('MSG_CLEAR');
+        });
+        $('btnReboot').addEventListener('click', () => {
+            if (confirm('Reboot device?')) sendCommand('REBOOT');
+        });
+
+        // Check Web Serial support
+        if (!('serial' in navigator)) {
+            showStatus('Web Serial API not supported. Use Chrome/Edge.', true);
+            $('btnConnect').disabled = true;
+        }
+
+        buildAddressTable();
+    </script>
+</body>
+</html>

@@ -21,18 +21,21 @@
 
 /*
  * Pin definitions for the LILIGO TTGO LoRa32 board.
+ * SX1262 pinout: SCK/MISO/MOSI/CS + DIO1 (IRQ) + BUSY + RST
  */
 #ifdef TTGO
 #define PIN_SDA 21
 #define PIN_SCL 22
-#define LORA_SCK 5
+
+// SX1262 SPI + control pins
+#define LORA_SCK  5
 #define LORA_MISO 19
 #define LORA_MOSI 27
-#define LORA_SS 18
-#define LORA_DIO0 26
-#define LORA_DIO1 35
-#define LORA_DIO2 34
-#define LORA_RST 23
+#define LORA_SS   18   // CS (NSS)
+#define LORA_DIO1 26   // SX1262 DIO1 (main IRQ: RxDone, SyncWordValid)
+#define LORA_BUSY 35   // SX1262 BUSY (chip status output)
+#define LORA_RST  23   // SX1262 reset
+
 #define LED GPIO_NUM_25
 #define UP GPIO_NUM_13
 #define OK GPIO_NUM_15
@@ -54,6 +57,16 @@
 #define LCD_DC 21
 #define LCD_RST 16
 #define LCD_BACKLIGHT 17
+
+// SX1262 SPI + control pins (S3 Mini)
+// NOTE: shares SPI bus (SCK/MOSI) with LCD, separate CS
+#define LORA_SCK  12
+#define LORA_MISO 37
+#define LORA_MOSI 11
+#define LORA_SS   10
+#define LORA_DIO1 14
+#define LORA_BUSY 38
+#define LORA_RST  9
 
 #define LED GPIO_NUM_5
 #define UP GPIO_NUM_13

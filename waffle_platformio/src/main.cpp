@@ -1,19 +1,21 @@
 #include <cJSON.h>
 #include <driver/gpio.h>
-#include <driver/i2c_master.h>
-#include <driver/spi_master.h>
-#include <esp_chip_info.h>
+#include <driver/uart.h>
+#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_spiffs.h>
+#include <esp_system.h>
+#include <esp_task_wdt.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-#include <fstream>
 #include <sdkconfig.h>
 #include <stdio.h>
+#include <string.h>
+#include <sys/time.h>
 
 #include "UIHandler.h"
-// #include "radioHandler.h"
+#include "radioHandler.h"
 
 #include "config.h"
 
@@ -21,29 +23,41 @@ extern "C" {
 void app_main(void);
 }
 
+#define DEBOUNCE_MS 50
+#define WDT_TIMEOUT_S 10
+
 static bool ledState = false;
 
-char *message        = new char[256];
-int *address         = new int;
-char *fullMessage    = new char[256];
-int RSSI             = -180;
-bool newRSSI         = false;
-bool newMessage      = false;
-bool gotXTIME        = false;
+// Inter-task communication flags (volatile: written by radio task, read by UI task)
+static volatile bool newRSSI    = false;
+static volatile bool newMessage = false;
+static volatile bool gotXTIME   = false;
+static volatile int RSSI        = -180;
 
-char CALLSIGN[32];
-int XTIME_ADDRESS;
+// Static buffers (no heap allocation, no leaks)
+static char message[256];
+static char fullMessage[256];
+static int address = 0;
+
+// Button pending flags (written by ISR, cleared by UI task)
+static volatile bool btnUpPending   = false;
+static volatile bool btnOkPending   = false;
+static volatile bool btnDownPending = false;
+
+char CALLSIGN[32] = "N0CALL";
+int XTIME_ADDRESS = 208;
 int ADDRESSES[10][2];
 
 static const UBaseType_t UITaskPriority    = 2;
 static const UBaseType_t RadioTaskPriority = 3;
-static const UBaseType_t taskPriority      = 1;
+static const UBaseType_t LedTaskPriority   = 1;
+static const UBaseType_t SerialTaskPriority = 1;
 
-static const char *TAG_MAIN                = "[MAIN      ]";
-static const char *TAG_UI                  = "[UI_Handler]";
-static const char *TAG_LED                 = "[LED       ]";
-static const char *TAG_RADIO               = "[RADIO     ]";
-static const char *TAG_SPIFFS              = "[SPIFFS    ]";
+static const char *TAG_MAIN   = "[MAIN      ]";
+static const char *TAG_UI     = "[UI_Handler]";
+static const char *TAG_LED    = "[LED       ]";
+static const char *TAG_RADIO  = "[RADIO     ]";
+static const char *TAG_SPIFFS = "[SPIFFS    ]";
 
 #ifdef SSD1306
 UIHandler uiHandler(PIN_SDA, PIN_SCL);
@@ -52,143 +66,192 @@ UIHandler uiHandler(PIN_SDA, PIN_SCL);
 UIHandler uiHandler(MOSI, SCK, LCD_CS, LCD_DC, LCD_RST, LCD_BACKLIGHT);
 #endif
 
-// radioHandler sxradio(LORA_SCK, LORA_MISO, LORA_MOSI, LORA_SS, LORA_DIO0, LORA_DIO1, LORA_DIO2, LORA_RST);
+radioHandler sxradio(LORA_SCK, LORA_MISO, LORA_MOSI, LORA_SS, LORA_DIO1, LORA_BUSY, LORA_RST);
 
-esp_vfs_spiffs_conf_t config = {
+esp_vfs_spiffs_conf_t spiffsConfig = {
     .base_path              = "/spiffs",
     .partition_label        = NULL,
     .max_files              = 5,
     .format_if_mount_failed = true,
 };
 
-// Void to read the config, store the CALLSIGN value and the ADDRESSES array in a passed variable
 void readConfig(char *_CALLSIGN, int *_XTIME_ADDRESS, int (*_ADDRESSES)[2]) {
-    cJSON *root          = NULL;
-    cJSON *callsign      = NULL;
-    cJSON *xtime_address = NULL;
-    cJSON *addresses     = NULL;
-    char *fileContent    = NULL;
-    FILE *f              = fopen("/spiffs/config.json", "r");
+    FILE *f = fopen("/spiffs/config.json", "r");
     if (f == NULL) {
-        ESP_LOGE(TAG_SPIFFS, "Failed to open file for reading");
-    } else {
-        fseek(f, 0, SEEK_END);
-        long fsize = ftell(f);
-        fseek(f, 0, SEEK_SET);
-        fileContent = (char *)malloc(fsize + 1);
-        fread(fileContent, 1, fsize, f);
+        ESP_LOGE(TAG_SPIFFS, "Failed to open config.json for reading");
+        return;
+    }
+
+    fseek(f, 0, SEEK_END);
+    long fsize = ftell(f);
+    fseek(f, 0, SEEK_SET);
+
+    char *fileContent = (char *)malloc(fsize + 1);
+    if (fileContent == NULL) {
+        ESP_LOGE(TAG_SPIFFS, "Failed to allocate memory for config");
         fclose(f);
-        fileContent[fsize] = 0;
-        root               = cJSON_Parse(fileContent);
-        if (root == NULL) {
-            ESP_LOGE(TAG_SPIFFS, "Error before: [%s]\n", cJSON_GetErrorPtr());
-        } else {
-            callsign = cJSON_GetObjectItem(root, "CALLSIGN");
-            if (callsign == NULL) {
-                ESP_LOGE(TAG_SPIFFS, "CALLSIGN not found in config.json");
-            } else {
-                ESP_LOGI(TAG_SPIFFS, "CALLSIGN: %s", callsign->valuestring);
-                strcpy(_CALLSIGN, callsign->valuestring);
-            }
+        return;
+    }
 
-            xtime_address = cJSON_GetObjectItem(root, "XTIME_ADDRESS");
-            if (xtime_address == NULL) {
-                ESP_LOGE(TAG_SPIFFS, "XTIME_ADDRESS not found in config.json");
-            } else {
-                ESP_LOGI(TAG_SPIFFS, "XTIME_ADDRESS: %d", xtime_address->valueint);
-                *_XTIME_ADDRESS = xtime_address->valueint;
-            }
+    size_t bytesRead = fread(fileContent, 1, fsize, f);
+    fclose(f);
+    fileContent[bytesRead] = 0;
 
-            addresses = cJSON_GetObjectItem(root, "ADDRESSES");
-            if (addresses == NULL) {
-                ESP_LOGE(TAG_SPIFFS, "ADDRESSES not found in config.json");
-            } else {
-                cJSON *address = NULL;
-                int i          = 0;
-                cJSON_ArrayForEach(address, addresses) {
-                    cJSON *address1 = cJSON_GetArrayItem(address, 0);
-                    cJSON *address2 = cJSON_GetArrayItem(address, 1);
-                    ESP_LOGI(TAG_SPIFFS, "Address: %d, %d", address1->valueint, address2->valueint);
-                    _ADDRESSES[i][0] = address1->valueint;
-                    _ADDRESSES[i][1] = address2->valueint;
-                    i++;
-                }
+    cJSON *root = cJSON_Parse(fileContent);
+    free(fileContent);
+
+    if (root == NULL) {
+        ESP_LOGE(TAG_SPIFFS, "JSON parse error before: [%s]", cJSON_GetErrorPtr());
+        return;
+    }
+
+    cJSON *callsign = cJSON_GetObjectItem(root, "CALLSIGN");
+    if (callsign != NULL && cJSON_IsString(callsign)) {
+        ESP_LOGI(TAG_SPIFFS, "CALLSIGN: %s", callsign->valuestring);
+        strncpy(_CALLSIGN, callsign->valuestring, 31);
+        _CALLSIGN[31] = 0;
+    } else {
+        ESP_LOGE(TAG_SPIFFS, "CALLSIGN not found in config.json");
+    }
+
+    cJSON *xtime_address = cJSON_GetObjectItem(root, "XTIME_ADDRESS");
+    if (xtime_address != NULL && cJSON_IsNumber(xtime_address)) {
+        ESP_LOGI(TAG_SPIFFS, "XTIME_ADDRESS: %d", xtime_address->valueint);
+        *_XTIME_ADDRESS = xtime_address->valueint;
+    } else {
+        ESP_LOGE(TAG_SPIFFS, "XTIME_ADDRESS not found in config.json");
+    }
+
+    cJSON *addresses = cJSON_GetObjectItem(root, "ADDRESSES");
+    if (addresses != NULL && cJSON_IsArray(addresses)) {
+        cJSON *addr = NULL;
+        int i       = 0;
+        cJSON_ArrayForEach(addr, addresses) {
+            if (i >= 10) break;
+            cJSON *a0 = cJSON_GetArrayItem(addr, 0);
+            cJSON *a1 = cJSON_GetArrayItem(addr, 1);
+            if (a0 != NULL && a1 != NULL) {
+                _ADDRESSES[i][0] = a0->valueint;
+                _ADDRESSES[i][1] = a1->valueint;
+                ESP_LOGI(TAG_SPIFFS, "Address[%d]: %d, %d", i, a0->valueint, a1->valueint);
+                i++;
             }
         }
+        // Fill remaining slots with -1
+        for (; i < 10; i++) {
+            _ADDRESSES[i][0] = -1;
+            _ADDRESSES[i][1] = -1;
+        }
+    } else {
+        ESP_LOGE(TAG_SPIFFS, "ADDRESSES not found in config.json");
+        for (int i = 0; i < 10; i++) {
+            _ADDRESSES[i][0] = -1;
+            _ADDRESSES[i][1] = -1;
+        }
     }
+
+    cJSON_Delete(root);
 }
 
 void dumpMessages() {
     ESP_LOGI(TAG_SPIFFS, "Reading messages.csv");
     FILE *f = fopen("/spiffs/messages.csv", "r");
     if (f == NULL) {
-        ESP_LOGE(TAG_SPIFFS, "Failed to open file for reading");
-    } else {
-        char line[256];
-        while (fgets(line, sizeof(line), f)) {
-            ESP_LOGI(TAG_SPIFFS, "%s", line);
-        }
-        fclose(f);
+        ESP_LOGW(TAG_SPIFFS, "No messages.csv found (first boot?)");
+        return;
     }
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        ESP_LOGI(TAG_SPIFFS, "%s", line);
+    }
+    fclose(f);
 }
 
-void setTime(char *message) {
+void setTime(const char *msg) {
     ESP_LOGI(TAG_MAIN, "Address is XTIME");
-    // check if message starts with "XTIME="
-    if (strncmp(message, "XTIME=", 6) != 0) {
+    if (strncmp(msg, "XTIME=", 6) != 0) {
         ESP_LOGE(TAG_MAIN, "Invalid XTIME message");
         return;
     }
 
-    // parse XTIME message :
-    // "XTIME=HHMMDDMMYY"
-    struct tm tm;
-    tm.tm_year = 2000 + (message[14] - '0') * 10 + (message[15] - '0') - 1900;
-    tm.tm_mon  = (message[12] - '0') * 10 + (message[13] - '0') - 1;
-    tm.tm_mday = (message[10] - '0') * 10 + (message[11] - '0');
-    tm.tm_hour = (message[6] - '0') * 10 + (message[7] - '0');
-    tm.tm_min  = (message[8] - '0') * 10 + (message[9] - '0');
-    tm.tm_sec  = 0;
-    time_t t   = mktime(&tm);
-    ESP_LOGI(TAG_RADIO, "Setting time     : %s", asctime(&tm));
-    // save to RTC
+    // Format: "XTIME=HHMM DDMM YY" -> "XTIME=HHMMDDMMYY"
+    struct tm tm = {0};
+    tm.tm_year   = 2000 + (msg[14] - '0') * 10 + (msg[15] - '0') - 1900;
+    tm.tm_mon    = (msg[12] - '0') * 10 + (msg[13] - '0') - 1;
+    tm.tm_mday   = (msg[10] - '0') * 10 + (msg[11] - '0');
+    tm.tm_hour   = (msg[6] - '0') * 10 + (msg[7] - '0');
+    tm.tm_min    = (msg[8] - '0') * 10 + (msg[9] - '0');
+    tm.tm_sec    = 0;
+    time_t t     = mktime(&tm);
+    ESP_LOGI(TAG_RADIO, "Setting time: %s", asctime(&tm));
     struct timeval now = {.tv_sec = t, .tv_usec = 0};
     settimeofday(&now, NULL);
     gotXTIME = true;
 }
 
 void vUITask(void *pvParameters) {
+    esp_task_wdt_add(NULL);
+
     uiHandler.splashScreen();
-
-    vTaskDelay(5000 / portTICK_PERIOD_MS);
-
+    vTaskDelay(pdMS_TO_TICKS(3000));
     uiHandler.showMenu(0);
-    int redrawFlag                  = uiHandler.getRedrawFlag();
-    long unsigned int currentTimeS  = 0;
-    long unsigned int RSSIlastTimeS = 0;
-    long unsigned int UILastAction  = 0;
-    bool RSSIdecay                  = true;
+
+    uint32_t currentTimeS  = 0;
+    uint32_t RSSIlastTimeS = 0;
+    uint32_t UILastAction  = 0;
+    uint32_t lastBtnTimeMs = 0;
+    bool RSSIdecay         = true;
     struct timeval tv;
+
     for (;;) {
-        // TODO : Refactor this code in the UIHandler class
+        esp_task_wdt_reset();
         currentTimeS = esp_timer_get_time() / 1000000;
 
+        // --- Button handling with software debounce ---
+        // ISR only sets volatile flags; we process them here in task context.
+        if (btnUpPending || btnOkPending || btnDownPending) {
+            uint32_t nowMs = esp_timer_get_time() / 1000;
+            if (nowMs - lastBtnTimeMs > DEBOUNCE_MS) {
+                lastBtnTimeMs = nowMs;
+                if (btnUpPending) {
+                    btnUpPending = false;
+                    uiHandler.upButton(NULL);
+                }
+                if (btnOkPending) {
+                    btnOkPending = false;
+                    uiHandler.okButton(NULL);
+                }
+                if (btnDownPending) {
+                    btnDownPending = false;
+                    uiHandler.downButton(NULL);
+                }
+                UILastAction = currentTimeS;
+            } else {
+                // Within debounce window: clear spurious triggers
+                btnUpPending   = false;
+                btnOkPending   = false;
+                btnDownPending = false;
+            }
+        }
+
+        // --- Display sleep / backlight ---
         if (currentTimeS - UILastAction > DISPLAY_SLEEP_TIME && !uiHandler.sleepFlag) {
             ESP_LOGI(TAG_MAIN, "UI going to sleep");
             uiHandler.sleep();
         }
         if (currentTimeS - UILastAction > BACKLIGHT_SLEEP_TIME && uiHandler.getBacklightState()) {
-            ESP_LOGI(TAG_MAIN, "UI backlight off");
             uiHandler.backlight(0);
         }
 
-        redrawFlag = uiHandler.getRedrawFlag();
-        if (redrawFlag > 0) {
+        // --- Redraw on demand ---
+        if (uiHandler.getRedrawFlag() > 0) {
             UILastAction = currentTimeS;
             uiHandler.redraw();
             uiHandler.backlight(1);
             uiHandler.sleepFlag ? uiHandler.sleep() : uiHandler.wake();
         }
+
+        // --- RSSI update ---
         if (newRSSI) {
             RSSIlastTimeS = currentTimeS;
             uiHandler.setRSSI(RSSI);
@@ -196,172 +259,338 @@ void vUITask(void *pvParameters) {
             RSSIdecay = false;
         }
         if (currentTimeS - RSSIlastTimeS > RSSI_DECAY && !RSSIdecay) {
-            ESP_LOGI(TAG_MAIN, "RSSI decay now !");
             uiHandler.setRSSI(-180);
             RSSIdecay = true;
         }
+
+        // --- New message ---
         if (newMessage) {
             uiHandler.displayMessage(fullMessage);
             uiHandler.setNewMessage(true);
             newMessage = false;
         }
+
+        // --- XTIME received ---
         if (gotXTIME) {
             uiHandler.setXTIME(true);
             gotXTIME = false;
         }
+
+        // --- Clock update every minute ---
         gettimeofday(&tv, NULL);
-        if (tv.tv_sec % 60 == 0 || gotXTIME) {
+        if (tv.tv_sec % 60 == 0) {
             uiHandler.redraw();
-            gotXTIME = false;
         }
 
-        vTaskDelay(50 / portTICK_PERIOD_MS);
+        vTaskDelay(pdMS_TO_TICKS(50));
     }
-    vTaskDelete(NULL);
 }
-/*
+
 void vRadioTask(void *pvParameters) {
-    ESP_LOGI(TAG_RADIO, "Radio is running");
-    ESP_LOGI(TAG_RADIO, "Radio is running on core %d\n", xPortGetCoreID());
+    esp_task_wdt_add(NULL);
 
-    // sxradio.pocsagSendText(100, "TEST");
+    ESP_LOGI(TAG_RADIO, "Radio task starting on core %d", xPortGetCoreID());
 
-    sxradio.pocsagStartRx();
+    if (sxradio.begin(frequency + offset, TAG_RADIO, ESP_LOG_INFO) != 0) {
+        ESP_LOGE(TAG_RADIO, "Radio init failed! Radio task halting.");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    if (sxradio.startRx() != 0) {
+        ESP_LOGE(TAG_RADIO, "Radio startRx failed! Radio task halting.");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    ESP_LOGI(TAG_RADIO, "Radio receiving...");
 
     for (;;) {
-        if (sxradio.pocsagAvailable() >= 2) {
-            sxradio.pocsagGetMessage(address, message);
-            RSSI = sxradio.getRSSI();
-            ESP_LOGI(TAG_RADIO, "RSSI : %d", RSSI);
-            newRSSI = true;
+        esp_task_wdt_reset();
 
-            // check if address is XTIME_ADDRESS
-            if (*address == XTIME_ADDRESS) {
-                setTime(message);
-            }
+        int avail = sxradio.available();
+        if (avail > 0) {
+            int addr = 0;
+            int len  = sxradio.readMessage((uint8_t *)message, sizeof(message) - 1, &addr);
+            if (len > 0) {
+                message[len] = 0;
+                address      = addr;
+                RSSI         = sxradio.getRSSI();
+                newRSSI      = true;
 
-            // Check if address is in the list of addresses
-            for (int i = 0; i < 10; i++) {
-                if (ADDRESSES[i][0] == *address) {
-                    ESP_LOGI(TAG_RADIO, "Address found in list");
-                    // Concatenate the address and the message
-                    sprintf(fullMessage, "%d: %s", *address, message);
-                    newMessage = true;
-                    // Save to messages.csv with Address, message, RSSI
-                    ESP_LOGI(TAG_SPIFFS, "Writing to messages.csv");
-                    FILE *f = fopen("/spiffs/messages.csv", "a");
-                    if (f == NULL) {
-                        ESP_LOGE(TAG_SPIFFS, "Failed to open file for writing");
-                    } else {
-                        fprintf(f, "%d,%s,%d\n", *address, message, RSSI);
-                        fclose(f);
+                ESP_LOGI(TAG_RADIO, "Msg from %d (RSSI %d): %s", address, RSSI, message);
+
+                if (address == XTIME_ADDRESS) {
+                    setTime(message);
+                }
+
+                for (int i = 0; i < 10; i++) {
+                    if (ADDRESSES[i][0] == address && ADDRESSES[i][0] != -1) {
+                        ESP_LOGI(TAG_RADIO, "Address matched slot %d (priority %d)", i, ADDRESSES[i][1]);
+                        snprintf(fullMessage, sizeof(fullMessage), "%d: %s", address, message);
+                        newMessage = true;
+
+                        FILE *f = fopen("/spiffs/messages.csv", "a");
+                        if (f != NULL) {
+                            fprintf(f, "%d,%s,%d\n", address, message, RSSI);
+                            fclose(f);
+                        }
+                        break;
                     }
-                    // esp_vfs_spiffs_unregister(NULL);
-
-                    break;
                 }
             }
-
-            sxradio.pocsagStartRx();
         }
-        vTaskDelay(100 / portTICK_PERIOD_MS);
-    }
 
-    vTaskDelete(NULL);
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
 }
-*/
+
 void vLedTask(void *pvParameters) {
-    ESP_LOGI(TAG_LED, "LedTask is running");
     for (;;) {
-        ESP_LOGV(TAG_LED, "LedTask is running on core %d\n", xPortGetCoreID());
         ledState = !ledState;
         gpio_set_level(LED, ledState);
-        vTaskDelay(500 / portTICK_PERIOD_MS);
+        vTaskDelay(pdMS_TO_TICKS(500));
     }
 }
 
+// ISR: ONLY set volatile flags. No UI calls, no logging, no allocations.
 static void IRAM_ATTR gpio_isr_handler(void *arg) {
     uint32_t gpio_num = (uint32_t)arg;
     if (gpio_num == UP) {
-        uiHandler.upButton(NULL);
+        btnUpPending = true;
     } else if (gpio_num == OK) {
-        uiHandler.okButton(NULL);
+        btnOkPending = true;
     } else if (gpio_num == DOWN) {
-        uiHandler.downButton(NULL);
+        btnDownPending = true;
+    }
+}
+
+// ============================================================
+// Serial command interface (for WebSerial configuration tool)
+// ============================================================
+
+#define UART_NUM UART_NUM_0
+#define UART_BUF_SIZE 1024
+#define SERIAL_CMD_MAX 512
+
+static void saveConfig() {
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "CALLSIGN", CALLSIGN);
+    cJSON_AddNumberToObject(root, "XTIME_ADDRESS", XTIME_ADDRESS);
+
+    cJSON *addrs = cJSON_CreateArray();
+    for (int i = 0; i < 10; i++) {
+        cJSON *pair = cJSON_CreateArray();
+        cJSON_AddItemToArray(pair, cJSON_CreateNumber(ADDRESSES[i][0]));
+        cJSON_AddItemToArray(pair, cJSON_CreateNumber(ADDRESSES[i][1]));
+        cJSON_AddItemToArray(addrs, pair);
+    }
+    cJSON_AddItemToObject(root, "ADDRESSES", addrs);
+
+    char *jsonStr = cJSON_PrintUnformatted(root);
+    if (jsonStr != NULL) {
+        FILE *f = fopen("/spiffs/config.json", "w");
+        if (f != NULL) {
+            fputs(jsonStr, f);
+            fclose(f);
+            ESP_LOGI(TAG_SPIFFS, "Config saved");
+        }
+        free(jsonStr);
+    }
+    cJSON_Delete(root);
+}
+
+static void serialSendConfig() {
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "CALLSIGN", CALLSIGN);
+    cJSON_AddNumberToObject(root, "XTIME_ADDRESS", XTIME_ADDRESS);
+    cJSON_AddNumberToObject(root, "FREQUENCY", frequency);
+    cJSON_AddNumberToObject(root, "OFFSET", offset);
+
+    cJSON *addrs = cJSON_CreateArray();
+    for (int i = 0; i < 10; i++) {
+        cJSON *pair = cJSON_CreateArray();
+        cJSON_AddItemToArray(pair, cJSON_CreateNumber(ADDRESSES[i][0]));
+        cJSON_AddItemToArray(pair, cJSON_CreateNumber(ADDRESSES[i][1]));
+        cJSON_AddItemToArray(addrs, pair);
+    }
+    cJSON_AddItemToObject(root, "ADDRESSES", addrs);
+
+    char *jsonStr = cJSON_PrintUnformatted(root);
+    if (jsonStr != NULL) {
+        uart_write_bytes(UART_NUM, "CONFIG:", 7);
+        uart_write_bytes(UART_NUM, jsonStr, strlen(jsonStr));
+        uart_write_bytes(UART_NUM, "\n", 1);
+        free(jsonStr);
+    }
+    cJSON_Delete(root);
+}
+
+static void serialHandleCommand(const char *cmd) {
+    if (strncmp(cmd, "PING", 4) == 0) {
+        uart_write_bytes(UART_NUM, "PONG\n", 5);
+    } else if (strncmp(cmd, "CONFIG_GET", 10) == 0) {
+        serialSendConfig();
+    } else if (strncmp(cmd, "CONFIG_SET ", 11) == 0) {
+        const char *json = cmd + 11;
+        cJSON *root = cJSON_Parse(json);
+        if (root == NULL) {
+            uart_write_bytes(UART_NUM, "ERR:Invalid JSON\n", 16);
+            return;
+        }
+
+        cJSON *cs = cJSON_GetObjectItem(root, "CALLSIGN");
+        if (cs != NULL && cJSON_IsString(cs)) {
+            strncpy(CALLSIGN, cs->valuestring, 31);
+            CALLSIGN[31] = 0;
+        }
+
+        cJSON *xt = cJSON_GetObjectItem(root, "XTIME_ADDRESS");
+        if (xt != NULL && cJSON_IsNumber(xt)) {
+            XTIME_ADDRESS = xt->valueint;
+        }
+
+        cJSON *addrs = cJSON_GetObjectItem(root, "ADDRESSES");
+        if (addrs != NULL && cJSON_IsArray(addrs)) {
+            cJSON *addr = NULL;
+            int i = 0;
+            cJSON_ArrayForEach(addr, addrs) {
+                if (i >= 10) break;
+                cJSON *a0 = cJSON_GetArrayItem(addr, 0);
+                cJSON *a1 = cJSON_GetArrayItem(addr, 1);
+                if (a0 != NULL && a1 != NULL) {
+                    ADDRESSES[i][0] = a0->valueint;
+                    ADDRESSES[i][1] = a1->valueint;
+                    i++;
+                }
+            }
+            for (; i < 10; i++) {
+                ADDRESSES[i][0] = -1;
+                ADDRESSES[i][1] = -1;
+            }
+        }
+
+        cJSON_Delete(root);
+        saveConfig();
+        uart_write_bytes(UART_NUM, "OK:Config saved\n", 16);
+    } else if (strncmp(cmd, "MSG_GET", 7) == 0) {
+        FILE *f = fopen("/spiffs/messages.csv", "r");
+        if (f != NULL) {
+            char line[256];
+            uart_write_bytes(UART_NUM, "MSGS_BEGIN\n", 11);
+            while (fgets(line, sizeof(line), f)) {
+                uart_write_bytes(UART_NUM, line, strlen(line));
+            }
+            uart_write_bytes(UART_NUM, "MSGS_END\n", 9);
+            fclose(f);
+        } else {
+            uart_write_bytes(UART_NUM, "MSGS_BEGIN\nMSGS_END\n", 20);
+        }
+    } else if (strncmp(cmd, "MSG_CLEAR", 9) == 0) {
+        FILE *f = fopen("/spiffs/messages.csv", "w");
+        if (f != NULL) fclose(f);
+        uart_write_bytes(UART_NUM, "OK:Messages cleared\n", 20);
+    } else if (strncmp(cmd, "REBOOT", 6) == 0) {
+        uart_write_bytes(UART_NUM, "OK:Rebooting\n", 13);
+        vTaskDelay(pdMS_TO_TICKS(100));
+        esp_restart();
+    } else if (strncmp(cmd, "STATUS", 6) == 0) {
+        char buf[128];
+        int len = snprintf(buf, sizeof(buf),
+            "STATUS:uptime=%lu,rssi=%d,xtime=%d,free_heap=%lu\n",
+            (unsigned long)(esp_timer_get_time() / 1000000),
+            RSSI, gotXTIME ? 1 : 0,
+            (unsigned long)esp_get_free_heap_size());
+        uart_write_bytes(UART_NUM, buf, len);
+    } else {
+        uart_write_bytes(UART_NUM, "ERR:Unknown command\n", 20);
+    }
+}
+
+void vSerialTask(void *pvParameters) {
+    uart_config_t uartConfig = {
+        .baud_rate = 115200,
+        .data_bits = UART_DATA_8_BITS,
+        .parity    = UART_PARITY_DISABLE,
+        .stop_bits = UART_STOP_BITS_1,
+        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
+        .source_clk = UART_SCLK_DEFAULT,
+    };
+
+    uart_driver_install(UART_NUM, UART_BUF_SIZE * 2, UART_BUF_SIZE * 2, 0, NULL, 0);
+    uart_param_config(UART_NUM, &uartConfig);
+
+    ESP_LOGI(TAG_MAIN, "Serial command interface ready");
+
+    char cmdBuf[SERIAL_CMD_MAX];
+    int cmdLen = 0;
+    uint8_t rxBuf[64];
+
+    for (;;) {
+        int len = uart_read_bytes(UART_NUM, rxBuf, sizeof(rxBuf), pdMS_TO_TICKS(100));
+        if (len > 0) {
+            for (int i = 0; i < len; i++) {
+                char c = (char)rxBuf[i];
+                if (c == '\n' || c == '\r') {
+                    if (cmdLen > 0) {
+                        cmdBuf[cmdLen] = 0;
+                        serialHandleCommand(cmdBuf);
+                        cmdLen = 0;
+                    }
+                } else if (cmdLen < SERIAL_CMD_MAX - 1) {
+                    cmdBuf[cmdLen++] = c;
+                }
+            }
+        }
     }
 }
 
 void app_main() {
-    esp_vfs_spiffs_register(&config);
+    esp_vfs_spiffs_register(&spiffsConfig);
     readConfig(CALLSIGN, &XTIME_ADDRESS, ADDRESSES);
     dumpMessages();
 
     uiHandler.init(CALLSIGN, TAG_UI, CODE_REV, ESP_LOG_WARN);
     uiHandler.splashScreen();
 
+    // --- GPIO init ---
     gpio_set_direction(LED, GPIO_MODE_OUTPUT);
-    gpio_set_direction(UP, GPIO_MODE_INPUT);
-    gpio_set_direction(OK, GPIO_MODE_INPUT);
-    gpio_set_direction(DOWN, GPIO_MODE_INPUT);
 
-    gpio_pullup_en(UP);
-    gpio_pulldown_dis(UP);
-    gpio_pullup_en(OK);
-    gpio_pulldown_dis(OK);
-    gpio_pullup_en(DOWN);
-    gpio_pulldown_dis(DOWN);
+    gpio_config_t btnConf = {
+        .pin_bit_mask = (1ULL << UP) | (1ULL << OK) | (1ULL << DOWN),
+        .mode         = GPIO_MODE_INPUT,
+        .pull_up_en   = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type    = GPIO_INTR_NEGEDGE,
+    };
+    gpio_config(&btnConf);
 
-    gpio_set_intr_type(UP, GPIO_INTR_NEGEDGE);
-    gpio_set_intr_type(OK, GPIO_INTR_NEGEDGE);
-    gpio_set_intr_type(DOWN, GPIO_INTR_NEGEDGE);
-
-    gpio_install_isr_service((int)ESP_INTR_FLAG_IRAM);
-
+    gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
     gpio_isr_handler_add(UP, gpio_isr_handler, (void *)UP);
     gpio_isr_handler_add(OK, gpio_isr_handler, (void *)OK);
     gpio_isr_handler_add(DOWN, gpio_isr_handler, (void *)DOWN);
 
-    // sxradio.pocsagInit(frequency, offset, TAG_RADIO, ESP_LOG_INFO);
-
-    esp_log_level_set(TAG_MAIN, ESP_LOG_WARN);
+    // --- Log levels (per-tag, NOT global verbose) ---
+    esp_log_level_set(TAG_MAIN, ESP_LOG_INFO);
     esp_log_level_set(TAG_LED, ESP_LOG_WARN);
     esp_log_level_set(TAG_SPIFFS, ESP_LOG_INFO);
     esp_log_level_set(TAG_RADIO, ESP_LOG_INFO);
+    esp_log_level_set(TAG_UI, ESP_LOG_WARN);
 
-    esp_log_level_set("*", ESP_LOG_VERBOSE);
+    // --- Watchdog ---
+    esp_task_wdt_config_t wdtConfig = {
+        .timeout_ms      = WDT_TIMEOUT_S * 1000,
+        .idle_core_mask  = 0,
+        .trigger_panic   = true,
+    };
+    esp_task_wdt_init(&wdtConfig);
 
-    // xTaskCreate(vRadioTask,
-    //             "RadioTask",
-    //             50000,
-    //             NULL,
-    //             RadioTaskPriority,
-    //             NULL);
-    xTaskCreate(vLedTask,       // Entry function of the task
-                "LedTask",      // Name of the task
-                5000,           // The number of words to allocate for use as the task's
-                                // stack (arbitrary size enough for this task)
-                NULL,           // No parameter passed to the task
-                taskPriority,   // Priority of the task
-                NULL);          // No handle
-    xTaskCreate(vUITask,        // Entry function of the task
-                "UITask",       // Name of the task
-                100000,         // The number of words to allocate for use as the task's
-                                // stack (arbitrary size enough for this task)
-                NULL,           // No parameter passed to the task
-                UITaskPriority, // Priority of the task
-                NULL);          // No handle
+    // --- Tasks ---
+    xTaskCreate(vLedTask, "LedTask", 2048, NULL, LedTaskPriority, NULL);
+    xTaskCreate(vUITask, "UITask", 8192, NULL, UITaskPriority, NULL);
+    xTaskCreate(vRadioTask, "RadioTask", 8192, NULL, RadioTaskPriority, NULL);
+    xTaskCreate(vSerialTask, "SerialTask", 4096, NULL, SerialTaskPriority, NULL);
 
-    for (;;) {
-        // Display the core on which the main function is running
-        ESP_LOGV(TAG_MAIN, "app_main() is running on core %d\n", xPortGetCoreID());
-        // struct timeval tv;
-        // gettimeofday(&tv, NULL);
-        // time_t now = tv.tv_sec;
-        // // Convert now to tm struct for local timezone
-        // tm *localtm = localtime(&now);
-        // printf("The local date and time is: %s", asctime(localtm));
-
-        // Wait 1 seconds
-        vTaskDelay(1000 / portTICK_PERIOD_MS);
-    }
+    ESP_LOGI(TAG_MAIN, "All tasks started. app_main returning.");
+    // app_main can return: FreeRTOS scheduler keeps running the tasks.
 }

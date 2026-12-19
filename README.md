@@ -2,19 +2,100 @@
 
 Software for Waffle, a compact Pager and general RF multitool.
 
+Open-source POCSAG receiver built on ESP32 + SX1262 + LCD + 3 buttons.
+
 ## Table of Contents
 
+- [What's New](#whats-new)
+- [Hardware](#hardware)
 - [Compiling & Installing](#compiling--installing)
-  - [```config.json```](#configjson)
+  - [WebSerial Configuration Tool](#webserial-configuration-tool)
+  - [config.json](#configjson)
   - [TTGO LoRa32](#ttgo-lora32)
+- [Architecture](#architecture)
+- [Serial Command Reference](#serial-command-reference)
 - [Contributing](#contributing)
 - [License & Acknowledgements](#license--acknowledgements)
 
+## What's New
+
+### Stability fixes (random resets)
+
+- **ISR safety**: Button ISRs no longer call UI functions directly. They set volatile flags that are processed in the UI task context with software debounce (50ms).
+- **Memory leaks**: `readConfig()` now frees `fileContent` and calls `cJSON_Delete()`. Static buffers replace heap-allocated globals.
+- **Stack sizes**: Reduced from 100KB (UI) / 50KB (radio) to 8KB each. LED task reduced to 2KB.
+- **Log spam**: Removed `esp_log_level_set("*", ESP_LOG_VERBOSE)` which set all tags to verbose.
+- **Watchdog**: All tasks now subscribe to and feed the task watchdog (10s timeout).
+- **Buffer overflow**: `displayMessage()` now properly null-terminates. Message buffer enlarged to 128 bytes.
+- **u8g2 pass-by-value**: `drawRSSIbars()` and `createMenuBar()` now take `u8g2_t*` instead of copying the struct.
+- **VLA removed**: Variable-length array in radio code replaced with fixed buffers.
+
+### Lightweight SX1262 driver
+
+The RadioLib dependency (and the broken `RadioLib_esp32_hal`) has been replaced with a self-contained ~500-line SX1262 driver:
+
+- GFSK mode, 1200 baud, 4.5 kHz deviation, NRZ (no pulse shaping)
+- Hardware sync-word detection on POCSAG batch sync (`0x7CD215D8`)
+- Fixed-length packets (64 bytes = 16 codewords = 1 batch)
+- Software BCH(32,21) decoding with single-bit error correction
+- 7-bit ASCII message unpacking across codeword boundaries
+- FreeRTOS queue for decoded messages
+- No external dependencies beyond ESP-IDF SPI/GPIO drivers
+
+### WebSerial configuration tool
+
+`tools/webserial_config.html` — open in Chrome/Edge, connect to the device over USB serial, and configure callsign, RICs, and priorities without reflashing.
+
+## Hardware
+
+| Component | Description |
+|-----------|-------------|
+| MCU | ESP32 (TTGO LoRa32 V1 or Lolin S3 Mini) |
+| Radio | SX1262 (GFSK mode for POCSAG) |
+| Display | SSD1306 (I2C) or ST7567 (SPI), 128x64 |
+| Input | 3 buttons (UP, OK, DOWN) with interrupt + debounce |
+| Storage | SPIFFS for config.json and messages.csv |
+
+### Pin mapping (TTGO LoRa32 V1)
+
+| Signal | GPIO | Notes |
+|--------|------|-------|
+| LORA_SCK | 5 | SPI clock |
+| LORA_MISO | 19 | SPI MISO |
+| LORA_MOSI | 27 | SPI MOSI |
+| LORA_SS | 18 | SX1262 CS (NSS) |
+| LORA_DIO1 | 26 | SX1262 DIO1 (IRQ: RxDone/SyncWord) |
+| LORA_BUSY | 35 | SX1262 BUSY status |
+| LORA_RST | 23 | SX1262 reset |
+| PIN_SDA | 21 | SSD1306 I2C data |
+| PIN_SCL | 22 | SSD1306 I2C clock |
+| UP | 13 | Button (active low) |
+| OK | 15 | Button (active low) |
+| DOWN | 2 | Button (active low) |
+| LED | 25 | Status LED |
+| BUZZER | 4 | Piezo buzzer (not yet implemented) |
+
 ## Compiling & Installing
 
-### ```config.json```
+### WebSerial Configuration Tool
 
-In the ```waffle_platformio/data``` folder, there's a ```config.json``` file that you can use to configure the device.
+Open `tools/webserial_config.html` in Chrome or Edge. Click "Connect Device", select the ESP32 serial port, and use the UI to read/write configuration. No installation needed.
+
+Supported commands (also usable from any serial terminal at 115200 baud):
+
+| Command | Description |
+|---------|-------------|
+| `PING` | Returns `PONG` |
+| `CONFIG_GET` | Returns current config as JSON |
+| `CONFIG_SET {json}` | Writes config to SPIFFS |
+| `MSG_GET` | Dumps stored messages |
+| `MSG_CLEAR` | Clears message storage |
+| `STATUS` | Returns uptime, RSSI, heap info |
+| `REBOOT` | Restarts the device |
+
+### config.json
+
+In the `waffle_platformio/data` folder, there's a `config.json` file that you can use to configure the device.
 
 ```json
 {
@@ -34,9 +115,9 @@ In the ```waffle_platformio/data``` folder, there's a ```config.json``` file tha
 }
 ```
 
-- ```CALLSIGN``` : Your callsign, will be displayed on the screen.
-- ```XTIME_ADDRESS``` : The address of the XTIME POCSAG messages, leave it at 208 for DAPNET.
-- ```ADDRESSES``` : The addresses of the POCSAG messages, the first element is the address, the second is the alert priority (-1: ignore, 0: store, 1: vibrate+screen, 2: buzzer+vibrate+screen).  
+- `CALLSIGN` : Your callsign, will be displayed on the screen.
+- `XTIME_ADDRESS` : The address of the XTIME POCSAG messages, leave it at 208 for DAPNET.
+- `ADDRESSES` : The addresses of the POCSAG messages, the first element is the address, the second is the alert priority (-1: ignore, 0: store, 1: vibrate+screen, 2: buzzer+vibrate+screen).
   You can add up to 10 RICs, or leave everything at -1 to ignore them.
 
 ### TTGO LoRa32
@@ -49,24 +130,72 @@ cd Waffle_sw
 git submodule update --init --recursive
 ```
 
-Open the ```waffle_platformio``` folder in PlatformIO compile and upload the project.  
+Open the `waffle_platformio` folder in PlatformIO compile and upload the project.
 You'll also need to upload the SPIFFS image to the board, you can do this by running the following command :
 
 ```bash
 pio run -t uploadfs
 ```
 
+## Architecture
+
+```
+┌─────────────────────────────────────────────────────┐
+│                      app_main                       │
+│  ├── vLedTask      (2KB stack, prio 1)             │
+│  ├── vUITask       (8KB stack, prio 2)             │
+│  │     ├── Button debounce (volatile flags from ISR)│
+│  │     ├── Display sleep / backlight               │
+│  │     └── Message display                          │
+│  ├── vRadioTask    (8KB stack, prio 3)             │
+│  │     ├── SX1262 GFSK receiver                    │
+│  │     ├── POCSAG BCH decode + message assembly    │
+│  │     └── SPIFFS message storage                  │
+│  └── vSerialTask   (4KB stack, prio 1)             │
+│        └── WebSerial command interface             │
+└─────────────────────────────────────────────────────┘
+```
+
+### Radio pipeline
+
+```
+SX1262 (GFSK 1200bd) ──DIO1 IRQ──> radioHandler
+                                       │
+                                       ├── Sync word detect (0x7CD215D8)
+                                       ├── FIFO read (64 bytes = 16 codewords)
+                                       ├── BCH(32,21) decode + 1-bit correction
+                                       ├── Address/message codeword parsing
+                                       ├── 7-bit ASCII unpacking
+                                       └── FreeRTOS queue ──> vRadioTask ──> UI
+```
+
+## Serial Command Reference
+
+The device listens on UART0 at 115200 baud. Commands are newline-terminated ASCII strings.
+
+```
+PING                      -> PONG
+CONFIG_GET                -> CONFIG:{"CALLSIGN":"...","XTIME_ADDRESS":208,...}
+CONFIG_SET {"CALLSIGN":..} -> OK:Config saved
+MSG_GET                   -> MSGS_BEGIN\n<csv lines>\nMSGS_END
+MSG_CLEAR                 -> OK:Messages cleared
+STATUS                    -> STATUS:uptime=123,rssi=-95,xtime=1,free_heap=180000
+REBOOT                    -> OK:Rebooting
+```
+
 ## Contributing
 
-Thank you for your interest ! Please fork the repository and submit a pull request with a branch named after the feature you are working on.  
+Thank you for your interest ! Please fork the repository and submit a pull request with a branch named after the feature you are working on.
 Please make sure to follow the coding style and conventions of the project, a clang format setting for VSCode is provided below :
 
-VSCode ```C_Cpp.clang_format_fallbackStyle```  
-Settings : ```{ BasedOnStyle: LLVM, UseTab: Never, IndentWidth: 4, TabWidth: 4, AllowShortIfStatementsOnASingleLine: true, IndentCaseLabels: false, ColumnLimit: 0, AccessModifierOffset: -4, NamespaceIndentation: All, FixNamespaceComments: false, AlignConsecutiveAssignments: AcrossEmptyLines}```
+VSCode `C_Cpp.clang_format_fallbackStyle`
+Settings : `{ BasedOnStyle: LLVM, UseTab: Never, IndentWidth: 4, TabWidth: 4, AllowShortIfStatementsOnASingleLine: true, IndentCaseLabels: false, ColumnLimit: 0, AccessModifierOffset: -4, NamespaceIndentation: All, FixNamespaceComments: false, AlignConsecutiveAssignments: AcrossEmptyLines}`
 
 ## License & Acknowledgements
 
 Made with ❤️, lots of ☕️, and lack of 🛌
 
-[![License: GPL v3](https://www.gnu.org/graphics/gplv3-127x51.png)](https://www.gnu.org/licenses/gpl-3.0.en.html)  
+[![License: GPL v3](https://www.gnu.org/graphics/gplv3-127x51.png)](https://www.gnu.org/licenses/gpl-3.0.en.html)
 [GNU GPLv3](https://www.gnu.org/licenses/gpl-3.0.en.html)
+
+Radio protocol reference: POCSAG (Post Office Code Standardisation Advisory Group), BCH(32,21) codeword format per ETSI EN 300 310.
