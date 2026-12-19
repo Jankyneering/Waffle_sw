@@ -241,10 +241,12 @@ void vUITask(void *pvParameters) {
         }
 
         // --- Display sleep / backlight ---
+#ifndef DISPLAY_ALWAYS_ON
         if (currentTimeS - UILastAction > DISPLAY_SLEEP_TIME && !uiHandler.sleepFlag) {
             ESP_LOGI(TAG_MAIN, "UI going to sleep");
             uiHandler.sleep();
         }
+#endif
         if (currentTimeS - UILastAction > BACKLIGHT_SLEEP_TIME && uiHandler.getBacklightState()) {
             uiHandler.backlight(0);
         }
@@ -508,6 +510,31 @@ static void serialHandleCommand(const char *cmd) {
             RSSI, gotXTIME ? 1 : 0,
             (unsigned long)esp_get_free_heap_size());
         uart_write_bytes(UART_NUM, buf, len);
+    } else if (strncmp(cmd, "SCREEN_CAPTURE", 14) == 0) {
+        // Send framebuffer as hex-encoded lines (32 bytes / 64 hex chars per line)
+        uint8_t *fb = uiHandler.getFramebuffer();
+        size_t fbSize = uiHandler.getFramebufferSize();
+        uart_write_bytes(UART_NUM, "SCREEN_BEGIN\n", 13);
+        char hexLine[65];
+        for (size_t i = 0; i < fbSize; i += 32) {
+            size_t chunkLen = (fbSize - i) < 32 ? (fbSize - i) : 32;
+            for (size_t j = 0; j < chunkLen; j++) {
+                snprintf(&hexLine[j * 2], 3, "%02X", fb[i + j]);
+            }
+            hexLine[chunkLen * 2] = 0;
+            uart_write_bytes(UART_NUM, hexLine, chunkLen * 2);
+            uart_write_bytes(UART_NUM, "\n", 1);
+        }
+        uart_write_bytes(UART_NUM, "SCREEN_END\n", 11);
+    } else if (strncmp(cmd, "BTN_UP", 6) == 0) {
+        btnUpPending = true;
+        uart_write_bytes(UART_NUM, "OK:BTN_UP\n", 10);
+    } else if (strncmp(cmd, "BTN_OK", 6) == 0) {
+        btnOkPending = true;
+        uart_write_bytes(UART_NUM, "OK:BTN_OK\n", 10);
+    } else if (strncmp(cmd, "BTN_DOWN", 8) == 0) {
+        btnDownPending = true;
+        uart_write_bytes(UART_NUM, "OK:BTN_DOWN\n", 12);
     } else {
         uart_write_bytes(UART_NUM, "ERR:Unknown command\n", 20);
     }

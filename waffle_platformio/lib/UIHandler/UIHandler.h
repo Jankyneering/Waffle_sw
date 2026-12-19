@@ -38,6 +38,10 @@ public:
     void okButton(void *arg);
     void downButton(void *arg);
 
+    // Framebuffer access for screen mirroring (WebSerial)
+    uint8_t *getFramebuffer();
+    size_t getFramebufferSize();
+
     bool sleepFlag = false;
 
 private:

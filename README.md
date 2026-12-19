@@ -56,7 +56,17 @@ The RadioLib dependency (and the broken `RadioLib_esp32_hal`) has been replaced 
 
 ### WebSerial configuration tool
 
-`tools/webserial_config.html` — open in Chrome/Edge, connect to the device over USB serial, and configure callsign, RICs, and priorities without reflashing.
+`tools/webserial_config.html` — open in Chrome/Edge, connect to the device over USB serial.
+
+**Features:**
+- **📺 Live screen mirror** — see the device's LCD in real-time on an HTML canvas. Auto-refresh every 2s.
+- **🕹️ Virtual buttons** — click ▲ ● ▼ in the browser to navigate the device UI remotely.
+- **📨 Live message feed** — auto-polls for new POCSAG messages every 5s.
+- **⚙️ Configuration** — edit callsign, RICs, and alert priorities without reflashing.
+
+### DISPLAY_ALWAYS_ON build flag
+
+Add `-D DISPLAY_ALWAYS_ON` to any environment's `build_flags` to keep the LCD panel always on (Flipper Zero style). The backlight still times out via `BACKLIGHT_SLEEP_TIME`. Enabled by default on all S3 Mini (ST7567 LCD) environments.
 
 ## Hardware
 
@@ -116,6 +126,8 @@ Supported commands (also usable from any serial terminal at 115200 baud):
 | `MSG_GET` | Dumps stored messages |
 | `MSG_CLEAR` | Clears message storage |
 | `STATUS` | Returns uptime, RSSI, heap info |
+| `SCREEN_CAPTURE` | Sends framebuffer as hex (`SCREEN_BEGIN`…`SCREEN_END`) |
+| `BTN_UP` / `BTN_OK` / `BTN_DOWN` | Simulate button presses |
 | `REBOOT` | Restarts the device |
 
 ### config.json

@@ -13,12 +13,8 @@
             min-height: 100vh;
             padding: 20px;
         }
-        .container { max-width: 800px; margin: 0 auto; }
-        h1 {
-            color: #ffd700;
-            margin-bottom: 4px;
-            font-size: 1.8em;
-        }
+        .container { max-width: 900px; margin: 0 auto; }
+        h1 { color: #ffd700; margin-bottom: 4px; font-size: 1.8em; }
         .subtitle { color: #888; margin-bottom: 24px; font-size: 0.9em; }
         .card {
             background: #16213e;
@@ -101,6 +97,79 @@
         .badge.connected { background: #1e4d2b; color: #7ee2a8; }
         .badge.disconnected { background: #4d1e1e; color: #e27e7e; }
         .hidden { display: none; }
+
+        /* Screen mirroring */
+        .screen-container {
+            display: flex;
+            gap: 24px;
+            align-items: flex-start;
+            flex-wrap: wrap;
+        }
+        #screenCanvas {
+            background: #000;
+            border: 2px solid #0f3460;
+            border-radius: 4px;
+            image-rendering: pixelated;
+            width: 256px;
+            height: 128px;
+        }
+        .virtual-buttons {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            align-items: center;
+            padding-top: 8px;
+        }
+        .virtual-buttons button {
+            width: 80px;
+            height: 44px;
+            font-size: 1.2em;
+            margin: 0;
+        }
+        .virtual-buttons .btn-row {
+            display: flex;
+            gap: 8px;
+        }
+        .screen-controls {
+            margin-top: 12px;
+            display: flex;
+            gap: 8px;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+        .screen-controls label {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            margin: 0;
+            cursor: pointer;
+            color: #aaa;
+            font-size: 0.85em;
+        }
+        .screen-controls input[type="checkbox"] {
+            width: auto;
+            margin: 0;
+        }
+        #messageFeed {
+            background: #0d1b2a;
+            border: 1px solid #0f3460;
+            border-radius: 4px;
+            padding: 12px;
+            font-family: 'Courier New', monospace;
+            font-size: 0.85em;
+            max-height: 300px;
+            overflow-y: auto;
+            margin-top: 8px;
+        }
+        .msg-entry {
+            padding: 6px 0;
+            border-bottom: 1px solid #0f3460;
+        }
+        .msg-entry:last-child { border-bottom: none; }
+        .msg-ric { color: #ffd700; font-weight: bold; }
+        .msg-rssi { color: #888; font-size: 0.8em; }
+        .msg-text { color: #e0e0e0; margin-top: 2px; }
+        .msg-time { color: #666; font-size: 0.75em; }
     </style>
 </head>
 <body>
@@ -119,6 +188,45 @@
         </div>
 
         <div id="configPanel" class="hidden">
+            <!-- Screen Mirroring -->
+            <div class="card">
+                <h2>📺 Live Screen Mirror</h2>
+                <div class="screen-container">
+                    <canvas id="screenCanvas" width="128" height="64"></canvas>
+                    <div class="virtual-buttons">
+                        <button id="vBtnUp" title="Up (send BTN_UP)">▲</button>
+                        <div class="btn-row">
+                            <button id="vBtnDown" title="Down (send BTN_DOWN)">▼</button>
+                            <button id="vBtnOk" title="OK (send BTN_OK)">●</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="screen-controls">
+                    <button id="btnCapture">Capture Screen</button>
+                    <label>
+                        <input type="checkbox" id="autoCapture">
+                        Auto-refresh (2s)
+                    </label>
+                </div>
+            </div>
+
+            <!-- Live Message Feed -->
+            <div class="card">
+                <h2>📨 Live Message Feed</h2>
+                <div class="screen-controls" style="margin-top:0;margin-bottom:8px">
+                    <button id="btnPollMessages">Poll Messages</button>
+                    <label>
+                        <input type="checkbox" id="autoPoll">
+                        Auto-poll (5s)
+                    </label>
+                    <button id="btnClearFeed" class="danger" style="margin-left:auto">Clear Feed</button>
+                </div>
+                <div id="messageFeed">
+                    <span style="color:#666">No messages yet. Click "Poll Messages" or enable auto-poll.</span>
+                </div>
+            </div>
+
+            <!-- Device Settings -->
             <div class="card">
                 <h2>Device Settings</h2>
                 <div class="row">
@@ -133,30 +241,29 @@
                 </div>
             </div>
 
+            <!-- POCSAG Addresses -->
             <div class="card">
                 <h2>POCSAG Addresses (RICs)</h2>
                 <table>
                     <thead>
-                        <tr>
-                            <th>#</th>
-                            <th>Address (RIC)</th>
-                            <th>Priority</th>
-                        </tr>
+                        <tr><th>#</th><th>Address (RIC)</th><th>Priority</th></tr>
                     </thead>
                     <tbody id="addressTable"></tbody>
                 </table>
                 <label style="margin-top:8px">Priority: -1=ignore, 0=store, 1=vibrate+screen, 2=buzzer+vibrate+screen</label>
             </div>
 
+            <!-- Actions -->
             <div class="card">
                 <h2>Actions</h2>
                 <button id="btnGetConfig">Read from Device</button>
                 <button id="btnSetConfig" class="primary">Write to Device</button>
-                <button id="btnGetMessages">Read Messages</button>
+                <button id="btnGetMessages">Read All Messages</button>
                 <button id="btnClearMessages" class="danger">Clear Messages</button>
                 <button id="btnReboot" class="danger">Reboot Device</button>
             </div>
 
+            <!-- Console -->
             <div class="card">
                 <h2>Console</h2>
                 <div id="log"></div>
@@ -169,8 +276,17 @@
         let reader = null;
         let writer = null;
         let readBuffer = '';
+        let screenCaptureActive = false;
+        let screenHexLines = [];
+        let messagePollActive = false;
+        let lastMessageCount = 0;
+        let seenMessages = new Set();
+        let autoCaptureTimer = null;
+        let autoPollTimer = null;
 
         const $ = id => document.getElementById(id);
+        const SCREEN_W = 128;
+        const SCREEN_H = 64;
 
         function log(msg) {
             const el = $('log');
@@ -193,9 +309,106 @@
             $('btnConnect').disabled = connected;
             $('btnDisconnect').disabled = !connected;
             $('configPanel').classList.toggle('hidden', !connected);
+            if (!connected) {
+                stopAutoCapture();
+                stopAutoPoll();
+            }
         }
 
-        // Build address table rows
+        // === Screen Canvas Rendering ===
+        // u8g2 buffer layout for 128x64: 16 tiles wide × 8 tiles tall,
+        // each tile is 8 bytes (8×8 pixels, column-major, LSB=top)
+        function renderScreen(hexData) {
+            const canvas = $('screenCanvas');
+            const ctx = canvas.getContext('2d');
+            const imgData = ctx.createImageData(SCREEN_W, SCREEN_H);
+            const bytes = hexToBytes(hexData);
+
+            for (let y = 0; y < SCREEN_H; y++) {
+                for (let x = 0; x < SCREEN_W; x++) {
+                    const tileX = Math.floor(x / 8);
+                    const tileY = Math.floor(y / 8);
+                    const byteInTile = x % 8;
+                    const bitInByte = y % 8;
+                    const bufIdx = (tileY * 16 + tileX) * 8 + byteInTile;
+                    const pixelOn = bytes[bufIdx] && (bytes[bufIdx] & (1 << bitInByte));
+                    const idx = (y * SCREEN_W + x) * 4;
+                    const val = pixelOn ? 255 : 0;
+                    imgData.data[idx] = val;
+                    imgData.data[idx + 1] = val;
+                    imgData.data[idx + 2] = val;
+                    imgData.data[idx + 3] = 255;
+                }
+            }
+            ctx.putImageData(imgData, 0, 0);
+        }
+
+        function hexToBytes(hex) {
+            const bytes = new Uint8Array(hex.length / 2);
+            for (let i = 0; i < bytes.length; i++) {
+                bytes[i] = parseInt(hex.substr(i * 2, 2), 16);
+            }
+            return bytes;
+        }
+
+        function clearScreen() {
+            const canvas = $('screenCanvas');
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, SCREEN_W, SCREEN_H);
+        }
+
+        // === Message Feed ===
+        function addMessageToFeed(ric, text, rssi) {
+            const feed = $('messageFeed');
+            if (feed.querySelector('span')) feed.innerHTML = '';
+
+            const key = ric + '|' + text;
+            if (seenMessages.has(key)) return;
+            seenMessages.add(key);
+
+            const entry = document.createElement('div');
+            entry.className = 'msg-entry';
+            const time = new Date().toLocaleTimeString();
+            entry.innerHTML = `
+                <span class="msg-ric">RIC ${ric}</span>
+                <span class="msg-rssi">${rssi !== '?' ? ' RSSI ' + rssi + 'dBm' : ''}</span>
+                <span class="msg-time"> ${time}</span>
+                <div class="msg-text">${escapeHtml(text)}</div>
+            `;
+            feed.prepend(entry);
+        }
+
+        function escapeHtml(str) {
+            return str.replace(/[&<>"']/g, c => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            }[c]));
+        }
+
+        function clearFeed() {
+            seenMessages.clear();
+            $('messageFeed').innerHTML = '<span style="color:#666">Feed cleared. Waiting for messages...</span>';
+        }
+
+        // === Auto-refresh controls ===
+        function startAutoCapture() {
+            if (autoCaptureTimer) return;
+            autoCaptureTimer = setInterval(() => sendCommand('SCREEN_CAPTURE'), 2000);
+            sendCommand('SCREEN_CAPTURE');
+        }
+        function stopAutoCapture() {
+            if (autoCaptureTimer) { clearInterval(autoCaptureTimer); autoCaptureTimer = null; }
+        }
+        function startAutoPoll() {
+            if (autoPollTimer) return;
+            autoPollTimer = setInterval(() => sendCommand('MSG_GET'), 5000);
+            sendCommand('MSG_GET');
+        }
+        function stopAutoPoll() {
+            if (autoPollTimer) { clearInterval(autoPollTimer); autoPollTimer = null; }
+        }
+
+        // === Build address table ===
         function buildAddressTable() {
             const tbody = $('addressTable');
             tbody.innerHTML = '';
@@ -233,6 +446,7 @@
             }
         }
 
+        // === Serial connection ===
         async function connect() {
             try {
                 port = await navigator.serial.requestPort();
@@ -248,6 +462,8 @@
         }
 
         async function disconnect() {
+            stopAutoCapture();
+            stopAutoPoll();
             if (reader) { await reader.cancel(); reader = null; }
             if (port) { await port.close(); port = null; }
             updateConnBadge(false);
@@ -262,8 +478,7 @@
                         const { value, done } = await reader.read();
                         if (done) break;
                         if (value) {
-                            const text = new TextDecoder().decode(value);
-                            readBuffer += text;
+                            readBuffer += new TextDecoder().decode(value);
                             processBuffer();
                         }
                     }
@@ -286,7 +501,21 @@
         }
 
         function handleLine(line) {
-            if (line.startsWith('CONFIG:')) {
+            if (line === 'SCREEN_BEGIN') {
+                screenCaptureActive = true;
+                screenHexLines = [];
+            } else if (line === 'SCREEN_END') {
+                screenCaptureActive = false;
+                const hex = screenHexLines.join('');
+                if (hex.length >= SCREEN_W * SCREEN_H / 8 * 2) {
+                    renderScreen(hex);
+                }
+            } else if (screenCaptureActive) {
+                // Hex data line during screen capture
+                if (/^[0-9A-Fa-f]+$/.test(line)) {
+                    screenHexLines.push(line);
+                }
+            } else if (line.startsWith('CONFIG:')) {
                 try {
                     const config = JSON.parse(line.substring(7));
                     $('callsign').value = config.CALLSIGN || '';
@@ -297,22 +526,30 @@
                 } catch (e) {
                     log('Failed to parse config: ' + e.message);
                 }
+            } else if (line === 'MSGS_BEGIN') {
+                messagePollActive = true;
+            } else if (line === 'MSGS_END') {
+                messagePollActive = false;
+            } else if (messagePollActive) {
+                // CSV line: address,message,rssi
+                const parts = line.split(',');
+                if (parts.length >= 2) {
+                    const ric = parts[0];
+                    const rssi = parts.length >= 3 ? parts[2] : '?';
+                    const text = parts.slice(1, parts.length >= 3 ? -1 : undefined).join(',');
+                    addMessageToFeed(ric, text, rssi);
+                }
             } else if (line.startsWith('OK:')) {
                 log(line);
                 showStatus(line.substring(3), false);
             } else if (line.startsWith('ERR:')) {
                 log(line);
                 showStatus(line.substring(4), true);
-            } else if (line.startsWith('MSGS_BEGIN')) {
-                log('--- Messages ---');
-            } else if (line.startsWith('MSGS_END')) {
-                log('--- End messages ---');
             } else if (line.startsWith('STATUS:')) {
                 log(line);
-            } else if (line.startsWith('PONG')) {
+            } else if (line === 'PONG') {
                 log('PONG received');
             } else {
-                // Pass through device log output
                 log('DEV: ' + line);
             }
         }
@@ -326,15 +563,14 @@
             await writer.write(new TextEncoder().encode(cmd + '\n'));
             writer.releaseLock();
             writer = null;
-            log('>> ' + cmd.substring(0, 80) + (cmd.length > 80 ? '...' : ''));
+            if (cmd.length < 100) log('>> ' + cmd);
         }
 
-        // Button handlers
+        // === Button handlers ===
         $('btnConnect').addEventListener('click', connect);
         $('btnDisconnect').addEventListener('click', disconnect);
 
         $('btnGetConfig').addEventListener('click', () => sendCommand('CONFIG_GET'));
-
         $('btnSetConfig').addEventListener('click', () => {
             const config = {
                 CALLSIGN: $('callsign').value,
@@ -346,11 +582,29 @@
 
         $('btnGetMessages').addEventListener('click', () => sendCommand('MSG_GET'));
         $('btnClearMessages').addEventListener('click', () => {
-            if (confirm('Clear all stored messages?')) sendCommand('MSG_CLEAR');
+            if (confirm('Clear all stored messages on device?')) sendCommand('MSG_CLEAR');
         });
         $('btnReboot').addEventListener('click', () => {
             if (confirm('Reboot device?')) sendCommand('REBOOT');
         });
+
+        // Screen mirroring
+        $('btnCapture').addEventListener('click', () => sendCommand('SCREEN_CAPTURE'));
+        $('autoCapture').addEventListener('change', (e) => {
+            e.target.checked ? startAutoCapture() : stopAutoCapture();
+        });
+
+        // Virtual buttons
+        $('vBtnUp').addEventListener('click', () => sendCommand('BTN_UP'));
+        $('vBtnOk').addEventListener('click', () => sendCommand('BTN_OK'));
+        $('vBtnDown').addEventListener('click', () => sendCommand('BTN_DOWN'));
+
+        // Message feed
+        $('btnPollMessages').addEventListener('click', () => sendCommand('MSG_GET'));
+        $('autoPoll').addEventListener('change', (e) => {
+            e.target.checked ? startAutoPoll() : stopAutoPoll();
+        });
+        $('btnClearFeed').addEventListener('click', clearFeed);
 
         // Check Web Serial support
         if (!('serial' in navigator)) {
@@ -359,6 +613,7 @@
         }
 
         buildAddressTable();
+        clearScreen();
     </script>
 </body>
 </html>

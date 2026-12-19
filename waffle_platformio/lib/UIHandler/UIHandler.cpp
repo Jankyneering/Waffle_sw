@@ -291,3 +291,11 @@ void UIHandler::downButton(void *arg) {
     }
     _redrawFlag++;
 }
+
+uint8_t *UIHandler::getFramebuffer() {
+    return u8g2_GetBufferPtr(&u8g2);
+}
+
+size_t UIHandler::getFramebufferSize() {
+    return (size_t)u8g2_GetBufferTileHeight(&u8g2) * u8g2_GetBufferTileWidth(&u8g2) * 8;
+}
