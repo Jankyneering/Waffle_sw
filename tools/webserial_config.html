@@ -203,10 +203,7 @@
                 </div>
                 <div class="screen-controls">
                     <button id="btnCapture">Capture Screen</button>
-                    <label>
-                        <input type="checkbox" id="autoCapture">
-                        Auto-refresh (2s)
-                    </label>
+                    <span style="color:#666;font-size:0.8em;margin-left:8px">⚡ Auto-updates on change (push)</span>
                 </div>
             </div>
 
@@ -214,11 +211,8 @@
             <div class="card">
                 <h2>📨 Live Message Feed</h2>
                 <div class="screen-controls" style="margin-top:0;margin-bottom:8px">
-                    <button id="btnPollMessages">Poll Messages</button>
-                    <label>
-                        <input type="checkbox" id="autoPoll">
-                        Auto-poll (5s)
-                    </label>
+                    <button id="btnPollMessages">Refresh Messages</button>
+                    <span style="color:#666;font-size:0.8em;margin-left:8px">⚡ Auto-updates on new message (push)</span>
                     <button id="btnClearFeed" class="danger" style="margin-left:auto">Clear Feed</button>
                 </div>
                 <div id="messageFeed">
@@ -226,9 +220,9 @@
                 </div>
             </div>
 
-            <!-- Device Settings -->
+            <!-- Device Settings (auto-loaded on connect) -->
             <div class="card">
-                <h2>Device Settings</h2>
+                <h2>Device Settings <span style="color:#666;font-size:0.7em;font-weight:normal">— auto-loaded on connect</span></h2>
                 <div class="row">
                     <div>
                         <label>Callsign</label>
@@ -279,10 +273,7 @@
         let screenCaptureActive = false;
         let screenHexLines = [];
         let messagePollActive = false;
-        let lastMessageCount = 0;
         let seenMessages = new Set();
-        let autoCaptureTimer = null;
-        let autoPollTimer = null;
 
         const $ = id => document.getElementById(id);
         const SCREEN_W = 128;
@@ -309,10 +300,6 @@
             $('btnConnect').disabled = connected;
             $('btnDisconnect').disabled = !connected;
             $('configPanel').classList.toggle('hidden', !connected);
-            if (!connected) {
-                stopAutoCapture();
-                stopAutoPoll();
-            }
         }
 
         // === Screen Canvas Rendering ===
@@ -390,23 +377,9 @@
             $('messageFeed').innerHTML = '<span style="color:#666">Feed cleared. Waiting for messages...</span>';
         }
 
-        // === Auto-refresh controls ===
-        function startAutoCapture() {
-            if (autoCaptureTimer) return;
-            autoCaptureTimer = setInterval(() => sendCommand('SCREEN_CAPTURE'), 2000);
-            sendCommand('SCREEN_CAPTURE');
-        }
-        function stopAutoCapture() {
-            if (autoCaptureTimer) { clearInterval(autoCaptureTimer); autoCaptureTimer = null; }
-        }
-        function startAutoPoll() {
-            if (autoPollTimer) return;
-            autoPollTimer = setInterval(() => sendCommand('MSG_GET'), 5000);
-            sendCommand('MSG_GET');
-        }
-        function stopAutoPoll() {
-            if (autoPollTimer) { clearInterval(autoPollTimer); autoPollTimer = null; }
-        }
+        // === Push-based updates (no polling needed) ===
+        // Device sends EVT:SCREEN on redraw and EVT:MSG on new message.
+        // Manual capture/poll buttons remain for on-demand refresh.
 
         // === Build address table ===
         function buildAddressTable() {
@@ -455,6 +428,12 @@
                 showStatus('Connected to device', false);
                 log('Serial connection opened at 115200 baud');
                 startReading();
+                // Auto-load config and initial screen (push-based updates follow)
+                setTimeout(() => {
+                    sendCommand('CONFIG_GET');
+                    sendCommand('SCREEN_CAPTURE');
+                    sendCommand('MSG_GET');
+                }, 500);
             } catch (e) {
                 showStatus('Connection failed: ' + e.message, true);
                 log('ERROR: ' + e.message);
@@ -462,8 +441,6 @@
         }
 
         async function disconnect() {
-            stopAutoCapture();
-            stopAutoPoll();
             if (reader) { await reader.cancel(); reader = null; }
             if (port) { await port.close(); port = null; }
             updateConnBadge(false);
@@ -501,7 +478,19 @@
         }
 
         function handleLine(line) {
-            if (line === 'SCREEN_BEGIN') {
+            if (line === 'EVT:SCREEN') {
+                // Device pushed a screen update — capture immediately
+                sendCommand('SCREEN_CAPTURE');
+            } else if (line.startsWith('EVT:MSG,')) {
+                // Device pushed a new message: EVT:MSG,<ric>,<rssi>,<text>
+                const parts = line.substring(8).split(',');
+                if (parts.length >= 3) {
+                    const ric = parts[0];
+                    const rssi = parts[1];
+                    const text = parts.slice(2).join(',');
+                    addMessageToFeed(ric, text, rssi);
+                }
+            } else if (line === 'SCREEN_BEGIN') {
                 screenCaptureActive = true;
                 screenHexLines = [];
             } else if (line === 'SCREEN_END') {
@@ -590,9 +579,6 @@
 
         // Screen mirroring
         $('btnCapture').addEventListener('click', () => sendCommand('SCREEN_CAPTURE'));
-        $('autoCapture').addEventListener('change', (e) => {
-            e.target.checked ? startAutoCapture() : stopAutoCapture();
-        });
 
         // Virtual buttons
         $('vBtnUp').addEventListener('click', () => sendCommand('BTN_UP'));
@@ -601,9 +587,6 @@
 
         // Message feed
         $('btnPollMessages').addEventListener('click', () => sendCommand('MSG_GET'));
-        $('autoPoll').addEventListener('change', (e) => {
-            e.target.checked ? startAutoPoll() : stopAutoPoll();
-        });
         $('btnClearFeed').addEventListener('click', clearFeed);
 
         // Check Web Serial support
