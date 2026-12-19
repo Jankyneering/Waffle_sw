@@ -4,13 +4,14 @@
  * Lightweight POCSAG receiver driver for SX1262 and SX1278.
  * Self-contained: no RadioLib dependency.
  *
- * Select the chip via build flag: -D SX1262 or -D SX1278
+ * Select the driver via build flag:
+ *   -D SX1278        → SX1278 FSK packet mode (FIFO + DIO0 PayloadReady)
+ *   -D SX1278_DIRECT → SX1278 FSK direct mode (DIO1 clock + DIO2 data, SW decoder)
+ *   -D SX1262        → SX1262 GFSK packet mode (command-based SPI + DIO1)
  *
- * Both drivers share the same public API. The SX1262 uses a
- * command-based SPI interface with GFSK modulation; the SX1278
- * uses direct register access with FSK packet mode. Both perform
- * hardware sync-word detection on the POCSAG batch sync codeword
- * (0x7CD215D8) and decode BCH(32,21) codewords in software.
+ * All drivers share the same public API. Direct mode gives the lowest
+ * packet drops for POCSAG because the raw demodulated bitstream is
+ * sampled on every clock edge — no packet framing overhead.
  */
 
 #ifndef RADIOHANDLER_H
@@ -24,8 +25,8 @@
 #include <freertos/semphr.h>
 #include <stdint.h>
 
-#if !defined(SX1262) && !defined(SX1278)
-#error "Define either SX1262 or SX1278 in build flags"
+#if !defined(SX1262) && !defined(SX1278) && !defined(SX1278_DIRECT)
+#error "Define SX1262, SX1278, or SX1278_DIRECT in build flags"
 #endif
 
 // === Shared POCSAG constants ===
@@ -33,6 +34,10 @@
 #define POCSAG_IDLE_CODEWORD       0x7A89C197
 #define POCSAG_CODEWORDS_PER_BATCH 16
 #define POCSAG_BATCH_BYTES         (POCSAG_CODEWORDS_PER_BATCH * 4) // 64
+
+// Direct mode: bit buffer size (must be power of 2)
+#define DIRECT_BITBUF_SIZE  512  // bits (64 bytes)
+#define DIRECT_BITBUF_MASK  (DIRECT_BITBUF_SIZE - 1)
 
 // Decoded message queue item
 typedef struct {
@@ -44,10 +49,13 @@ typedef struct {
 
 class radioHandler {
 public:
-#ifdef SX1262
+#if defined(SX1262)
     radioHandler(int pin_sck, int pin_miso, int pin_mosi, int pin_cs,
                  int pin_dio1, int pin_busy, int pin_rst);
-#else // SX1278
+#elif defined(SX1278_DIRECT)
+    radioHandler(int pin_sck, int pin_miso, int pin_mosi, int pin_cs,
+                 int pin_dio1_clk, int pin_dio2_data, int pin_rst);
+#else // SX1278 packet mode
     radioHandler(int pin_sck, int pin_miso, int pin_mosi, int pin_cs,
                  int pin_dio0, int pin_rst);
 #endif
@@ -60,7 +68,7 @@ public:
     // Enter continuous RX mode.
     int startRx();
 
-    // Poll radio hardware and process any pending FIFO data.
+    // Poll radio hardware and process any pending data.
     // Returns number of decoded messages waiting.
     int available();
 
@@ -73,8 +81,10 @@ public:
 private:
     // --- Hardware pins (shared) ---
     int _pin_sck, _pin_miso, _pin_mosi, _pin_cs, _pin_rst;
-#ifdef SX1262
+#if defined(SX1262)
     int _pin_dio1, _pin_busy;
+#elif defined(SX1278_DIRECT)
+    int _pin_dio1_clk, _pin_dio2_data;
 #else
     int _pin_dio0;
 #endif
@@ -102,7 +112,7 @@ private:
     uint64_t _bitBuffer;
     int _bitCount;
 
-#ifdef SX1262
+#if defined(SX1262)
     // --- SX1262: command-based SPI ---
     void waitBusy();
     void writeCommand(uint8_t cmd, const uint8_t *data, size_t len);
@@ -116,8 +126,38 @@ private:
     void clearIrqStatus();
     int readFifo(uint8_t *buffer, size_t maxLen);
     static void IRAM_ATTR dio1IsrHandler(void *arg);
+
+#elif defined(SX1278_DIRECT)
+    // --- SX1278 direct mode: continuous FSK, SW bit recovery ---
+    void writeReg(uint8_t addr, uint8_t value);
+    uint8_t readReg(uint8_t addr);
+    void writeRegs(uint8_t addr, const uint8_t *data, size_t len);
+    int configDirectMode();
+
+    // Bit-level circular buffer (written by ISR, read by task)
+    volatile uint8_t _bitBuf[DIRECT_BITBUF_SIZE / 8];
+    volatile uint16_t _bitWritePos;  // bit position (0 to DIRECT_BITBUF_SIZE-1)
+    volatile uint16_t _bitReadPos;
+    volatile uint32_t _bitsAvailable;
+
+    // Direct-mode receiver state machine
+    typedef enum {
+        DIRECT_STATE_HUNT_PREAMBLE,
+        DIRECT_STATE_HUNT_SYNC,
+        DIRECT_STATE_READ_CODEWORDS,
+    } directState_t;
+    directState_t _directState;
+    uint32_t _directShiftReg;
+    int _directBitCount;
+    int _directCodewordCount;
+    uint32_t _directCodewords[POCSAG_CODEWORDS_PER_BATCH];
+
+    static void IRAM_ATTR dio1ClockIsr(void *arg);
+    void processDirectBits();
+    bool directFindSync();
+
 #else
-    // --- SX1278: direct register access ---
+    // --- SX1278 packet mode: direct register access ---
     void writeReg(uint8_t addr, uint8_t value);
     uint8_t readReg(uint8_t addr);
     void writeRegs(uint8_t addr, const uint8_t *data, size_t len);

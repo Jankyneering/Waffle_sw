@@ -41,7 +41,10 @@
 #ifdef SX1262
 #define LORA_DIO1 26   // SX1262 DIO1 (main IRQ: RxDone, SyncWordValid)
 #define LORA_BUSY 35   // SX1262 BUSY (chip status output)
-#else // SX1278
+#elif defined(SX1278_DIRECT)
+#define LORA_DIO1_CLK  35  // SX1278 DIO1 = recovered bit clock (1200 Hz)
+#define LORA_DIO2_DATA 34  // SX1278 DIO2 = demodulated data
+#else // SX1278 packet mode
 #define LORA_DIO0 26   // SX1278 DIO0 (PayloadReady IRQ)
 #define LORA_DIO1 35   // SX1278 DIO1 (optional: sync word detect)
 #define LORA_DIO2 34   // SX1278 DIO2 (optional: data output)
@@ -79,6 +82,9 @@
 #ifdef SX1262
 #define LORA_DIO1 14
 #define LORA_BUSY 38
+#elif defined(SX1278_DIRECT)
+#define LORA_DIO1_CLK  38
+#define LORA_DIO2_DATA 39
 #else // SX1278
 #define LORA_DIO0 14
 #define LORA_DIO1 38

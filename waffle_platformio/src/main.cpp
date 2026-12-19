@@ -66,9 +66,11 @@ UIHandler uiHandler(PIN_SDA, PIN_SCL);
 UIHandler uiHandler(MOSI, SCK, LCD_CS, LCD_DC, LCD_RST, LCD_BACKLIGHT);
 #endif
 
-#ifdef SX1262
+#if defined(SX1262)
 radioHandler sxradio(LORA_SCK, LORA_MISO, LORA_MOSI, LORA_SS, LORA_DIO1, LORA_BUSY, LORA_RST);
-#else // SX1278
+#elif defined(SX1278_DIRECT)
+radioHandler sxradio(LORA_SCK, LORA_MISO, LORA_MOSI, LORA_SS, LORA_DIO1_CLK, LORA_DIO2_DATA, LORA_RST);
+#else // SX1278 packet mode
 radioHandler sxradio(LORA_SCK, LORA_MISO, LORA_MOSI, LORA_SS, LORA_DIO0, LORA_RST);
 #endif
 
