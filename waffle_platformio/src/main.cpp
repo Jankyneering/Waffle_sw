@@ -63,6 +63,9 @@ static const char *TAG_MAIN   = "[MAIN      ]";
 static const char *TAG_UI     = "[UI_Handler]";
 static const char *TAG_LED    = "[LED       ]";
 static const char *TAG_RADIO  = "[RADIO     ]";
+
+// Forward declarations (functions defined later in file)
+static void serialWrite(const char *data, size_t len);
 static const char *TAG_SPIFFS = "[SPIFFS    ]";
 
 #ifdef SSD1306
