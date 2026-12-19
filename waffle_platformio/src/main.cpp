@@ -36,7 +36,7 @@ static volatile int RSSI        = -180;
 
 // Static buffers (no heap allocation, no leaks)
 static char message[256];
-static char fullMessage[256];
+static char fullMessage[512];
 static int address = 0;
 
 // Button pending flags (written by ISR, cleared by UI task)
@@ -514,16 +514,13 @@ static void serialHandleCommand(const char *cmd) {
 }
 
 void vSerialTask(void *pvParameters) {
-    uart_config_t uartConfig = {
-        .baud_rate = 115200,
-        .data_bits = UART_DATA_8_BITS,
-        .parity    = UART_PARITY_DISABLE,
-        .stop_bits = UART_STOP_BITS_1,
-        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
-        .rx_flow_ctrl_thresh = 0,
-        .source_clk = UART_SCLK_DEFAULT,
-        .flags = 0,
-    };
+    uart_config_t uartConfig = {};
+    uartConfig.baud_rate = 115200;
+    uartConfig.data_bits = UART_DATA_8_BITS;
+    uartConfig.parity    = UART_PARITY_DISABLE;
+    uartConfig.stop_bits = UART_STOP_BITS_1;
+    uartConfig.flow_ctrl = UART_HW_FLOWCTRL_DISABLE;
+    uartConfig.source_clk = UART_SCLK_DEFAULT;
 
     uart_driver_install(UART_NUM, UART_BUF_SIZE * 2, UART_BUF_SIZE * 2, 0, NULL, 0);
     uart_param_config(UART_NUM, &uartConfig);
