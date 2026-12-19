@@ -87,11 +87,12 @@
 #define LORA_SPI_HOST SPI2_HOST
 
 // Shared SPI pins (shares SCK/MOSI with LCD, separate CS)
+// User wiring: SCK=12, MOSI=11, MISO=13, RST not connected
 #define LORA_SCK  12
-#define LORA_MISO 37
+#define LORA_MISO 13
 #define LORA_MOSI 11
 #define LORA_SS   10
-#define LORA_RST  9
+#define LORA_RST  -1  // Not connected - SX1278 has internal power-on reset
 
 #ifdef SX1262
 #define LORA_DIO1 14
