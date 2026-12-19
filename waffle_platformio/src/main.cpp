@@ -297,7 +297,8 @@ void vUITask(void *pvParameters) {
 }
 
 void vRadioTask(void *pvParameters) {
-    if (esp_task_wdt_add(NULL) != ESP_OK) {
+    bool wdtSubscribed = (esp_task_wdt_add(NULL) == ESP_OK);
+    if (!wdtSubscribed) {
         ESP_LOGW(TAG_RADIO, "RadioTask: WDT add failed, running without watchdog");
     }
 
@@ -305,12 +306,16 @@ void vRadioTask(void *pvParameters) {
 
     if (sxradio.begin(FREQUENCY + OFFSET, TAG_RADIO, ESP_LOG_INFO) != 0) {
         ESP_LOGE(TAG_RADIO, "Radio init failed! Radio task halting.");
+        // MUST unregister from watchdog before deleting task,
+        // otherwise TWDT waits forever for a dead task and triggers.
+        if (wdtSubscribed) esp_task_wdt_delete(NULL);
         vTaskDelete(NULL);
         return;
     }
 
     if (sxradio.startRx() != 0) {
         ESP_LOGE(TAG_RADIO, "Radio startRx failed! Radio task halting.");
+        if (wdtSubscribed) esp_task_wdt_delete(NULL);
         vTaskDelete(NULL);
         return;
     }
