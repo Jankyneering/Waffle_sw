@@ -43,6 +43,7 @@ static int address = 0;
 static volatile bool btnUpPending   = false;
 static volatile bool btnOkPending   = false;
 static volatile bool btnDownPending = false;
+static volatile bool displayReady   = false;
 
 char CALLSIGN[32] = "N0CALL";
 int XTIME_ADDRESS = 208;
@@ -520,6 +521,10 @@ static void serialHandleCommand(const char *cmd) {
             (unsigned long)esp_get_free_heap_size());
         uart_write_bytes(UART_NUM, buf, len);
     } else if (strncmp(cmd, "SCREEN_CAPTURE", 14) == 0) {
+        if (!displayReady) {
+            uart_write_bytes(UART_NUM, "ERR:Display not ready yet\n", 26);
+            return;
+        }
         // Send framebuffer as hex-encoded lines (32 bytes / 64 hex chars per line)
         // Uses manual hex conversion (much faster than snprintf per byte)
         static const char hexChars[] = "0123456789ABCDEF";
@@ -593,6 +598,11 @@ void vSerialTask(void *pvParameters) {
 }
 
 void app_main() {
+    // --- Start serial task FIRST so we always have debug connectivity,
+    // even if display/radio/SPIFFS init blocks or fails ---
+    xTaskCreate(vSerialTask, "SerialTask", 4096, NULL, SerialTaskPriority, NULL);
+    ESP_LOGI(TAG_MAIN, "Serial task started early");
+
     esp_vfs_spiffs_register(&spiffsConfig);
     readConfig(CALLSIGN, &XTIME_ADDRESS, ADDRESSES);
     dumpMessages();
@@ -606,7 +616,7 @@ void app_main() {
         spi_bus_config_t sharedBus = {};
         sharedBus.sclk_io_num   = SCK;       // 12 (shared with display)
         sharedBus.mosi_io_num   = MOSI;      // 11 (shared with display)
-        sharedBus.miso_io_num   = LORA_MISO; // 37 (radio only, display ignores)
+        sharedBus.miso_io_num   = LORA_MISO; // 13 (radio only, display ignores)
         sharedBus.quadwp_io_num = -1;
         sharedBus.quadhd_io_num = -1;
         sharedBus.max_transfer_sz = 512;
@@ -620,8 +630,11 @@ void app_main() {
     }
 #endif
 
+    ESP_LOGI(TAG_MAIN, "Initializing display...");
     uiHandler.init(CALLSIGN, TAG_UI, CODE_REV, ESP_LOG_WARN);
+    ESP_LOGI(TAG_MAIN, "Display initialized, showing splash");
     uiHandler.splashScreen();
+    displayReady = true;
 
     // --- GPIO init ---
     gpio_set_direction(LED, GPIO_MODE_OUTPUT);
@@ -665,11 +678,10 @@ void app_main() {
         ESP_LOGW(TAG_MAIN, "TWDT init failed (%d), continuing without watchdog", wdtErr);
     }
 
-    // --- Tasks ---
+    // --- Tasks (serial already started at top of app_main) ---
     xTaskCreate(vLedTask, "LedTask", 2048, NULL, LedTaskPriority, NULL);
     xTaskCreate(vUITask, "UITask", 8192, NULL, UITaskPriority, NULL);
     xTaskCreate(vRadioTask, "RadioTask", 8192, NULL, RadioTaskPriority, NULL);
-    xTaskCreate(vSerialTask, "SerialTask", 4096, NULL, SerialTaskPriority, NULL);
 
     ESP_LOGI(TAG_MAIN, "All tasks started. app_main returning.");
     // app_main can return: FreeRTOS scheduler keeps running the tasks.
