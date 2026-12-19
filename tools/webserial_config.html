@@ -66,14 +66,20 @@
         th { color: #ffd700; font-weight: 600; }
         td input { margin: 0; padding: 4px 8px; font-size: 0.85em; }
         #status {
-            padding: 8px 12px;
-            border-radius: 4px;
-            font-size: 0.85em;
-            margin-top: 8px;
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            z-index: 1000;
+            padding: 12px 20px;
+            border-radius: 8px;
+            font-size: 0.9em;
             display: none;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+            max-width: 320px;
+            pointer-events: none;
         }
-        #status.ok { display: block; background: #1e4d2b; color: #7ee2a8; }
-        #status.err { display: block; background: #4d1e1e; color: #e27e7e; }
+        #status.ok { display: block; background: #1e4d2b; color: #7ee2a8; border: 1px solid #7ee2a8; }
+        #status.err { display: block; background: #4d1e1e; color: #e27e7e; border: 1px solid #e27e7e; }
         #log {
             background: #0d1b2a;
             border: 1px solid #0f3460;
@@ -184,8 +190,9 @@
             <h2>Connection</h2>
             <button id="btnConnect" class="primary">Connect Device</button>
             <button id="btnDisconnect" disabled>Disconnect</button>
-            <div id="status"></div>
         </div>
+
+        <div id="status"></div>
 
         <div id="configPanel" class="hidden">
             <!-- Screen Mirroring -->
@@ -274,6 +281,7 @@
         let screenHexLines = [];
         let messagePollActive = false;
         let seenMessages = new Set();
+        let disconnecting = false;
 
         const $ = id => document.getElementById(id);
         const SCREEN_W = 128;
@@ -441,18 +449,36 @@
         }
 
         async function disconnect() {
-            if (reader) { await reader.cancel(); reader = null; }
-            if (port) { await port.close(); port = null; }
+            if (disconnecting) return;
+            disconnecting = true;
+
+            // Cancel the pending read — this causes reader.read() to return
+            // done:true or throw, which exits the startReading() loop.
+            if (reader) {
+                try { await reader.cancel(); } catch (e) { /* already closed */ }
+            }
+
+            // Give startReading()'s finally block time to releaseLock()
+            await new Promise(r => setTimeout(r, 150));
+
+            if (port) {
+                try { await port.close(); } catch (e) { log('Close error: ' + e.message); }
+                port = null;
+            }
+            reader = null;
+            disconnecting = false;
             updateConnBadge(false);
             log('Disconnected');
         }
 
         async function startReading() {
-            while (port && port.readable) {
-                reader = port.readable.getReader();
+            while (port && port.readable && !disconnecting) {
+                let localReader;
                 try {
+                    localReader = port.readable.getReader();
+                    reader = localReader;
                     while (true) {
-                        const { value, done } = await reader.read();
+                        const { value, done } = await localReader.read();
                         if (done) break;
                         if (value) {
                             readBuffer += new TextDecoder().decode(value);
@@ -460,10 +486,11 @@
                         }
                     }
                 } catch (e) {
-                    log('Read error: ' + e.message);
+                    // Ignore errors during intentional disconnect
+                    if (!disconnecting) log('Read error: ' + e.message);
                 } finally {
-                    reader.releaseLock();
-                    reader = null;
+                    try { localReader.releaseLock(); } catch (e) { /* already released */ }
+                    if (reader === localReader) reader = null;
                 }
             }
         }
@@ -530,7 +557,10 @@
                 }
             } else if (line.startsWith('OK:')) {
                 log(line);
-                showStatus(line.substring(3), false);
+                // Don't show toast for expected button/config ACKs — only log them
+                if (!line.startsWith('OK:BTN_')) {
+                    showStatus(line.substring(3), false);
+                }
             } else if (line.startsWith('ERR:')) {
                 log(line);
                 showStatus(line.substring(4), true);
@@ -544,14 +574,23 @@
         }
 
         async function sendCommand(cmd) {
-            if (!port || !port.writable) {
-                showStatus('Not connected', true);
+            if (!port || !port.writable || disconnecting) {
+                if (!disconnecting) showStatus('Not connected', true);
                 return;
             }
-            writer = port.writable.getWriter();
-            await writer.write(new TextEncoder().encode(cmd + '\n'));
-            writer.releaseLock();
-            writer = null;
+            let localWriter;
+            try {
+                localWriter = port.writable.getWriter();
+                writer = localWriter;
+                await localWriter.write(new TextEncoder().encode(cmd + '\n'));
+            } catch (e) {
+                if (!disconnecting) log('Write error: ' + e.message);
+            } finally {
+                if (localWriter) {
+                    try { localWriter.releaseLock(); } catch (e) { /* already released */ }
+                    if (writer === localWriter) writer = null;
+                }
+            }
             if (cmd.length < 100) log('>> ' + cmd);
         }
 
