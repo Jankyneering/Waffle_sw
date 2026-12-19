@@ -281,7 +281,7 @@ int radioHandler::begin(float frequencyMHz, const char *tag, esp_log_level_t lev
     }
 
     spi_device_interface_config_t devConfig = {};
-    devConfig.clock_speed_hz = 8000000;
+    devConfig.clock_speed_hz = 2000000; // 2 MHz (conservative)
     devConfig.mode           = 0;
     devConfig.spics_io_num   = _pin_cs;
     devConfig.queue_size     = 7;

@@ -363,7 +363,7 @@ int radioHandler::begin(float frequencyMHz, const char *tag, esp_log_level_t lev
     }
 
     spi_device_interface_config_t devConfig = {};
-    devConfig.clock_speed_hz = 8000000; // 8 MHz
+    devConfig.clock_speed_hz = 2000000; // 2 MHz (conservative for breadboard wiring)
     devConfig.mode           = 0;
     devConfig.spics_io_num   = _pin_cs;
     devConfig.queue_size     = 7;
@@ -384,10 +384,21 @@ int radioHandler::begin(float frequencyMHz, const char *tag, esp_log_level_t lev
 
     // Verify chip is alive: read version register
     uint8_t version = readReg(SX1278_REG_VERSION);
-    ESP_LOGI(_tag, "SX1278 version: 0x%02X", version);
+    ESP_LOGI(_tag, "SX1278 version: 0x%02X (expected 0x12)", version);
 
     if (version == 0x00 || version == 0xFF) {
         ESP_LOGE(_tag, "SX1278 not responding (version=0x%02X). Check wiring.", version);
+        // Diagnostic: read several registers to help identify the issue
+        ESP_LOGI(_tag, "Diagnostic register dump:");
+        ESP_LOGI(_tag, "  REG_OPMODE(0x01)      = 0x%02X", readReg(0x01));
+        ESP_LOGI(_tag, "  REG_FRFMSB(0x07)      = 0x%02X", readReg(0x07));
+        ESP_LOGI(_tag, "  REG_FRFMID(0x08)      = 0x%02X", readReg(0x08));
+        ESP_LOGI(_tag, "  REG_FRFLSB(0x09)      = 0x%02X", readReg(0x09));
+        ESP_LOGI(_tag, "  REG_VERSION(0x42)     = 0x%02X", readReg(0x42));
+        ESP_LOGI(_tag, "  Check: SCK=%d MISO=%d MOSI=%d CS=%d RST=%d",
+                 _pin_sck, _pin_miso, _pin_mosi, _pin_cs, _pin_rst);
+        ESP_LOGI(_tag, "  If all reads are 0x00: MISO floating or CS wrong");
+        ESP_LOGI(_tag, "  If all reads are 0xFF: MISO pulled high or no chip");
         return -1;
     }
 
