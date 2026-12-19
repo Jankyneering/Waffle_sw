@@ -1,18 +1,19 @@
 #include <cJSON.h>
 #include <driver/gpio.h>
-#include <driver/uart.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_spiffs.h>
 #include <esp_system.h>
 #include <esp_task_wdt.h>
 #include <esp_timer.h>
+#include <fcntl.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <sdkconfig.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/time.h>
+#include <unistd.h>
 
 #include "UIHandler.h"
 #include "radioHandler.h"
@@ -387,9 +388,14 @@ static void IRAM_ATTR gpio_isr_handler(void *arg) {
 // Serial command interface (for WebSerial configuration tool)
 // ============================================================
 
-#define UART_NUM UART_NUM_0
-#define UART_BUF_SIZE 1024
 #define SERIAL_CMD_MAX 512
+
+// Serial output helper: writes to stdout (routes to USB-JTAG on S3 Mini,
+// UART0/CP2102 on TTGO).
+static void serialWrite(const char *data, size_t len) {
+    fwrite(data, 1, len, stdout);
+    fflush(stdout);
+}
 
 static void saveConfig() {
     cJSON *root = cJSON_CreateObject();
@@ -436,9 +442,9 @@ static void serialSendConfig() {
 
     char *jsonStr = cJSON_PrintUnformatted(root);
     if (jsonStr != NULL) {
-        uart_write_bytes(UART_NUM, "CONFIG:", 7);
-        uart_write_bytes(UART_NUM, jsonStr, strlen(jsonStr));
-        uart_write_bytes(UART_NUM, "\n", 1);
+        serialWrite("CONFIG:", 7);
+        serialWrite(jsonStr, strlen(jsonStr));
+        serialWrite("\n", 1);
         free(jsonStr);
     }
     cJSON_Delete(root);
@@ -446,14 +452,14 @@ static void serialSendConfig() {
 
 static void serialHandleCommand(const char *cmd) {
     if (strncmp(cmd, "PING", 4) == 0) {
-        uart_write_bytes(UART_NUM, "PONG\n", 5);
+        serialWrite("PONG\n", 5);
     } else if (strncmp(cmd, "CONFIG_GET", 10) == 0) {
         serialSendConfig();
     } else if (strncmp(cmd, "CONFIG_SET ", 11) == 0) {
         const char *json = cmd + 11;
         cJSON *root = cJSON_Parse(json);
         if (root == NULL) {
-            uart_write_bytes(UART_NUM, "ERR:Invalid JSON\n", 16);
+            serialWrite("ERR:Invalid JSON\n", 16);
             return;
         }
 
@@ -490,26 +496,26 @@ static void serialHandleCommand(const char *cmd) {
 
         cJSON_Delete(root);
         saveConfig();
-        uart_write_bytes(UART_NUM, "OK:Config saved\n", 16);
+        serialWrite("OK:Config saved\n", 16);
     } else if (strncmp(cmd, "MSG_GET", 7) == 0) {
         FILE *f = fopen("/spiffs/messages.csv", "r");
         if (f != NULL) {
             char line[256];
-            uart_write_bytes(UART_NUM, "MSGS_BEGIN\n", 11);
+            serialWrite("MSGS_BEGIN\n", 11);
             while (fgets(line, sizeof(line), f)) {
-                uart_write_bytes(UART_NUM, line, strlen(line));
+                serialWrite(line, strlen(line));
             }
-            uart_write_bytes(UART_NUM, "MSGS_END\n", 9);
+            serialWrite("MSGS_END\n", 9);
             fclose(f);
         } else {
-            uart_write_bytes(UART_NUM, "MSGS_BEGIN\nMSGS_END\n", 20);
+            serialWrite("MSGS_BEGIN\nMSGS_END\n", 20);
         }
     } else if (strncmp(cmd, "MSG_CLEAR", 9) == 0) {
         FILE *f = fopen("/spiffs/messages.csv", "w");
         if (f != NULL) fclose(f);
-        uart_write_bytes(UART_NUM, "OK:Messages cleared\n", 20);
+        serialWrite("OK:Messages cleared\n", 20);
     } else if (strncmp(cmd, "REBOOT", 6) == 0) {
-        uart_write_bytes(UART_NUM, "OK:Rebooting\n", 13);
+        serialWrite("OK:Rebooting\n", 13);
         vTaskDelay(pdMS_TO_TICKS(100));
         esp_restart();
     } else if (strncmp(cmd, "STATUS", 6) == 0) {
@@ -519,10 +525,10 @@ static void serialHandleCommand(const char *cmd) {
             (unsigned long)(esp_timer_get_time() / 1000000),
             RSSI, gotXTIME ? 1 : 0,
             (unsigned long)esp_get_free_heap_size());
-        uart_write_bytes(UART_NUM, buf, len);
+        serialWrite(buf, len);
     } else if (strncmp(cmd, "SCREEN_CAPTURE", 14) == 0) {
         if (!displayReady) {
-            uart_write_bytes(UART_NUM, "ERR:Display not ready yet\n", 26);
+            serialWrite("ERR:Display not ready yet\n", 26);
             return;
         }
         // Send framebuffer as hex-encoded lines (32 bytes / 64 hex chars per line)
@@ -530,7 +536,7 @@ static void serialHandleCommand(const char *cmd) {
         static const char hexChars[] = "0123456789ABCDEF";
         uint8_t *fb = uiHandler.getFramebuffer();
         size_t fbSize = uiHandler.getFramebufferSize();
-        uart_write_bytes(UART_NUM, "SCREEN_BEGIN\n", 13);
+        serialWrite("SCREEN_BEGIN\n", 13);
         char hexLine[65];
         for (size_t i = 0; i < fbSize; i += 32) {
             size_t chunkLen = (fbSize - i) < 32 ? (fbSize - i) : 32;
@@ -540,46 +546,44 @@ static void serialHandleCommand(const char *cmd) {
                 hexLine[j * 2 + 1] = hexChars[b & 0x0F];
             }
             hexLine[chunkLen * 2] = 0;
-            uart_write_bytes(UART_NUM, hexLine, chunkLen * 2);
-            uart_write_bytes(UART_NUM, "\n", 1);
+            serialWrite(hexLine, chunkLen * 2);
+            serialWrite("\n", 1);
             // Yield to other tasks between chunks to avoid starving the WDT
             if ((i & 0x7F) == 0) vTaskDelay(1);
         }
-        uart_write_bytes(UART_NUM, "SCREEN_END\n", 11);
+        serialWrite("SCREEN_END\n", 11);
     } else if (strncmp(cmd, "BTN_UP", 6) == 0) {
         btnUpPending = true;
-        uart_write_bytes(UART_NUM, "OK:BTN_UP\n", 10);
+        serialWrite("OK:BTN_UP\n", 10);
     } else if (strncmp(cmd, "BTN_OK", 6) == 0) {
         btnOkPending = true;
-        uart_write_bytes(UART_NUM, "OK:BTN_OK\n", 10);
+        serialWrite("OK:BTN_OK\n", 10);
     } else if (strncmp(cmd, "BTN_DOWN", 8) == 0) {
         btnDownPending = true;
-        uart_write_bytes(UART_NUM, "OK:BTN_DOWN\n", 12);
+        serialWrite("OK:BTN_DOWN\n", 12);
     } else {
-        uart_write_bytes(UART_NUM, "ERR:Unknown command\n", 20);
+        serialWrite("ERR:Unknown command\n", 20);
     }
 }
 
 void vSerialTask(void *pvParameters) {
-    uart_config_t uartConfig = {};
-    uartConfig.baud_rate = 115200;
-    uartConfig.data_bits = UART_DATA_8_BITS;
-    uartConfig.parity    = UART_PARITY_DISABLE;
-    uartConfig.stop_bits = UART_STOP_BITS_1;
-    uartConfig.flow_ctrl = UART_HW_FLOWCTRL_DISABLE;
-    uartConfig.source_clk = UART_SCLK_DEFAULT;
+    // Use stdin/stdout instead of UART driver.
+    // On S3 Mini: routes through USB-JTAG (native USB port)
+    // On TTGO: routes through UART0 → CP2102 bridge
+    // This works on both boards without hardware-specific code.
 
-    uart_driver_install(UART_NUM, UART_BUF_SIZE * 2, UART_BUF_SIZE * 2, 0, NULL, 0);
-    uart_param_config(UART_NUM, &uartConfig);
+    // Set stdin to non-blocking mode
+    int flags = fcntl(STDIN_FILENO, F_GETFL, 0);
+    fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK);
 
-    ESP_LOGI(TAG_MAIN, "Serial command interface ready");
+    ESP_LOGI(TAG_MAIN, "Serial command interface ready (stdin/stdout)");
 
     char cmdBuf[SERIAL_CMD_MAX];
     int cmdLen = 0;
     uint8_t rxBuf[64];
 
     for (;;) {
-        int len = uart_read_bytes(UART_NUM, rxBuf, sizeof(rxBuf), pdMS_TO_TICKS(100));
+        int len = read(STDIN_FILENO, rxBuf, sizeof(rxBuf));
         if (len > 0) {
             for (int i = 0; i < len; i++) {
                 char c = (char)rxBuf[i];
@@ -594,6 +598,7 @@ void vSerialTask(void *pvParameters) {
                 }
             }
         }
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
 
