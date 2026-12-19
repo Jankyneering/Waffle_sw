@@ -2,7 +2,7 @@
 
 Software for Waffle, a compact Pager and general RF multitool.
 
-Open-source POCSAG receiver built on ESP32 + SX1262 + LCD + 3 buttons.
+Open-source POCSAG receiver built on ESP32 + SX1278/SX1262 + LCD + 3 buttons.
 
 ## Table of Contents
 
@@ -30,13 +30,25 @@ Open-source POCSAG receiver built on ESP32 + SX1262 + LCD + 3 buttons.
 - **u8g2 pass-by-value**: `drawRSSIbars()` and `createMenuBar()` now take `u8g2_t*` instead of copying the struct.
 - **VLA removed**: Variable-length array in radio code replaced with fixed buffers.
 
-### Lightweight SX1262 driver
+### Lightweight radio drivers — SX1278 and SX1262
 
-The RadioLib dependency (and the broken `RadioLib_esp32_hal`) has been replaced with a self-contained ~500-line SX1262 driver:
+The RadioLib dependency (and the broken `RadioLib_esp32_hal`) has been replaced with two self-contained drivers sharing a common API, selectable via build flag:
 
-- GFSK mode, 1200 baud, 4.5 kHz deviation, NRZ (no pulse shaping)
+**SX1278** (`-D SX1278`) — FSK packet mode, direct register access:
+- 1200 baud, 4.5 kHz deviation, NRZ
 - Hardware sync-word detection on POCSAG batch sync (`0x7CD215D8`)
-- Fixed-length packets (64 bytes = 16 codewords = 1 batch)
+- 64-byte FIFO = exactly one POCSAG batch (16 codewords)
+- DIO0 (PayloadReady) interrupt
+- Simpler SPI protocol (1 address byte + data)
+
+**SX1262** (`-D SX1262`) — GFSK mode, command-based SPI:
+- 1200 baud, 4.5 kHz deviation, NRZ, 11.7 kHz RX bandwidth
+- Hardware sync-word detection on POCSAG batch sync (`0x7CD215D8`)
+- Fixed-length 64-byte packets
+- DIO1 interrupt + BUSY pin flow control
+- Lower power consumption, smaller package
+
+**Shared (both drivers):**
 - Software BCH(32,21) decoding with single-bit error correction
 - 7-bit ASCII message unpacking across codeword boundaries
 - FreeRTOS queue for decoded messages
@@ -51,29 +63,42 @@ The RadioLib dependency (and the broken `RadioLib_esp32_hal`) has been replaced 
 | Component | Description |
 |-----------|-------------|
 | MCU | ESP32 (TTGO LoRa32 V1 or Lolin S3 Mini) |
-| Radio | SX1262 (GFSK mode for POCSAG) |
+| Radio | SX1278 **or** SX1262 (selected via build flag) |
 | Display | SSD1306 (I2C) or ST7567 (SPI), 128x64 |
 | Input | 3 buttons (UP, OK, DOWN) with interrupt + debounce |
 | Storage | SPIFFS for config.json and messages.csv |
 
 ### Pin mapping (TTGO LoRa32 V1)
 
-| Signal | GPIO | Notes |
-|--------|------|-------|
-| LORA_SCK | 5 | SPI clock |
-| LORA_MISO | 19 | SPI MISO |
-| LORA_MOSI | 27 | SPI MOSI |
-| LORA_SS | 18 | SX1262 CS (NSS) |
-| LORA_DIO1 | 26 | SX1262 DIO1 (IRQ: RxDone/SyncWord) |
-| LORA_BUSY | 35 | SX1262 BUSY status |
-| LORA_RST | 23 | SX1262 reset |
-| PIN_SDA | 21 | SSD1306 I2C data |
-| PIN_SCL | 22 | SSD1306 I2C clock |
-| UP | 13 | Button (active low) |
-| OK | 15 | Button (active low) |
-| DOWN | 2 | Button (active low) |
-| LED | 25 | Status LED |
-| BUZZER | 4 | Piezo buzzer (not yet implemented) |
+| Signal | GPIO | SX1278 | SX1262 | Notes |
+|--------|------|--------|--------|-------|
+| LORA_SCK | 5 | ✓ | ✓ | SPI clock |
+| LORA_MISO | 19 | ✓ | ✓ | SPI MISO |
+| LORA_MOSI | 27 | ✓ | ✓ | SPI MOSI |
+| LORA_SS | 18 | ✓ | ✓ | CS (NSS) |
+| LORA_DIO0 | 26 | ✓ | — | SX1278 PayloadReady IRQ |
+| LORA_DIO1 | 26 | — | ✓ | SX1262 main IRQ |
+| LORA_DIO1 | 35 | ✓ | — | SX1278 optional sync detect |
+| LORA_BUSY | 35 | — | ✓ | SX1262 BUSY status |
+| LORA_RST | 23 | ✓ | ✓ | Radio reset |
+| PIN_SDA | 21 | ✓ | ✓ | SSD1306 I2C data |
+| PIN_SCL | 22 | ✓ | ✓ | SSD1306 I2C clock |
+| UP | 13 | ✓ | ✓ | Button (active low) |
+| OK | 15 | ✓ | ✓ | Button (active low) |
+| DOWN | 2 | ✓ | ✓ | Button (active low) |
+| LED | 25 | ✓ | ✓ | Status LED |
+| BUZZER | 4 | ✓ | ✓ | Piezo buzzer (not yet implemented) |
+
+### Build environments
+
+| Environment | Chip | Board | Display |
+|-------------|------|-------|---------|
+| `ttgo-lora32-v1-sx1278-debug` | SX1278 | TTGO LoRa32 V1 | SSD1306 |
+| `ttgo-lora32-v1-sx1278-release` | SX1278 | TTGO LoRa32 V1 | SSD1306 |
+| `ttgo-lora32-v1-sx1262-debug` | SX1262 | TTGO LoRa32 V1 | SSD1306 |
+| `ttgo-lora32-v1-sx1262-release` | SX1262 | TTGO LoRa32 V1 | SSD1306 |
+| `lolin-s3-mini-sx1278-debug` | SX1278 | Lolin S3 Mini | ST7567 |
+| `lolin-s3-mini-sx1262-debug` | SX1262 | Lolin S3 Mini | ST7567 |
 
 ## Compiling & Installing
 
@@ -159,15 +184,27 @@ pio run -t uploadfs
 ### Radio pipeline
 
 ```
-SX1262 (GFSK 1200bd) ──DIO1 IRQ──> radioHandler
-                                       │
-                                       ├── Sync word detect (0x7CD215D8)
-                                       ├── FIFO read (64 bytes = 16 codewords)
-                                       ├── BCH(32,21) decode + 1-bit correction
-                                       ├── Address/message codeword parsing
-                                       ├── 7-bit ASCII unpacking
-                                       └── FreeRTOS queue ──> vRadioTask ──> UI
+SX1278 (FSK) or SX1262 (GFSK) ──DIO IRQ──> radioHandler
+                                                │
+                                                ├── Sync word detect (0x7CD215D8)
+                                                ├── FIFO read (64 bytes = 16 codewords)
+                                                ├── BCH(32,21) decode + 1-bit correction
+                                                ├── Address/message codeword parsing
+                                                ├── 7-bit ASCII unpacking
+                                                └── FreeRTOS queue ──> vRadioTask ──> UI
 ```
+
+#### SX1278 driver (`radioHandler_sx1278.cpp`)
+- Direct register access: `writeReg(addr, value)` — 1 SPI transaction per register
+- FSK packet mode, fixed 64-byte payload
+- DIO0 → PayloadReady interrupt
+- RSSI via `RegRssiValue` (0x12)
+
+#### SX1262 driver (`radioHandler_sx1262.cpp`)
+- Command-based SPI: `writeCommand(opcode, params)` with BUSY pin flow control
+- GFSK mode, fixed 64-byte payload
+- DIO1 → RxDone/SyncWordValid interrupt
+- RSSI via `CMD_GET_RSSI_INST` (0x15)
 
 ## Serial Command Reference
 
