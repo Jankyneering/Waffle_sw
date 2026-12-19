@@ -66,7 +66,11 @@ UIHandler uiHandler(PIN_SDA, PIN_SCL);
 UIHandler uiHandler(MOSI, SCK, LCD_CS, LCD_DC, LCD_RST, LCD_BACKLIGHT);
 #endif
 
+#ifdef SX1262
 radioHandler sxradio(LORA_SCK, LORA_MISO, LORA_MOSI, LORA_SS, LORA_DIO1, LORA_BUSY, LORA_RST);
+#else // SX1278
+radioHandler sxradio(LORA_SCK, LORA_MISO, LORA_MOSI, LORA_SS, LORA_DIO0, LORA_RST);
+#endif
 
 esp_vfs_spiffs_conf_t spiffsConfig = {
     .base_path              = "/spiffs",

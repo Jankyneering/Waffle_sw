@@ -1,5 +1,5 @@
 /*
- * radioHandler.cpp
+ * radioHandler_sx1262.cpp
  *
  * Lightweight SX1262 driver for POCSAG reception.
  * Self-contained: no RadioLib dependency.
@@ -8,16 +8,20 @@
  *  - SX1262 in GFSK mode, 1200 baud, 4.5 kHz deviation, NRZ
  *  - Hardware sync-word detection on POCSAG batch sync (0x7CD215D8)
  *  - Fixed-length packet = 64 bytes (16 codewords = 1 batch after sync)
- *  - DIO1 interrupt on RxDone -> read FIFO -> decode -> re-enter RX
+ *  - DIO1 interrupt -> semaphore -> task-context processing
  *  - BCH(32,21) error detection with 1-bit correction
  *  - 7-bit ASCII message unpacking across codeword boundaries
  *  - Decoded messages pushed to a FreeRTOS queue
  *
- * The 576-bit POCSAG preamble (~480ms at 1200 baud) provides ample
- * time to re-enter RX between batches.
+ * The SX1262 uses a command-based SPI interface (opcode + parameters)
+ * unlike the SX1278's direct register access. The BUSY pin provides
+ * flow control for SPI operations.
  */
 
 #include "radioHandler.h"
+
+#ifdef SX1262
+
 #include <string.h>
 #include <stdlib.h>
 #include <esp_timer.h>
@@ -48,21 +52,14 @@
 #define SX126X_CMD_SET_BUFFER_BASE_ADDRESS 0x8F
 #define SX126X_CMD_GET_STATUS              0xC0
 #define SX126X_CMD_GET_RX_BUFFER_STATUS    0x13
-#define SX126X_CMD_GET_PACKET_STATUS       0x14
 #define SX126X_CMD_GET_RSSI_INST           0x15
 
 // === SX1262 Register Addresses ===
 #define SX126X_REG_LR_SYNCWORD 0x06C0
 
 // === SX1262 IRQ Flags (16-bit) ===
-#define SX126X_IRQ_TX_DONE           0x0001
 #define SX126X_IRQ_RX_DONE           0x0002
-#define SX126X_IRQ_PREAMBLE_DETECTED 0x0004
 #define SX126X_IRQ_SYNCWORD_VALID    0x0008
-#define SX126X_IRQ_HEADER_VALID      0x0010
-#define SX126X_IRQ_HEADER_ERR        0x0020
-#define SX126X_IRQ_CRC_ERR           0x0040
-#define SX126X_IRQ_TIMEOUT           0x0200
 
 // === SX1262 Constants ===
 #define SX126X_PACKET_TYPE_GFSK 0x00
@@ -77,7 +74,6 @@
 #define POCSAG_RX_BW   0x20  // 11.7 kHz SSB receiver bandwidth
 
 // === BCH(32,21) generator polynomial ===
-// x^10 + x^9 + x^8 + x^6 + x^5 + x^3 + 1 = binary 11101101001 = 0x769
 #define BCH_GENERATOR 0x769
 
 static const char *TAG = "SX1262";
@@ -85,7 +81,8 @@ static const char *TAG = "SX1262";
 radioHandler::radioHandler(int pin_sck, int pin_miso, int pin_mosi, int pin_cs,
                            int pin_dio1, int pin_busy, int pin_rst)
     : _pin_sck(pin_sck), _pin_miso(pin_miso), _pin_mosi(pin_mosi),
-      _pin_cs(pin_cs), _pin_dio1(pin_dio1), _pin_busy(pin_busy), _pin_rst(pin_rst),
+      _pin_cs(pin_cs), _pin_rst(pin_rst),
+      _pin_dio1(pin_dio1), _pin_busy(pin_busy),
       _spi(nullptr), _spiMutex(nullptr), _irqSemaphore(nullptr),
       _tag(TAG), _frequency(0), _rxActive(false), _lastRSSI(-180),
       _msgQueue(nullptr), _currentAddress(0), _msgLen(0),
@@ -94,7 +91,7 @@ radioHandler::radioHandler(int pin_sck, int pin_miso, int pin_mosi, int pin_cs,
 }
 
 // ============================================================
-// Low-level SPI operations
+// Low-level SPI operations (SX1262 command-based)
 // ============================================================
 
 void radioHandler::waitBusy() {
@@ -166,7 +163,6 @@ uint8_t radioHandler::readRegister(uint16_t addr) {
     t.tx_buffer = &cmd;
     spi_device_transmit(_spi, &t);
 
-    // Send 2 addr bytes + 1 NOP, read 3 bytes (last byte is the result)
     memset(&t, 0, sizeof(t));
     t.length    = 24;
     t.tx_buffer = cmdBuf;
@@ -217,7 +213,6 @@ int radioHandler::setFrequency(float mhz) {
 }
 
 int radioHandler::setSyncWord(uint32_t syncWord) {
-    // SX1262 sync word register is 8 bytes; we use the first 4
     uint8_t syncBytes[8] = {
         (uint8_t)(syncWord >> 24),
         (uint8_t)(syncWord >> 16),
@@ -243,28 +238,21 @@ void radioHandler::clearIrqStatus() {
 int radioHandler::configGFSK() {
     ESP_LOGI(_tag, "Configuring GFSK for POCSAG...");
 
-    // Packet type: GFSK
     uint8_t packetType = SX126X_PACKET_TYPE_GFSK;
     writeCommand(SX126X_CMD_SET_PACKET_TYPE, &packetType, 1);
 
-    // Regulator: DC-DC
     uint8_t regMode = SX126X_REGULATOR_DCDC;
     writeCommand(SX126X_CMD_SET_REGULATOR_MODE, &regMode, 1);
 
-    // Standby: RC oscillator
     uint8_t standbyMode = SX126X_STANDBY_RC;
     writeCommand(SX126X_CMD_SET_STANDBY, &standbyMode, 1);
 
-    // Calibrate all blocks
     uint8_t calibParam = 0x7F;
     writeCommand(SX126X_CMD_CALIBRATE, &calibParam, 1);
     vTaskDelay(pdMS_TO_TICKS(5));
 
-    // --- Modulation parameters ---
-    // bitrate_reg = 32 * f_xtal / bitrate = 32 * 32e6 / 1200 = 853333 = 0x0D0555
+    // Modulation parameters
     uint32_t bitrateReg = (uint32_t)(32.0 * (double)SX126X_XTAL_FREQ / (double)POCSAG_BITRATE);
-
-    // fdev_reg = fdev * 2^25 / f_xtal = 4500 * 33554432 / 32e6 = 4719 = 0x001267
     uint32_t fdevReg = (uint32_t)((double)POCSAG_FDEV * SX126X_FREQ_DIV / (double)SX126X_XTAL_FREQ);
 
     uint8_t modParams[8] = {
@@ -272,45 +260,40 @@ int radioHandler::configGFSK() {
         (uint8_t)(bitrateReg >> 8),
         (uint8_t)(bitrateReg),
         0x00,          // Pulse shape: none (NRZ)
-        POCSAG_RX_BW,  // RX bandwidth: 11.7 kHz
+        POCSAG_RX_BW,
         (uint8_t)(fdevReg >> 16),
         (uint8_t)(fdevReg >> 8),
         (uint8_t)(fdevReg)
     };
     writeCommand(SX126X_CMD_SET_MODULATION_PARAMS, modParams, 8);
-    ESP_LOGI(_tag, "Bitrate=0x%06X FDEV=0x%06X", bitrateReg, fdevReg);
 
-    // --- Packet parameters ---
+    // Packet parameters
     uint8_t pktParams[9] = {
-        0x02, 0x40,          // Preamble length: 576 bits
+        0x02, 0x40,          // Preamble: 576 bits
         0x04,                // Preamble detector: 16 bits
-        0x04,                // Sync word length: 4 bytes (32 bits)
+        0x04,                // Sync word length: 4 bytes
         0x00,                // Address comparison: disabled
         0x01,                // Packet type: fixed length
-        POCSAG_BATCH_BYTES,  // Payload: 64 bytes (16 codewords = 1 batch)
-        0x00,                // CRC: disabled (POCSAG uses BCH)
+        POCSAG_BATCH_BYTES,  // Payload: 64 bytes
+        0x00,                // CRC: disabled
         0x00                 // Whitening: disabled
     };
     writeCommand(SX126X_CMD_SET_PACKET_PARAMS, pktParams, 9);
 
-    // Sync word = POCSAG batch sync
     setSyncWord(POCSAG_BATCH_SYNC);
 
-    // Buffer base: TX=0x00, RX=0x00
     uint8_t bufBase[2] = {0x00, 0x00};
     writeCommand(SX126X_CMD_SET_BUFFER_BASE_ADDRESS, bufBase, 2);
 
-    // DIO1 IRQ: RX_DONE | SYNCWORD_VALID
     uint16_t irqMask = SX126X_IRQ_RX_DONE | SX126X_IRQ_SYNCWORD_VALID;
     uint8_t irqParams[8] = {
-        (uint8_t)(irqMask >> 8), (uint8_t)(irqMask),  // IRQ enable
-        (uint8_t)(irqMask >> 8), (uint8_t)(irqMask),  // DIO1 mask
-        0x00, 0x00,                                    // DIO2
-        0x00, 0x00                                     // DIO3
+        (uint8_t)(irqMask >> 8), (uint8_t)(irqMask),
+        (uint8_t)(irqMask >> 8), (uint8_t)(irqMask),
+        0x00, 0x00,
+        0x00, 0x00
     };
     writeCommand(SX126X_CMD_SET_DIO_IRQ_PARAMS, irqParams, 8);
 
-    // Don't stop timer on preamble
     uint8_t stopTimer = 0x00;
     writeCommand(SX126X_CMD_STOP_TIMER_ON_PREAMBLE, &stopTimer, 1);
 
@@ -343,7 +326,6 @@ int radioHandler::begin(float frequencyMHz, const char *tag, esp_log_level_t lev
         return -1;
     }
 
-    // SPI bus
     spi_bus_config_t busConfig = {};
     busConfig.sclk_io_num     = _pin_sck;
     busConfig.mosi_io_num     = _pin_mosi;
@@ -359,7 +341,7 @@ int radioHandler::begin(float frequencyMHz, const char *tag, esp_log_level_t lev
     }
 
     spi_device_interface_config_t devConfig = {};
-    devConfig.clock_speed_hz = 8000000; // 8 MHz
+    devConfig.clock_speed_hz = 8000000;
     devConfig.mode           = 0;
     devConfig.spics_io_num   = _pin_cs;
     devConfig.queue_size     = 7;
@@ -370,12 +352,10 @@ int radioHandler::begin(float frequencyMHz, const char *tag, esp_log_level_t lev
         return -1;
     }
 
-    // BUSY pin
     if (_pin_busy >= 0) {
         gpio_set_direction((gpio_num_t)_pin_busy, GPIO_MODE_INPUT);
     }
 
-    // DIO1: input, rising edge interrupt
     if (_pin_dio1 >= 0) {
         gpio_set_direction((gpio_num_t)_pin_dio1, GPIO_MODE_INPUT);
         gpio_set_intr_type((gpio_num_t)_pin_dio1, GPIO_INTR_POSEDGE);
@@ -383,7 +363,6 @@ int radioHandler::begin(float frequencyMHz, const char *tag, esp_log_level_t lev
 
     reset();
 
-    // Verify chip is alive
     uint8_t status = 0;
     readCommand(SX126X_CMD_GET_STATUS, &status, 1);
     ESP_LOGI(_tag, "Status: 0x%02X", status);
@@ -407,7 +386,6 @@ int radioHandler::begin(float frequencyMHz, const char *tag, esp_log_level_t lev
 int radioHandler::startRx() {
     clearIrqStatus();
 
-    // RX continuous (timeout = 0xFFFFFF)
     uint8_t rxParams[3] = {0xFF, 0xFF, 0xFF};
     writeCommand(SX126X_CMD_SET_RX, rxParams, 3);
 
@@ -415,10 +393,6 @@ int radioHandler::startRx() {
     ESP_LOGI(_tag, "RX started");
     return 0;
 }
-
-// ============================================================
-// IRQ handler (ISR context - minimal work only)
-// ============================================================
 
 void IRAM_ATTR radioHandler::dio1IsrHandler(void *arg) {
     radioHandler *self = (radioHandler *)arg;
@@ -429,10 +403,6 @@ void IRAM_ATTR radioHandler::dio1IsrHandler(void *arg) {
     }
 }
 
-// ============================================================
-// FIFO reading
-// ============================================================
-
 int radioHandler::readFifo(uint8_t *buffer, size_t maxLen) {
     uint8_t rxStatus[2] = {0, 0};
     readCommand(SX126X_CMD_GET_RX_BUFFER_STATUS, rxStatus, 2);
@@ -440,9 +410,7 @@ int radioHandler::readFifo(uint8_t *buffer, size_t maxLen) {
     uint8_t payloadLen = rxStatus[0];
     uint8_t rxStart    = rxStatus[1];
 
-    if (payloadLen == 0) {
-        return 0;
-    }
+    if (payloadLen == 0) return 0;
 
     size_t readLen = payloadLen < maxLen ? payloadLen : maxLen;
 
@@ -463,7 +431,6 @@ int radioHandler::readFifo(uint8_t *buffer, size_t maxLen) {
     t.tx_buffer = &offset;
     spi_device_transmit(_spi, &t);
 
-    // ReadBuffer: 1 NOP byte, then payload data
     uint8_t *tmpBuf = (uint8_t *)calloc(readLen + 1, 1);
     if (tmpBuf == nullptr) {
         xSemaphoreGive(_spiMutex);
@@ -485,15 +452,13 @@ int radioHandler::readFifo(uint8_t *buffer, size_t maxLen) {
 }
 
 // ============================================================
-// BCH(32,21) decoding
+// BCH(32,21) decoding (shared with SX1278)
 // ============================================================
 
 uint32_t radioHandler::bchDecode(uint32_t cw, bool *ok) {
-    // Codeword layout: [31:11]=data(21b) [10:1]=BCH(10b) [0]=even parity
     uint32_t dataBits = (cw >> 11) & 0x1FFFFF;
     uint32_t bchBits  = (cw >> 1) & 0x3FF;
 
-    // Compute BCH remainder via polynomial division
     uint32_t shifted = dataBits << 10;
     for (int i = 31; i >= 10; i--) {
         if (shifted & (1UL << i)) {
@@ -503,14 +468,12 @@ uint32_t radioHandler::bchDecode(uint32_t cw, bool *ok) {
     uint32_t calcBch = shifted & 0x3FF;
 
     if (calcBch == bchBits) {
-        // Verify even parity
         uint32_t p = cw;
         p ^= p >> 16; p ^= p >> 8; p ^= p >> 4; p ^= p >> 2; p ^= p >> 1;
         *ok = ((p & 1) == 0);
         return cw;
     }
 
-    // Single-bit error correction
     for (int bit = 0; bit < 32; bit++) {
         uint32_t corrected = cw ^ (1UL << bit);
         uint32_t cData = (corrected >> 11) & 0x1FFFFF;
@@ -538,7 +501,7 @@ uint32_t radioHandler::bchDecode(uint32_t cw, bool *ok) {
 }
 
 // ============================================================
-// POCSAG message assembly
+// POCSAG message assembly (shared with SX1278)
 // ============================================================
 
 void radioHandler::processCodeword(uint32_t cw) {
@@ -558,7 +521,6 @@ void radioHandler::processCodeword(uint32_t cw) {
     uint8_t msgType = (decoded >> 31) & 1;
 
     if (msgType == 0) {
-        // Address codeword: [30:13]=RIC(18b) [12:11]=function(2b)
         if (_msgActive) flushMessage();
 
         _currentAddress = (decoded >> 13) & 0x3FFFF;
@@ -571,13 +533,10 @@ void radioHandler::processCodeword(uint32_t cw) {
         ESP_LOGI(_tag, "Addr RIC=%lu func=%d",
                  (unsigned long)_currentAddress, (int)((decoded >> 11) & 3));
     } else {
-        // Message codeword: [30:11]=20 bits of packed 7-bit ASCII
         if (!_msgActive) return;
 
         uint32_t msgData = (decoded >> 11) & 0xFFFFF;
 
-        // Accumulate bits and extract 7-bit characters.
-        // Characters can span codeword boundaries.
         _bitBuffer = (_bitBuffer << 20) | msgData;
         _bitCount += 20;
 
@@ -592,7 +551,6 @@ void radioHandler::processCodeword(uint32_t cw) {
             }
 
             if (c == 0x04) {
-                // EOT - end of message
                 flushMessage();
                 return;
             }
@@ -631,7 +589,7 @@ void radioHandler::flushMessage() {
 }
 
 // ============================================================
-// Radio processing (called from task context via available())
+// Radio processing
 // ============================================================
 
 void radioHandler::processRadio() {
@@ -662,7 +620,6 @@ void radioHandler::processRadio() {
             }
         }
 
-        // Re-enter RX for the next batch (startRx clears IRQs)
         startRx();
     } else {
         clearIrqStatus();
@@ -696,9 +653,10 @@ int radioHandler::getRSSI() {
     uint8_t rssiReg[3] = {0, 0, 0};
     readCommand(SX126X_CMD_GET_RSSI_INST, rssiReg, 3);
 
-    // rssiReg[0]=status, [1..2]=RSSI raw; RSSI(dBm) = -raw/2
     uint16_t rssiRaw = (rssiReg[1] << 8) | rssiReg[2];
     int rssi = -(int)(rssiRaw / 2);
     _lastRSSI = rssi;
     return rssi;
 }
+
+#endif // SX1262
