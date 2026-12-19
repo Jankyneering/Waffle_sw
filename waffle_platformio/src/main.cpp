@@ -24,7 +24,7 @@ void app_main(void);
 }
 
 #define DEBOUNCE_MS 50
-#define WDT_TIMEOUT_S 10
+#define WDT_TIMEOUT_S 30
 
 static bool ledState = false;
 
@@ -196,7 +196,9 @@ void setTime(const char *msg) {
 }
 
 void vUITask(void *pvParameters) {
-    esp_task_wdt_add(NULL);
+    if (esp_task_wdt_add(NULL) != ESP_OK) {
+        ESP_LOGW(TAG_MAIN, "UITask: WDT add failed, running without watchdog");
+    }
 
     uiHandler.splashScreen();
     vTaskDelay(pdMS_TO_TICKS(3000));
@@ -295,7 +297,9 @@ void vUITask(void *pvParameters) {
 }
 
 void vRadioTask(void *pvParameters) {
-    esp_task_wdt_add(NULL);
+    if (esp_task_wdt_add(NULL) != ESP_OK) {
+        ESP_LOGW(TAG_RADIO, "RadioTask: WDT add failed, running without watchdog");
+    }
 
     ESP_LOGI(TAG_RADIO, "Radio task starting on core %d", xPortGetCoreID());
 
@@ -512,6 +516,8 @@ static void serialHandleCommand(const char *cmd) {
         uart_write_bytes(UART_NUM, buf, len);
     } else if (strncmp(cmd, "SCREEN_CAPTURE", 14) == 0) {
         // Send framebuffer as hex-encoded lines (32 bytes / 64 hex chars per line)
+        // Uses manual hex conversion (much faster than snprintf per byte)
+        static const char hexChars[] = "0123456789ABCDEF";
         uint8_t *fb = uiHandler.getFramebuffer();
         size_t fbSize = uiHandler.getFramebufferSize();
         uart_write_bytes(UART_NUM, "SCREEN_BEGIN\n", 13);
@@ -519,11 +525,15 @@ static void serialHandleCommand(const char *cmd) {
         for (size_t i = 0; i < fbSize; i += 32) {
             size_t chunkLen = (fbSize - i) < 32 ? (fbSize - i) : 32;
             for (size_t j = 0; j < chunkLen; j++) {
-                snprintf(&hexLine[j * 2], 3, "%02X", fb[i + j]);
+                uint8_t b = fb[i + j];
+                hexLine[j * 2]     = hexChars[(b >> 4) & 0x0F];
+                hexLine[j * 2 + 1] = hexChars[b & 0x0F];
             }
             hexLine[chunkLen * 2] = 0;
             uart_write_bytes(UART_NUM, hexLine, chunkLen * 2);
             uart_write_bytes(UART_NUM, "\n", 1);
+            // Yield to other tasks between chunks to avoid starving the WDT
+            if ((i & 0x7F) == 0) vTaskDelay(1);
         }
         uart_write_bytes(UART_NUM, "SCREEN_END\n", 11);
     } else if (strncmp(cmd, "BTN_UP", 6) == 0) {
@@ -610,12 +620,22 @@ void app_main() {
     esp_log_level_set(TAG_UI, ESP_LOG_WARN);
 
     // --- Watchdog ---
+    // Handle case where TWDT was already initialized (e.g. after esp_restart()
+    // which doesn't fully reset peripheral state on ESP32-S3)
     esp_task_wdt_config_t wdtConfig = {
         .timeout_ms      = WDT_TIMEOUT_S * 1000,
         .idle_core_mask  = 0,
         .trigger_panic   = true,
     };
-    esp_task_wdt_init(&wdtConfig);
+    esp_err_t wdtErr = esp_task_wdt_init(&wdtConfig);
+    if (wdtErr == ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG_MAIN, "TWDT already initialized, reconfiguring...");
+        esp_task_wdt_deinit();
+        wdtErr = esp_task_wdt_init(&wdtConfig);
+    }
+    if (wdtErr != ESP_OK) {
+        ESP_LOGW(TAG_MAIN, "TWDT init failed (%d), continuing without watchdog", wdtErr);
+    }
 
     // --- Tasks ---
     xTaskCreate(vLedTask, "LedTask", 2048, NULL, LedTaskPriority, NULL);
