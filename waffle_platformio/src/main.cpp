@@ -297,7 +297,7 @@ void vRadioTask(void *pvParameters) {
 
     ESP_LOGI(TAG_RADIO, "Radio task starting on core %d", xPortGetCoreID());
 
-    if (sxradio.begin(frequency + offset, TAG_RADIO, ESP_LOG_INFO) != 0) {
+    if (sxradio.begin(FREQUENCY + OFFSET, TAG_RADIO, ESP_LOG_INFO) != 0) {
         ESP_LOGE(TAG_RADIO, "Radio init failed! Radio task halting.");
         vTaskDelete(NULL);
         return;
@@ -410,8 +410,8 @@ static void serialSendConfig() {
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "CALLSIGN", CALLSIGN);
     cJSON_AddNumberToObject(root, "XTIME_ADDRESS", XTIME_ADDRESS);
-    cJSON_AddNumberToObject(root, "FREQUENCY", frequency);
-    cJSON_AddNumberToObject(root, "OFFSET", offset);
+    cJSON_AddNumberToObject(root, "FREQUENCY", FREQUENCY);
+    cJSON_AddNumberToObject(root, "OFFSET", OFFSET);
 
     cJSON *addrs = cJSON_CreateArray();
     for (int i = 0; i < 10; i++) {
