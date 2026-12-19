@@ -19,6 +19,7 @@
  */
 
 #include "radioHandler.h"
+#include "config.h"
 
 #ifdef SX1278
 
@@ -351,8 +352,12 @@ int radioHandler::begin(float frequencyMHz, const char *tag, esp_log_level_t lev
     busConfig.quadhd_io_num   = -1;
     busConfig.max_transfer_sz = 128;
 
-    esp_err_t ret = spi_bus_initialize(SPI2_HOST, &busConfig, SPI_DMA_CH_AUTO);
-    if (ret != ESP_OK) {
+    esp_err_t ret = spi_bus_initialize(LORA_SPI_HOST, &busConfig, SPI_DMA_CH_AUTO);
+    if (ret == ESP_ERR_INVALID_STATE) {
+        // Bus already initialized (e.g. shared with display) — just add our device
+        ESP_LOGI(_tag, "SPI bus already initialized, using existing bus");
+        ret = ESP_OK;
+    } else if (ret != ESP_OK) {
         ESP_LOGE(_tag, "SPI bus init failed: %d", ret);
         return -1;
     }
@@ -363,7 +368,7 @@ int radioHandler::begin(float frequencyMHz, const char *tag, esp_log_level_t lev
     devConfig.spics_io_num   = _pin_cs;
     devConfig.queue_size     = 7;
 
-    ret = spi_bus_add_device(SPI2_HOST, &devConfig, &_spi);
+    ret = spi_bus_add_device(LORA_SPI_HOST, &devConfig, &_spi);
     if (ret != ESP_OK) {
         ESP_LOGE(_tag, "SPI device add failed: %d", ret);
         return -1;

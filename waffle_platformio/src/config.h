@@ -1,3 +1,9 @@
+#ifndef CONFIG_H
+#define CONFIG_H
+
+#include <driver/gpio.h>
+#include <driver/spi_master.h>
+
 #define CODE_REV "    dev    "
 
 // Variables for radio
@@ -30,6 +36,9 @@
 #ifdef TTGO
 #define PIN_SDA 21
 #define PIN_SCL 22
+
+// Radio SPI host: TTGO uses I2C display (SSD1306), so SPI2_HOST is free
+#define LORA_SPI_HOST SPI2_HOST
 
 // Shared SPI pins
 #define LORA_SCK  5
@@ -72,6 +81,10 @@
 #define LCD_RST 16
 #define LCD_BACKLIGHT 17
 
+// Radio SPI host: ST7567 display uses SPI2_HOST (hardcoded in u8g2 HAL),
+// so radio must use SPI3_HOST to avoid bus conflict
+#define LORA_SPI_HOST SPI3_HOST
+
 // Shared SPI pins (shares SCK/MOSI with LCD, separate CS)
 #define LORA_SCK  12
 #define LORA_MISO 37
@@ -97,3 +110,10 @@
 #define DOWN GPIO_NUM_2
 #define BUZZER GPIO_NUM_4
 #endif
+
+// Fallback: if no board-specific SPI host defined, use SPI2_HOST
+#ifndef LORA_SPI_HOST
+#define LORA_SPI_HOST SPI2_HOST
+#endif
+
+#endif // CONFIG_H
