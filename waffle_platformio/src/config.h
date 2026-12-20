@@ -12,6 +12,7 @@
 #define RSSI_DECAY 600          // Decay of the RSSI value in seconds
 #define BACKLIGHT_SLEEP_TIME 10 // Time in seconds before the backlight goes off
 #define DISPLAY_SLEEP_TIME 30   // Time in seconds before the display goes to sleep
+#define IDLE_TIMEOUT_S 30       // Return to idle screen after this many seconds
 
 /*
  * Display selection

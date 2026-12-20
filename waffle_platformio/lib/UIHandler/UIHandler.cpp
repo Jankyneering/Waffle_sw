@@ -274,6 +274,13 @@ UIState UIHandler::getState() {
     return _state;
 }
 
+void UIHandler::goIdle() {
+    if (_state != UI_STATE_IDLE && _state != UI_STATE_POPUP_MESSAGE) {
+        _state = UI_STATE_IDLE;
+        _redrawFlag++;
+    }
+}
+
 void UIHandler::drawRSSIbars(u8g2_t *u8g2, u8g2_uint_t x, u8g2_uint_t y, int rssi) {
     int bars = 0;
     if (rssi > -102) bars = 4;
@@ -319,7 +326,8 @@ void UIHandler::createMenuBar(u8g2_t *u8g2, const char *title) {
 void UIHandler::drawState() {
     u8g2_ClearBuffer(&u8g2);
     switch (_state) {
-    case UI_STATE_MAIN:            drawMain(); break;
+    case UI_STATE_IDLE:            drawIdle(); break;
+    case UI_STATE_MENU:            drawMenu(); break;
     case UI_STATE_MESSAGES:        drawMessages(); break;
     case UI_STATE_MESSAGE_DETAIL:  drawMessageDetail(); break;
     case UI_STATE_MESSAGE_OPTIONS: drawMessageOptions(); break;
@@ -339,7 +347,8 @@ void UIHandler::drawState() {
 bool UIHandler::handleButton(UIButton btn) {
     bool handled = true;
     switch (_state) {
-    case UI_STATE_MAIN:            btnMain(btn); break;
+    case UI_STATE_IDLE:            btnIdle(btn); break;
+    case UI_STATE_MENU:            btnMenu(btn); break;
     case UI_STATE_MESSAGES:        btnMessages(btn); break;
     case UI_STATE_MESSAGE_DETAIL:  btnMessageDetail(btn); break;
     case UI_STATE_MESSAGE_OPTIONS: btnMessageOptions(btn); break;
@@ -359,10 +368,10 @@ bool UIHandler::handleButton(UIButton btn) {
 }
 
 // ============================================================
-// MAIN state
+// IDLE state (default screen)
 // ============================================================
 
-void UIHandler::drawMain() {
+void UIHandler::drawIdle() {
     createMenuBar(&u8g2, _callsign);
 
     u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
@@ -386,22 +395,70 @@ void UIHandler::drawMain() {
     }
 }
 
-void UIHandler::btnMain(UIButton btn) {
+void UIHandler::btnIdle(UIButton btn) {
+    // UP/DOWN do nothing on idle — only OK opens the menu
+    if (btn == UI_BTN_OK) {
+        _state = UI_STATE_MENU;
+        _menuSelected = 0;
+    }
+}
+
+// ============================================================
+// MENU state (root menu)
+// ============================================================
+
+static const char *MENU_ITEMS[] = {
+    "Messages",
+    "Settings",
+    "About",
+};
+#define MENU_COUNT 3
+
+void UIHandler::drawMenu() {
+    createMenuBar(&u8g2, "Menu");
+
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    for (int i = 0; i < MENU_COUNT; i++) {
+        int y = 26 + i * LINE_HEIGHT;
+        if (i == _menuSelected) {
+            u8g2_DrawBox(&u8g2, 0, y - 9, 128, LINE_HEIGHT);
+            u8g2_SetDrawColor(&u8g2, 0);
+            u8g2_DrawStr(&u8g2, 4, y, MENU_ITEMS[i]);
+            u8g2_SetDrawColor(&u8g2, 1);
+        } else {
+            u8g2_DrawStr(&u8g2, 4, y, MENU_ITEMS[i]);
+        }
+    }
+}
+
+void UIHandler::btnMenu(UIButton btn) {
     switch (btn) {
-    case UI_BTN_OK:
-        _state = UI_STATE_SETTINGS;
-        _settingsSelected = 0;
-        _settingsScrollOffset = 0;
+    case UI_BTN_UP:
+        if (_menuSelected > 0) {
+            _menuSelected--;
+        } else {
+            _state = UI_STATE_IDLE;
+        }
         break;
     case UI_BTN_DOWN:
-        _state = UI_STATE_MESSAGES;
-        _msgSelected = 0;
-        _msgScrollOffset = 0;
+        if (_menuSelected < MENU_COUNT - 1) _menuSelected++;
         break;
-    case UI_BTN_UP:
-        _state = UI_STATE_MESSAGES;
-        _msgSelected = _msgCount > 0 ? _msgCount - 1 : 0;
-        _msgScrollOffset = _msgSelected > 4 ? _msgSelected - 4 : 0;
+    case UI_BTN_OK:
+        switch (_menuSelected) {
+        case 0: // Messages
+            _state = UI_STATE_MESSAGES;
+            _msgSelected = 0;
+            _msgScrollOffset = 0;
+            break;
+        case 1: // Settings
+            _state = UI_STATE_SETTINGS;
+            _settingsSelected = 0;
+            _settingsScrollOffset = 0;
+            break;
+        case 2: // About
+            _state = UI_STATE_ABOUT;
+            break;
+        }
         break;
     default:
         break;
@@ -464,7 +521,7 @@ void UIHandler::btnMessages(UIButton btn) {
         if (_msgSelected > 0) {
             _msgSelected--;
         } else {
-            _state = UI_STATE_MAIN;
+            _state = UI_STATE_MENU;
         }
         break;
     case UI_BTN_DOWN:
@@ -645,7 +702,7 @@ void UIHandler::btnMarkRead(UIButton btn) {
             _pendingAction = UI_ACTION_MARK_READ;
             _pendingMsgIndex = _msgSelected;
         }
-        _state = UI_STATE_MESSAGES;
+        _state = UI_STATE_IDLE;
         break;
     default:
         break;
@@ -736,7 +793,7 @@ void UIHandler::btnSettings(UIButton btn) {
     switch (btn) {
     case UI_BTN_UP:
         if (_settingsSelected > 0) _settingsSelected--;
-        else _state = UI_STATE_MAIN;
+        else _state = UI_STATE_MENU;
         break;
     case UI_BTN_DOWN:
         if (_settingsSelected < SETTINGS_COUNT - 1) _settingsSelected++;
@@ -960,7 +1017,7 @@ void UIHandler::drawAbout() {
 
 void UIHandler::btnAbout(UIButton btn) {
     if (btn == UI_BTN_UP || btn == UI_BTN_OK || btn == UI_BTN_DOWN) {
-        _state = UI_STATE_SETTINGS;
+        _state = UI_STATE_MENU;
     }
 }
 

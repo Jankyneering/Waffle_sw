@@ -17,7 +17,8 @@
 #define UI_CALLSIGN_MAX 32
 
 typedef enum {
-    UI_STATE_MAIN,            // Home: callsign, time, RSSI, unread indicator
+    UI_STATE_IDLE,            // Default: callsign, time, RSSI, unread indicator
+    UI_STATE_MENU,            // Root menu: Messages / Settings / About
     UI_STATE_MESSAGES,        // Scrollable message list
     UI_STATE_MESSAGE_DETAIL,  // Single message full text
     UI_STATE_MESSAGE_OPTIONS, // Mark read / Delete / Back
@@ -105,6 +106,9 @@ public:
     // Get current state (for main.cpp to know when popup is active)
     UIState getState();
 
+    // Return to idle screen (called on idle timeout)
+    void goIdle();
+
     // Framebuffer access for screen mirroring (WebSerial)
     uint8_t *getFramebuffer();
     size_t getFramebufferSize();
@@ -132,8 +136,11 @@ private:
     bool _newMessage         = false;
 
     // State machine
-    UIState _state = UI_STATE_MAIN;
-    UIState _prevState = UI_STATE_MAIN;
+    UIState _state = UI_STATE_IDLE;
+    UIState _prevState = UI_STATE_IDLE;
+
+    // Root menu
+    int _menuSelected = 0;
 
     // Message list
     int _msgCount = 0;
@@ -171,7 +178,8 @@ private:
     void drawState();
 
     // State draw functions
-    void drawMain();
+    void drawIdle();
+    void drawMenu();
     void drawMessages();
     void drawMessageDetail();
     void drawMessageOptions();
@@ -186,7 +194,8 @@ private:
     void drawPopupMessage();
 
     // State button handlers
-    void btnMain(UIButton btn);
+    void btnIdle(UIButton btn);
+    void btnMenu(UIButton btn);
     void btnMessages(UIButton btn);
     void btnMessageDetail(UIButton btn);
     void btnMessageOptions(UIButton btn);

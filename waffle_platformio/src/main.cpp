@@ -417,6 +417,7 @@ void vUITask(void *pvParameters) {
     uint32_t RSSIlastTimeS = 0;
     uint32_t UILastAction  = 0;
     uint32_t lastBtnTimeMs = 0;
+    uint32_t lastButtonPressS = 0;
     bool RSSIdecay         = true;
     struct timeval tv;
 
@@ -442,6 +443,7 @@ void vUITask(void *pvParameters) {
                     uiHandler.handleButton(UI_BTN_DOWN);
                 }
                 UILastAction = currentTimeS;
+                lastButtonPressS = currentTimeS;
                 handleUIActions();
             } else {
                 btnUpPending   = false;
@@ -452,6 +454,16 @@ void vUITask(void *pvParameters) {
 
         // --- Handle pending UI actions (from serial BTN commands too) ---
         handleUIActions();
+
+        // --- Idle timeout: return to idle screen after inactivity ---
+        if (lastButtonPressS > 0 &&
+            currentTimeS - lastButtonPressS > IDLE_TIMEOUT_S &&
+            uiHandler.getState() != UI_STATE_IDLE &&
+            uiHandler.getState() != UI_STATE_POPUP_MESSAGE) {
+            ESP_LOGI(TAG_MAIN, "Idle timeout, returning to idle screen");
+            uiHandler.goIdle();
+            lastButtonPressS = 0; // prevent repeated triggers
+        }
 
         // --- Display sleep / backlight ---
 #ifndef DISPLAY_ALWAYS_ON
