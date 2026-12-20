@@ -1,4 +1,5 @@
 #include <cJSON.h>
+#include <dirent.h>
 #include <driver/gpio.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
@@ -12,6 +13,7 @@
 #include <sdkconfig.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -557,6 +559,32 @@ static void serialHandleCommand(const char *cmd) {
         FILE *f = fopen("/spiffs/messages.csv", "w");
         if (f != NULL) fclose(f);
         serialWrite("OK:Messages cleared\n", 20);
+    } else if (strncmp(cmd, "SPIFFS_LS", 9) == 0) {
+        // List files in /spiffs with sizes
+        DIR *dir = opendir("/spiffs");
+        if (dir != NULL) {
+            struct dirent *entry;
+            serialWrite("FILES_BEGIN\n", 12);
+            while ((entry = readdir(dir)) != NULL) {
+                char path[64];
+                snprintf(path, sizeof(path), "/spiffs/%s", entry->d_name);
+                struct stat st;
+                if (stat(path, &st) == 0) {
+                    char line[128];
+                    int len = snprintf(line, sizeof(line), "%s %lu bytes\n",
+                                       entry->d_name, (unsigned long)st.st_size);
+                    serialWrite(line, len);
+                } else {
+                    char line[64];
+                    int len = snprintf(line, sizeof(line), "%s\n", entry->d_name);
+                    serialWrite(line, len);
+                }
+            }
+            serialWrite("FILES_END\n", 10);
+            closedir(dir);
+        } else {
+            serialWrite("ERR:Cannot open /spiffs\n", 23);
+        }
     } else if (strncmp(cmd, "REBOOT", 6) == 0) {
         serialWrite("OK:Rebooting\n", 13);
         vTaskDelay(pdMS_TO_TICKS(100));
