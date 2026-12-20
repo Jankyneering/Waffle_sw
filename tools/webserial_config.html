@@ -582,12 +582,13 @@
             while (port && port.readable && !disconnecting) {
                 let localReader;
                 let readFailed = false;
+                let streamDone = false;
                 try {
                     localReader = port.readable.getReader();
                     reader = localReader;
                     while (true) {
                         const { value, done } = await localReader.read();
-                        if (done) break;
+                        if (done) { streamDone = true; break; }
                         if (value) {
                             readBuffer += new TextDecoder().decode(value);
                             processBuffer();
@@ -595,15 +596,18 @@
                     }
                 } catch (e) {
                     readFailed = true;
-                    if (!disconnecting) log('Read error: ' + e.message);
+                    if (!disconnecting) log('Read error: ' + e.name + ': ' + e.message);
                 } finally {
                     try { if (localReader) localReader.releaseLock(); } catch (e) { /* already released */ }
                     if (reader === localReader) reader = null;
                 }
-                // Device lost — exit outer loop so cleanup code runs.
-                // Without this, port.readable stays truthy on an errored
-                // stream and we'd loop forever trying getReader().
-                if (readFailed) break;
+                // Exit outer loop on read error OR unexpected stream end.
+                // Some browsers return { done: true } instead of throwing
+                // when a USB device disconnects.
+                if (readFailed || (streamDone && !disconnecting)) {
+                    log(`Read loop exiting (readFailed=${readFailed}, streamDone=${streamDone})`);
+                    break;
+                }
             }
             // Loop exited — handle disconnection
             if (!disconnecting && port) {
@@ -621,6 +625,8 @@
                     showStatus('Connection lost', true);
                     log('Connection lost unexpectedly');
                 }
+            } else if (!disconnecting && !port) {
+                log('Read loop exited but port was already null');
             }
         }
 
@@ -790,6 +796,10 @@
         $('btnReboot').addEventListener('click', async () => {
             if (!confirm('Reboot device?\n\nThe USB connection will drop. You will need to click Connect to reconnect after the device restarts.')) return;
 
+            // Reset rebooting flag in case a previous attempt left it set
+            // (otherwise sendCommand's guard would block the REBOOT command)
+            rebooting = false;
+
             // Send REBOOT first (before setting rebooting flag blocks sendCommand)
             sendCommand('REBOOT');
 
@@ -801,6 +811,18 @@
             const spinner = $('rebootOverlay').querySelector('.spinner');
             if (spinner) spinner.style.display = '';
             $('btnRebootClose').style.display = 'none';
+
+            // Fallback: if no disconnect detected within 5s, the read loop
+            // may not have noticed. Show manual reconnect instructions.
+            setTimeout(() => {
+                if (rebooting && port) {
+                    log('Reboot timeout: no disconnect detected after 5s');
+                    $('rebootMessage').textContent = 'Reboot command sent';
+                    $('rebootSubmessage').textContent = 'If the device rebooted, close this and click Connect. If not, the command may not have been received.';
+                    if (spinner) spinner.style.display = 'none';
+                    $('btnRebootClose').style.display = '';
+                }
+            }, 5000);
         });
 
         $('btnRebootClose').addEventListener('click', () => {
