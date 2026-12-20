@@ -26,8 +26,9 @@ static const char *SETTINGS_ITEMS[] = {
     "Erase messages",
     "Factory reset",
     "About",
+    "Back",
 };
-#define SETTINGS_COUNT 5
+#define SETTINGS_COUNT 6
 
 // Message options menu items
 static const char *MSG_OPTIONS[] = {
@@ -232,8 +233,13 @@ void UIHandler::showMessagePopup(const char *message, int messageIndex) {
 }
 
 void UIHandler::setMessageCount(int count) {
+    bool backSelected = _msgSelected == _msgCount;
     _msgCount = count;
-    if (_msgSelected >= count) _msgSelected = count > 0 ? count - 1 : 0;
+    if (backSelected) {
+        _msgSelected = count;
+    } else if (_msgSelected >= count) {
+        _msgSelected = count > 0 ? count - 1 : 0;
+    }
 }
 
 void UIHandler::setMessageSummary(int index, bool isRead, int address, int rssi,
@@ -257,9 +263,14 @@ void UIHandler::setUnreadCount(int count) {
 void UIHandler::setRicCount(int count) {
     if (count < 0) count = 0;
     if (count > 32) count = 32;
+    bool backSelected = _ricSelected == _ricCount;
     _ricCount = count;
-    if (_ricSelected >= _ricCount) _ricSelected = _ricCount > 0 ? _ricCount - 1 : 0;
-    if (_ricScrollOffset >= _ricCount) _ricScrollOffset = _ricCount > 0 ? _ricCount - 1 : 0;
+    if (backSelected) {
+        _ricSelected = count;
+    } else if (_ricSelected >= _ricCount) {
+        _ricSelected = _ricCount > 0 ? _ricCount - 1 : 0;
+    }
+    if (_ricScrollOffset > _ricCount) _ricScrollOffset = _ricCount > 0 ? _ricCount - 1 : 0;
 }
 
 void UIHandler::setRicSummary(int index, int address, bool enabled, const char *comment) {
@@ -448,6 +459,7 @@ void UIHandler::btnIdle(UIButton btn) {
     if (btn == UI_BTN_OK) {
         _state = UI_STATE_MENU;
         _menuSelected = 0;
+        _menuScrollOffset = 0;
     }
 }
 
@@ -459,37 +471,48 @@ static const char *MENU_ITEMS[] = {
     "Messages",
     "Settings",
     "About",
+    "Back",
 };
-#define MENU_COUNT 3
+#define MENU_COUNT 4
 
 void UIHandler::drawMenu() {
     createMenuBar(&u8g2, "Menu");
 
+    const int visibleLines = 3;
+    if (_menuSelected < _menuScrollOffset) _menuScrollOffset = _menuSelected;
+    if (_menuSelected >= _menuScrollOffset + visibleLines) {
+        _menuScrollOffset = _menuSelected - visibleLines + 1;
+    }
+
     u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
-    for (int i = 0; i < MENU_COUNT; i++) {
+    for (int i = 0; i < visibleLines && (_menuScrollOffset + i) < MENU_COUNT; i++) {
+        int idx = _menuScrollOffset + i;
         int y = 28 + i * LINE_HEIGHT;
-        if (i == _menuSelected) {
+        if (idx == _menuSelected) {
             u8g2_DrawBox(&u8g2, 0, y - 12, 110, LINE_HEIGHT);
             u8g2_SetDrawColor(&u8g2, 0);
-            u8g2_DrawStr(&u8g2, 4, y, MENU_ITEMS[i]);
+            u8g2_DrawStr(&u8g2, 4, y, MENU_ITEMS[idx]);
             u8g2_SetDrawColor(&u8g2, 1);
         } else {
-            u8g2_DrawStr(&u8g2, 4, y, MENU_ITEMS[i]);
+            u8g2_DrawStr(&u8g2, 4, y, MENU_ITEMS[idx]);
         }
+    }
+
+    if (_menuScrollOffset > 0) {
+        u8g2_DrawBitmap(&u8g2, 118, 20, 1, 8, arrow_up);
+    }
+    if (_menuScrollOffset + visibleLines < MENU_COUNT) {
+        u8g2_DrawBitmap(&u8g2, 118, 50, 1, 8, arrow_down);
     }
 }
 
 void UIHandler::btnMenu(UIButton btn) {
     switch (btn) {
     case UI_BTN_UP:
-        if (_menuSelected > 0) {
-            _menuSelected--;
-        } else {
-            _state = UI_STATE_IDLE;
-        }
+        _menuSelected = _menuSelected > 0 ? _menuSelected - 1 : MENU_COUNT - 1;
         break;
     case UI_BTN_DOWN:
-        if (_menuSelected < MENU_COUNT - 1) _menuSelected++;
+        _menuSelected = _menuSelected < MENU_COUNT - 1 ? _menuSelected + 1 : 0;
         break;
     case UI_BTN_OK:
         switch (_menuSelected) {
@@ -504,7 +527,11 @@ void UIHandler::btnMenu(UIButton btn) {
             _settingsScrollOffset = 0;
             break;
         case 2: // About
+            _aboutReturnState = UI_STATE_MENU;
             _state = UI_STATE_ABOUT;
+            break;
+        case 3: // Back
+            _state = UI_STATE_IDLE;
             break;
         }
         break;
@@ -524,7 +551,15 @@ void UIHandler::drawMessages() {
 
     if (_msgCount == 0) {
         u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
-        u8g2_DrawStr(&u8g2, 0, 30, "No messages");
+        u8g2_DrawStr(&u8g2, 0, 28, "No messages");
+        if (_msgSelected == 0) {
+            u8g2_DrawBox(&u8g2, 0, 31, 110, LINE_HEIGHT);
+            u8g2_SetDrawColor(&u8g2, 0);
+            u8g2_DrawStr(&u8g2, 4, 43, "Back");
+            u8g2_SetDrawColor(&u8g2, 1);
+        } else {
+            u8g2_DrawStr(&u8g2, 4, 43, "Back");
+        }
         return;
     }
 
@@ -536,9 +571,21 @@ void UIHandler::drawMessages() {
     }
 
     u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
-    for (int i = 0; i < visibleLines && (_msgScrollOffset + i) < _msgCount; i++) {
+    for (int i = 0; i < visibleLines && (_msgScrollOffset + i) <= _msgCount; i++) {
         int idx = _msgScrollOffset + i;
         int y = 28 + i * LINE_HEIGHT;
+
+        if (idx == _msgCount) {
+            if (idx == _msgSelected) {
+                u8g2_DrawBox(&u8g2, 0, y - 12, 110, LINE_HEIGHT);
+                u8g2_SetDrawColor(&u8g2, 0);
+                u8g2_DrawStr(&u8g2, 10, y, "Back");
+                u8g2_SetDrawColor(&u8g2, 1);
+            } else {
+                u8g2_DrawStr(&u8g2, 10, y, "Back");
+            }
+            continue;
+        }
 
         if (idx == _msgSelected) {
             u8g2_DrawBox(&u8g2, 0, y - 12, 110, LINE_HEIGHT);
@@ -576,19 +623,15 @@ void UIHandler::drawMessages() {
 void UIHandler::btnMessages(UIButton btn) {
     switch (btn) {
     case UI_BTN_UP:
-        if (_msgSelected > 0) {
-            _msgSelected--;
-        } else {
-            _state = UI_STATE_MENU;
-        }
+        _msgSelected = _msgSelected > 0 ? _msgSelected - 1 : _msgCount;
         break;
     case UI_BTN_DOWN:
-        if (_msgSelected < _msgCount - 1) {
-            _msgSelected++;
-        }
+        _msgSelected = _msgSelected < _msgCount ? _msgSelected + 1 : 0;
         break;
     case UI_BTN_OK:
-        if (_msgCount > 0 && _messages[_msgSelected].valid) {
+        if (_msgSelected == _msgCount) {
+            _state = UI_STATE_MENU;
+        } else if (_msgCount > 0 && _messages[_msgSelected].valid) {
             // Load full message text for detail view
             // main.cpp will populate _currentMessage via displayMessage()
             _state = UI_STATE_MESSAGE_DETAIL;
@@ -721,11 +764,10 @@ void UIHandler::drawMessageOptions() {
 void UIHandler::btnMessageOptions(UIButton btn) {
     switch (btn) {
     case UI_BTN_UP:
-        if (_settingsSelected > 0) _settingsSelected--;
-        else _state = UI_STATE_MESSAGE_DETAIL;
+        _settingsSelected = _settingsSelected > 0 ? _settingsSelected - 1 : MSG_OPTIONS_COUNT - 1;
         break;
     case UI_BTN_DOWN:
-        if (_settingsSelected < MSG_OPTIONS_COUNT - 1) _settingsSelected++;
+        _settingsSelected = _settingsSelected < MSG_OPTIONS_COUNT - 1 ? _settingsSelected + 1 : 0;
         break;
     case UI_BTN_OK:
         switch (_settingsSelected) {
@@ -892,11 +934,10 @@ void UIHandler::drawSettings() {
 void UIHandler::btnSettings(UIButton btn) {
     switch (btn) {
     case UI_BTN_UP:
-        if (_settingsSelected > 0) _settingsSelected--;
-        else _state = UI_STATE_MENU;
+        _settingsSelected = _settingsSelected > 0 ? _settingsSelected - 1 : SETTINGS_COUNT - 1;
         break;
     case UI_BTN_DOWN:
-        if (_settingsSelected < SETTINGS_COUNT - 1) _settingsSelected++;
+        _settingsSelected = _settingsSelected < SETTINGS_COUNT - 1 ? _settingsSelected + 1 : 0;
         break;
     case UI_BTN_OK:
         switch (_settingsSelected) {
@@ -918,7 +959,11 @@ void UIHandler::btnSettings(UIButton btn) {
             _confirmYes = false;
             break;
         case 4: // About
+            _aboutReturnState = UI_STATE_SETTINGS;
             _state = UI_STATE_ABOUT;
+            break;
+        case 5: // Back
+            _state = UI_STATE_MENU;
             break;
         }
         break;
@@ -952,7 +997,15 @@ void UIHandler::drawSetRics() {
 
     if (_ricCount == 0) {
         u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
-        u8g2_DrawStr(&u8g2, 0, 30, "No RICs configured");
+        u8g2_DrawStr(&u8g2, 0, 28, "No RICs configured");
+        if (_ricSelected == 0) {
+            u8g2_DrawBox(&u8g2, 0, 31, 110, LINE_HEIGHT);
+            u8g2_SetDrawColor(&u8g2, 0);
+            u8g2_DrawStr(&u8g2, 12, 43, "Back");
+            u8g2_SetDrawColor(&u8g2, 1);
+        } else {
+            u8g2_DrawStr(&u8g2, 12, 43, "Back");
+        }
         return;
     }
 
@@ -964,10 +1017,22 @@ void UIHandler::drawSetRics() {
     }
 
     u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
-    for (int i = 0; i < visibleLines && (_ricScrollOffset + i) < _ricCount; i++) {
+    for (int i = 0; i < visibleLines && (_ricScrollOffset + i) <= _ricCount; i++) {
         int idx = _ricScrollOffset + i;
-        if (idx < 0 || idx >= 32) continue; // bounds check
         int y = 28 + i * LINE_HEIGHT;
+
+        if (idx == _ricCount) {
+            if (idx == _ricSelected) {
+                u8g2_DrawBox(&u8g2, 0, y - 12, 110, LINE_HEIGHT);
+                u8g2_SetDrawColor(&u8g2, 0);
+                u8g2_DrawStr(&u8g2, 12, y, "Back");
+                u8g2_SetDrawColor(&u8g2, 1);
+            } else {
+                u8g2_DrawStr(&u8g2, 12, y, "Back");
+            }
+            continue;
+        }
+        if (idx < 0 || idx >= 32) continue; // bounds check
 
         if (idx == _ricSelected) {
             u8g2_DrawBox(&u8g2, 0, y - 12, 110, LINE_HEIGHT);
@@ -1001,7 +1066,7 @@ void UIHandler::drawSetRics() {
     if (_ricScrollOffset > 0) {
         u8g2_DrawBitmap(&u8g2, 118, 20, 1, 8, arrow_up);
     }
-    if (_ricScrollOffset + visibleLines < _ricCount) {
+    if (_ricScrollOffset + visibleLines <= _ricCount) {
         u8g2_DrawBitmap(&u8g2, 118, 50, 1, 8, arrow_down);
     }
 }
@@ -1009,16 +1074,16 @@ void UIHandler::drawSetRics() {
 void UIHandler::btnSetRics(UIButton btn) {
     switch (btn) {
     case UI_BTN_UP:
-        if (_ricSelected > 0) {
-            _ricSelected--;
-        } else {
-            _state = UI_STATE_SETTINGS;
-        }
+        _ricSelected = _ricSelected > 0 ? _ricSelected - 1 : _ricCount;
         break;
     case UI_BTN_DOWN:
-        if (_ricSelected < _ricCount - 1) _ricSelected++;
+        _ricSelected = _ricSelected < _ricCount ? _ricSelected + 1 : 0;
         break;
     case UI_BTN_OK:
+        if (_ricSelected == _ricCount) {
+            _state = UI_STATE_SETTINGS;
+            break;
+        }
         // Report which RIC was pressed — main.cpp does the actual toggle
         // on rics[] directly, then loadRicSummaries() refreshes our copy.
         // This avoids a fragile round-trip through UIHandler's local state.
@@ -1134,7 +1199,7 @@ void UIHandler::drawAbout() {
 
 void UIHandler::btnAbout(UIButton btn) {
     if (btn == UI_BTN_UP || btn == UI_BTN_OK || btn == UI_BTN_DOWN) {
-        _state = UI_STATE_MENU;
+        _state = _aboutReturnState;
     }
 }
 

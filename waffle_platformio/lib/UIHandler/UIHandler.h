@@ -159,6 +159,8 @@ private:
 
     // Root menu
     int _menuSelected = 0;
+    int _menuScrollOffset = 0;
+    UIState _aboutReturnState = UI_STATE_MENU;
 
     // Message list
     int _msgCount = 0;
