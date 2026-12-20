@@ -30,6 +30,22 @@
             border-bottom: 1px solid #0f3460;
             padding-bottom: 8px;
         }
+        .collapsible-card > summary {
+            color: #ffd700;
+            font-size: 1.1em;
+            font-weight: 700;
+            cursor: pointer;
+            user-select: none;
+            list-style-position: inside;
+            padding: 2px 0;
+        }
+        .collapsible-card > summary:hover { color: #ffed4e; }
+        .collapsible-card > summary::marker { color: #ffd700; }
+        .collapsible-card[open] > summary {
+            margin-bottom: 12px;
+            border-bottom: 1px solid #0f3460;
+            padding-bottom: 8px;
+        }
         button {
             background: #0f3460;
             color: #ffd700;
@@ -329,8 +345,8 @@
                 </div>
 
                 <!-- WiFi / DAPNET Handover -->
-                <div class="card">
-                    <h2>📡 WiFi / DAPNET Handover</h2>
+                <details class="card collapsible-card" id="wifiHandoverCard">
+                    <summary>📡 WiFi / DAPNET Handover</summary>
                     <div class="row" style="align-items:center;">
                         <div>
                             <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
@@ -369,11 +385,11 @@
                         The timezone is a fixed UTC offset in hours; daylight saving time is not automatic.
                         DAPNET 401 means check the credentials; 403 means the account lacks read permission for /api/calls.
                     </label>
-                </div>
+                </details>
 
                 <!-- POCSAG Addresses -->
-                <div class="card">
-                    <h2>POCSAG Addresses (RICs)</h2>
+                <details class="card collapsible-card" id="pocsagAddressesCard">
+                    <summary>POCSAG Addresses (RICs)</summary>
                     <table>
                         <thead>
                             <tr><th>#</th><th>Address</th><th>On</th><th>Notify</th><th>Vib</th><th>Buzz</th><th>Flash</th><th>Comment</th></tr>
@@ -381,7 +397,7 @@
                         <tbody id="addressTable"></tbody>
                     </table>
                     <label style="margin-top:8px">On=store messages · Notify=popup alert · Vib/Buzz/Flash=notification methods (active when Notify is on)</label>
-                </div>
+                </details>
 
                 <!-- Actions -->
                 <div class="card">
