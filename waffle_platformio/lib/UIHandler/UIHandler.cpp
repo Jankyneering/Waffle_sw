@@ -526,14 +526,22 @@ void UIHandler::drawMessages() {
             u8g2_DrawBox(&u8g2, 2, y - 6, 4, 4);
         }
 
-        // Comment or address
+        // Comment or address (shorter to make room for RSSI)
         char label[24];
         if (_messages[idx].comment[0] != 0) {
-            snprintf(label, sizeof(label), "%.18s", _messages[idx].comment);
+            snprintf(label, sizeof(label), "%.12s", _messages[idx].comment);
+        } else if (_messages[idx].address == -1) {
+            snprintf(label, sizeof(label), "_");
         } else {
             snprintf(label, sizeof(label), "%d", _messages[idx].address);
         }
         u8g2_DrawStr(&u8g2, 10, y, label);
+
+        // RSSI value on the right side
+        char rssiStr[8];
+        snprintf(rssiStr, sizeof(rssiStr), "%d", _messages[idx].rssi);
+        int rssiWidth = strlen(rssiStr) * 6;
+        u8g2_DrawStr(&u8g2, 106 - rssiWidth, y, rssiStr);
 
         if (idx == _msgSelected) {
             u8g2_SetDrawColor(&u8g2, 1);
@@ -613,7 +621,15 @@ void UIHandler::drawMessageDetail() {
     if (lineLen > 0 && y < 58 && line >= _msgDetailScroll) {
         lineBuf[lineLen] = 0;
         u8g2_DrawStr(&u8g2, 0, y, lineBuf);
+        line++;
     }
+
+    // Store total line count for scroll capping in btnMessageDetail()
+    _msgDetailTotalLines = line;
+
+    // Clamp scroll if it went past the end (e.g. after message changed)
+    int maxScroll = _msgDetailTotalLines > 3 ? _msgDetailTotalLines - 3 : 0;
+    if (_msgDetailScroll > maxScroll) _msgDetailScroll = maxScroll;
 }
 
 void UIHandler::btnMessageDetail(UIButton btn) {
@@ -626,9 +642,11 @@ void UIHandler::btnMessageDetail(UIButton btn) {
             _state = UI_STATE_MESSAGES;
         }
         break;
-    case UI_BTN_DOWN:
-        _msgDetailScroll++;
+    case UI_BTN_DOWN: {
+        int maxScroll = _msgDetailTotalLines > 3 ? _msgDetailTotalLines - 3 : 0;
+        if (_msgDetailScroll < maxScroll) _msgDetailScroll++;
         break;
+    }
     case UI_BTN_OK:
         _state = UI_STATE_MESSAGE_OPTIONS;
         _settingsSelected = 0; // reuse for options selection

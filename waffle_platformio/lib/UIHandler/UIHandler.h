@@ -164,6 +164,7 @@ private:
     UIMessageSummary _messages[UI_MSG_LIST_SIZE];
     char _currentMessage[UI_MESSAGE_MAX];
     int _msgDetailScroll = 0;
+    int _msgDetailTotalLines = 0;
 
     // Popup message (notification)
     char _popupMessage[UI_MESSAGE_MAX];
