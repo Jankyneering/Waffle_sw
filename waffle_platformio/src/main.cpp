@@ -446,7 +446,7 @@ static void handleUIActions() {
                             legacyMsg[--len] = 0;
                         }
                         // Write back in new format: read,addr,rssi,msg
-                        snprintf(line, MSG_LINE_LEN, "%d,%d,%d,%s\n",
+                        snprintf(line, MSG_LINE_LEN, "%d,%d,%d,%.200s\n",
                                  readState, legacyAddr, legacyRssi, legacyMsg);
                     }
                 }
@@ -1139,7 +1139,7 @@ static void serialHandleCommand(const char *cmd) {
                            legacyMsg[len-1] == '\n' || legacyMsg[len-1] == '\r')) {
                         legacyMsg[--len] = 0;
                     }
-                    snprintf(line, MSG_LINE_LEN, "%d,%d,%d,%s\n",
+                    snprintf(line, MSG_LINE_LEN, "%d,%d,%d,%.200s\n",
                              readState, legacyAddr, legacyRssi, legacyMsg);
                 }
             }
