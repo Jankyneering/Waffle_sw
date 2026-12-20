@@ -233,6 +233,9 @@
             border-bottom: 1px solid #0f3460;
         }
         .msg-entry:last-child { border-bottom: none; }
+        .msg-entry.msg-unread { border-left: 3px solid #ffd700; padding-left: 8px; }
+        .msg-entry.msg-read { opacity: 0.6; }
+        .msg-unread-dot { color: #ffd700; font-size: 0.8em; }
         .msg-ric { color: #ffd700; font-weight: bold; }
         .msg-comment { color: #7ee2a8; font-size: 0.85em; }
         .msg-rssi { color: #888; font-size: 0.8em; }
@@ -330,11 +333,11 @@
                     <h2>POCSAG Addresses (RICs)</h2>
                     <table>
                         <thead>
-                            <tr><th>#</th><th>Address (RIC)</th><th>Priority</th><th>Comment</th></tr>
+                            <tr><th>#</th><th>Address</th><th>On</th><th>Notify</th><th>Vib</th><th>Buzz</th><th>Flash</th><th>Comment</th></tr>
                         </thead>
                         <tbody id="addressTable"></tbody>
                     </table>
-                    <label style="margin-top:8px">Priority: -1=ignore, 0=store, 1=vibrate+screen, 2=buzzer+vibrate+screen</label>
+                    <label style="margin-top:8px">On=store messages · Notify=popup alert · Vib/Buzz/Flash=notification methods (active when Notify is on)</label>
                 </div>
 
                 <!-- Actions -->
@@ -444,7 +447,7 @@
         }
 
         // === Message Feed ===
-        function addMessageToFeed(ric, text, rssi, comment) {
+        function addMessageToFeed(ric, text, rssi, comment, isRead) {
             const feed = $('messageFeed');
             if (feed.querySelector('span')) feed.innerHTML = '';
 
@@ -453,11 +456,12 @@
             seenMessages.add(key);
 
             const entry = document.createElement('div');
-            entry.className = 'msg-entry';
+            entry.className = 'msg-entry' + (isRead ? ' msg-read' : ' msg-unread');
             const time = new Date().toLocaleTimeString();
             const commentHtml = comment ? ` <span class="msg-comment">[${escapeHtml(comment)}]</span>` : '';
+            const unreadDot = isRead ? '' : ' <span class="msg-unread-dot">●</span>';
             entry.innerHTML = `
-                <span class="msg-ric">RIC ${ric}</span>${commentHtml}
+                <span class="msg-ric">RIC ${ric}</span>${unreadDot}${commentHtml}
                 <span class="msg-rssi">${rssi !== '?' ? ' RSSI ' + rssi + 'dBm' : ''}</span>
                 <span class="msg-time"> ${time}</span>
                 <div class="msg-text">${escapeHtml(text)}</div>
@@ -490,9 +494,13 @@
                 const tr = document.createElement('tr');
                 tr.innerHTML = `
                     <td>${i}</td>
-                    <td><input type="number" id="addr_${i}_0" value="-1"></td>
-                    <td><input type="number" id="addr_${i}_1" value="-1"></td>
-                    <td><input type="text" id="addr_${i}_2" maxlength="31" placeholder="Comment"></td>
+                    <td><input type="number" id="addr_${i}_a" value="-1" style="width:80px"></td>
+                    <td><input type="checkbox" id="addr_${i}_en"></td>
+                    <td><input type="checkbox" id="addr_${i}_no"></td>
+                    <td><input type="checkbox" id="addr_${i}_vi"></td>
+                    <td><input type="checkbox" id="addr_${i}_bu"></td>
+                    <td><input type="checkbox" id="addr_${i}_fl"></td>
+                    <td><input type="text" id="addr_${i}_c" maxlength="31" placeholder="Comment"></td>
                 `;
                 tbody.appendChild(tr);
             }
@@ -501,11 +509,15 @@
         function getAddressesFromTable() {
             const addrs = [];
             for (let i = 0; i < MAX_RICS; i++) {
-                addrs.push([
-                    parseInt($(`addr_${i}_0`).value) || -1,
-                    parseInt($(`addr_${i}_1`).value) || -1,
-                    $(`addr_${i}_2`).value || ''
-                ]);
+                addrs.push({
+                    a: parseInt($(`addr_${i}_a`).value) || -1,
+                    en: $(`addr_${i}_en`).checked ? 1 : 0,
+                    no: $(`addr_${i}_no`).checked ? 1 : 0,
+                    vi: $(`addr_${i}_vi`).checked ? 1 : 0,
+                    bu: $(`addr_${i}_bu`).checked ? 1 : 0,
+                    fl: $(`addr_${i}_fl`).checked ? 1 : 0,
+                    c: $(`addr_${i}_c`).value || ''
+                });
             }
             return addrs;
         }
@@ -513,13 +525,36 @@
         function setAddressesToTable(addrs) {
             for (let i = 0; i < MAX_RICS; i++) {
                 if (addrs && addrs[i]) {
-                    $(`addr_${i}_0`).value = addrs[i][0];
-                    $(`addr_${i}_1`).value = addrs[i][1];
-                    $(`addr_${i}_2`).value = addrs[i][2] || '';
+                    const entry = addrs[i];
+                    if (Array.isArray(entry)) {
+                        // Legacy format: [address, priority, comment]
+                        const addr = entry[0];
+                        const prio = entry[1];
+                        $(`addr_${i}_a`).value = addr;
+                        $(`addr_${i}_en`).checked = addr !== -1;
+                        $(`addr_${i}_no`).checked = prio === 1;
+                        $(`addr_${i}_vi`).checked = false;
+                        $(`addr_${i}_bu`).checked = prio === 1;
+                        $(`addr_${i}_fl`).checked = prio === 1;
+                        $(`addr_${i}_c`).value = entry[2] || '';
+                    } else {
+                        // New object format: {a, en, no, vi, bu, fl, c}
+                        $(`addr_${i}_a`).value = entry.a !== undefined ? entry.a : -1;
+                        $(`addr_${i}_en`).checked = !!entry.en;
+                        $(`addr_${i}_no`).checked = !!entry.no;
+                        $(`addr_${i}_vi`).checked = !!entry.vi;
+                        $(`addr_${i}_bu`).checked = !!entry.bu;
+                        $(`addr_${i}_fl`).checked = !!entry.fl;
+                        $(`addr_${i}_c`).value = entry.c || '';
+                    }
                 } else {
-                    $(`addr_${i}_0`).value = -1;
-                    $(`addr_${i}_1`).value = -1;
-                    $(`addr_${i}_2`).value = '';
+                    $(`addr_${i}_a`).value = -1;
+                    $(`addr_${i}_en`).checked = false;
+                    $(`addr_${i}_no`).checked = false;
+                    $(`addr_${i}_vi`).checked = false;
+                    $(`addr_${i}_bu`).checked = false;
+                    $(`addr_${i}_fl`).checked = false;
+                    $(`addr_${i}_c`).value = '';
                 }
             }
         }
@@ -651,13 +686,13 @@
                     const rssi = parts[1];
                     const comment = parts[2];
                     const text = parts.slice(3).join(',');
-                    addMessageToFeed(ric, text, rssi, comment);
+                    addMessageToFeed(ric, text, rssi, comment, false);
                 } else if (parts.length >= 3) {
                     // Backward compat: old format without comment
                     const ric = parts[0];
                     const rssi = parts[1];
                     const text = parts.slice(2).join(',');
-                    addMessageToFeed(ric, text, rssi, '');
+                    addMessageToFeed(ric, text, rssi, '', false);
                 }
             } else if (line === 'SCREEN_BEGIN') {
                 screenCaptureActive = true;
@@ -702,13 +737,25 @@
                 const current = $('fileList').textContent;
                 $('fileList').textContent = current + line + '\n';
             } else if (messagePollActive) {
-                // CSV line: address,message,rssi
+                // CSV line: read,address,rssi,message (new format)
+                // Legacy: address,message,rssi (old format)
                 const parts = line.split(',');
-                if (parts.length >= 2) {
-                    const ric = parts[0];
-                    const rssi = parts.length >= 3 ? parts[2] : '?';
-                    const text = parts.slice(1, parts.length >= 3 ? -1 : undefined).join(',');
-                    addMessageToFeed(ric, text, rssi);
+                if (parts.length >= 3) {
+                    // Detect format: new format starts with read flag (0 or 1)
+                    const isNewFormat = (parts[0] === '0' || parts[0] === '1') && parts.length >= 4;
+                    if (isNewFormat) {
+                        const isRead = parts[0] === '1';
+                        const ric = parts[1];
+                        const rssi = parts[2];
+                        const text = parts.slice(3).join(',');
+                        addMessageToFeed(ric, text, rssi, '', isRead);
+                    } else {
+                        // Legacy: address,message,rssi
+                        const ric = parts[0];
+                        const rssi = parts.length >= 3 ? parts[2] : '?';
+                        const text = parts.slice(1, parts.length >= 3 ? -1 : undefined).join(',');
+                        addMessageToFeed(ric, text, rssi, '', false);
+                    }
                 }
             } else if (line.startsWith('OK:')) {
                 log(line);
