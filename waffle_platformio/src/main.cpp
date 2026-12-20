@@ -1218,7 +1218,9 @@ void vWifiTask(void *pvParameters) {
     esp_netif_create_default_wifi_sta();
 
     // Custom WiFi init config — reduced buffers to lower RAM usage and
-    // current draw ( prevents brownout on Lolin S3 Mini's small LDO)
+    // current draw (prevents brownout on Lolin S3 Mini's small LDO).
+    // Note: TCP/UDP buffer fields were removed from wifi_init_config_t
+    // in ESP-IDF 5.x (moved to LWIP/netif config).
     wifi_init_config_t initConfig = WIFI_INIT_CONFIG_DEFAULT();
     initConfig.static_rx_buf_num = 4;       // default: 10
     initConfig.dynamic_rx_buf_num = 8;      // default: 32
@@ -1227,12 +1229,7 @@ void vWifiTask(void *pvParameters) {
     initConfig.rx_mgmt_buf_num = 2;         // default: 5
     initConfig.rx_mgmt_buf_type = 0;        // static (default: dynamic=1)
     initConfig.rx_ba_win = 2;               // default: 6
-    initConfig.tcp_tx_win = 2920;           // default: 5760
-    initConfig.tcp_rx_win = 2920;           // default: 5760
-    initConfig.tcp_tx_buf_num = 2;          // default: 6
-    initConfig.tcp_rx_buf_num = 2;          // default: 6
-    initConfig.udp_mbox_num = 2;            // default: 6
-    initConfig.tcp_mbox_num = 2;            // default: 6
+    initConfig.cache_tx_buf_num = 0;        // default: 0 (already minimal)
 
     ret = esp_wifi_init(&initConfig);
     if (ret != ESP_OK) {
