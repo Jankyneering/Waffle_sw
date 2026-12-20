@@ -101,11 +101,11 @@
 #define LORA_BUSY 38
 #elif defined(SX1278_DIRECT)
 #define LORA_DIO1_CLK  38
-#define LORA_DIO2_DATA 39
+#define LORA_DIO2_DATA 7
 #else // SX1278
 #define LORA_DIO0 14
 #define LORA_DIO1 38
-#define LORA_DIO2 39
+#define LORA_DIO2 7
 #endif
 
 #define LED GPIO_NUM_5
