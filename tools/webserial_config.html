@@ -517,17 +517,32 @@
         const LOG_MAX_LINES = 1000;
         let logLineCount = 0;
 
+        function formatLogTimestamp(epochMs) {
+            const date = new Date(epochMs);
+            if (Number.isNaN(date.getTime())) return '';
+            const pad = (value, width = 2) => String(value).padStart(width, '0');
+            return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`;
+        }
+
+        function logEntryToHtml(entry) {
+            const msg = typeof entry === 'string' ? entry :
+                (entry && typeof entry.m === 'string' ? entry.m : '');
+            const epochMs = entry && typeof entry === 'object' ? Number(entry.t) : NaN;
+            const timestamp = formatLogTimestamp(epochMs);
+            const prefix = timestamp ? `<span style="color:#666">[${timestamp}]</span> ` : '';
+            return prefix + ansiToHtml(msg) + '\n';
+        }
+
         function log(msg) {
+            const entry = {t: Date.now(), m: String(msg)};
             const el = $('log');
             const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 10;
-            el.insertAdjacentHTML('beforeend', ansiToHtml(msg) + '\n');
+            el.insertAdjacentHTML('beforeend', logEntryToHtml(entry));
             if (atBottom) el.scrollTop = el.scrollHeight;
 
-            // Persist plain text (with ANSI codes) so the log survives
-            // disconnects, brownouts, and page reloads.
             try {
                 let lines = JSON.parse(localStorage.getItem(LOG_STORAGE_KEY) || '[]');
-                lines.push(msg);
+                lines.push(entry);
                 if (lines.length > LOG_MAX_LINES) lines = lines.slice(-LOG_MAX_LINES);
                 localStorage.setItem(LOG_STORAGE_KEY, JSON.stringify(lines));
                 logLineCount = lines.length;
@@ -539,13 +554,16 @@
                 const lines = JSON.parse(localStorage.getItem(LOG_STORAGE_KEY) || '[]');
                 const el = $('log');
                 el.innerHTML = '';
-                for (const line of lines) {
-                    el.insertAdjacentHTML('beforeend', ansiToHtml(line) + '\n');
+                for (const entry of lines) {
+                    el.insertAdjacentHTML('beforeend', logEntryToHtml(entry));
                 }
                 logLineCount = lines.length;
                 el.scrollTop = el.scrollHeight;
                 if (lines.length > 0) {
-                    el.insertAdjacentHTML('beforeend', ansiToHtml('--- log restored from previous session ---') + '\n');
+                    el.insertAdjacentHTML('beforeend', logEntryToHtml({
+                        t: Date.now(),
+                        m: '--- log restored from previous session ---'
+                    }));
                 }
             } catch (e) { /* ignore corrupt storage */ }
         }
