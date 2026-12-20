@@ -138,6 +138,7 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
 {
   "CALLSIGN": "ON4PFD",
   "XTIME_ADDRESS": 208,
+  "TIMEZONE_OFFSET_H": 0,
   "ADDRESSES" : [
     [100, 1, "Emergency"],
     [420, 2, "Weather alert"],
@@ -147,7 +148,8 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
 ```
 
 - `CALLSIGN` : Your callsign, will be displayed on the screen.
-- `XTIME_ADDRESS` : The address of the XTIME POCSAG messages, leave it at 208 for DAPNET.
+- `XTIME_ADDRESS` : The address of the XTIME POCSAG messages. DAPNET uses RIC 200/216 for UTC and RIC 208/224 for local German time; the default is 208.
+- `TIMEZONE_OFFSET_H` : Fixed UTC offset in hours (-12 to +14) for local time display and WiFi NTP synchronization. Daylight saving time is not automatic.
 - `ADDRESSES` : Up to **32** RIC entries. Each entry is `[address, priority, "comment"]`:
   - `address` : The POCSAG RIC address (-1 to ignore)
   - `priority` : Alert priority (-1: ignore, 0: store, 1: vibrate+screen, 2: buzzer+vibrate+screen)

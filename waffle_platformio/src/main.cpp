@@ -11,6 +11,7 @@
 #include <esp_event.h>
 #include <esp_http_client.h>
 #include <esp_netif.h>
+#include <esp_netif_sntp.h>
 #include <nvs_flash.h>
 #include <fcntl.h>
 #include <freertos/FreeRTOS.h>
@@ -18,9 +19,11 @@
 #include <freertos/event_groups.h>
 #include <sdkconfig.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "UIHandler.h"
@@ -79,6 +82,7 @@ typedef struct {
 
 char CALLSIGN[32] = "N0CALL";
 int XTIME_ADDRESS = 208;
+int TIMEZONE_OFFSET_H = 0;
 RicEntry rics[MAX_RICS];
 
 // === WiFi / DAPNET Handover Configuration ===
@@ -116,6 +120,7 @@ static const int WIFI_FAIL_BIT = BIT1;
 
 #define DAPNET_API_URL "http://hampager.de/api/calls"
 #define DAPNET_LAST_FILE "/spiffs/dapnet_last.txt"
+#define WIFI_NTP_SERVER "pool.ntp.org"
 
 static const UBaseType_t UITaskPriority    = 2;
 static const UBaseType_t RadioTaskPriority = 3;
@@ -165,6 +170,26 @@ esp_vfs_spiffs_conf_t spiffsConfig = {
     .format_if_mount_failed = true,
 };
 
+static int sanitizeTimezoneOffset(int offset) {
+    if (offset < -12) return -12;
+    if (offset > 14) return 14;
+    return offset;
+}
+
+static void applyTimezone() {
+    char tz[32];
+    if (TIMEZONE_OFFSET_H == 0) {
+        snprintf(tz, sizeof(tz), "UTC0");
+    } else {
+        snprintf(tz, sizeof(tz), "UTC%+d", -TIMEZONE_OFFSET_H);
+    }
+    if (setenv("TZ", tz, 1) != 0) {
+        ESP_LOGE(TAG_MAIN, "Failed to set timezone");
+        return;
+    }
+    tzset();
+}
+
 void readConfig() {
     // Initialize defaults: all slots unused, notifications off
     for (int i = 0; i < MAX_RICS; i++) {
@@ -180,6 +205,7 @@ void readConfig() {
     // WiFi defaults
     WIFI_ENABLED = false;
     WIFI_CHECK_INTERVAL_MIN = 5;
+    TIMEZONE_OFFSET_H = 0;
     DAPNET_USER[0] = 0;
     DAPNET_PASS[0] = 0;
     for (int i = 0; i < MAX_WIFI_NETWORKS; i++) {
@@ -227,6 +253,11 @@ void readConfig() {
     if (xtime_address != NULL && cJSON_IsNumber(xtime_address)) {
         ESP_LOGI(TAG_SPIFFS, "XTIME_ADDRESS: %d", xtime_address->valueint);
         XTIME_ADDRESS = xtime_address->valueint;
+    }
+
+    cJSON *timezoneOffset = cJSON_GetObjectItem(root, "TIMEZONE_OFFSET_H");
+    if (timezoneOffset != NULL && cJSON_IsNumber(timezoneOffset)) {
+        TIMEZONE_OFFSET_H = sanitizeTimezoneOffset(timezoneOffset->valueint);
     }
 
     cJSON *addresses = cJSON_GetObjectItem(root, "ADDRESSES");
@@ -348,11 +379,31 @@ void dumpMessages() {
     fclose(f);
 }
 
+static time_t utcTimeFromTm(const struct tm *tm) {
+    int year = tm->tm_year + 1900;
+    int month = tm->tm_mon + 1;
+    int day = tm->tm_mday;
+    year -= month <= 2;
+    int era = (year >= 0 ? year : year - 399) / 400;
+    unsigned yoe = (unsigned)(year - era * 400);
+    int mp = month + (month > 2 ? -3 : 9);
+    unsigned doy = (153 * mp + 2) / 5 + day - 1;
+    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    long days = era * 146097L + (long)doe - 719468L;
+    return (time_t)days * 86400 + tm->tm_hour * 3600 + tm->tm_min * 60 + tm->tm_sec;
+}
+
 void setTime(const char *msg) {
     ESP_LOGI(TAG_MAIN, "Address is XTIME");
-    if (strncmp(msg, "XTIME=", 6) != 0) {
+    if (strncmp(msg, "XTIME=", 6) != 0 || strlen(msg) < 16) {
         ESP_LOGE(TAG_MAIN, "Invalid XTIME message");
         return;
+    }
+    for (int i = 6; i < 16; i++) {
+        if (msg[i] < '0' || msg[i] > '9') {
+            ESP_LOGE(TAG_MAIN, "Invalid XTIME message");
+            return;
+        }
     }
 
     // Format: "XTIME=HHMM DDMM YY" -> "XTIME=HHMMDDMMYY"
@@ -363,10 +414,25 @@ void setTime(const char *msg) {
     tm.tm_hour   = (msg[6] - '0') * 10 + (msg[7] - '0');
     tm.tm_min    = (msg[8] - '0') * 10 + (msg[9] - '0');
     tm.tm_sec    = 0;
-    time_t t     = mktime(&tm);
-    ESP_LOGI(TAG_RADIO, "Setting time: %s", asctime(&tm));
+    tm.tm_isdst  = -1;
+    if (tm.tm_mon < 0 || tm.tm_mon > 11 || tm.tm_mday < 1 || tm.tm_mday > 31 ||
+        tm.tm_hour > 23 || tm.tm_min > 59) {
+        ESP_LOGE(TAG_MAIN, "Invalid XTIME value");
+        return;
+    }
+
+    bool utc = (XTIME_ADDRESS == 200 || XTIME_ADDRESS == 216);
+    time_t t = utc ? utcTimeFromTm(&tm) : mktime(&tm);
+    if (t == (time_t)-1) {
+        ESP_LOGE(TAG_MAIN, "Invalid XTIME date");
+        return;
+    }
+    ESP_LOGI(TAG_RADIO, "Setting time from %s: %s", utc ? "UTC" : "local", asctime(&tm));
     struct timeval now = {.tv_sec = t, .tv_usec = 0};
-    settimeofday(&now, NULL);
+    if (settimeofday(&now, NULL) != 0) {
+        ESP_LOGE(TAG_MAIN, "Failed to set system time");
+        return;
+    }
     gotXTIME = true;
 }
 
@@ -928,7 +994,7 @@ static time_t parseIso8601(const char *str) {
         tm.tm_hour = hour;
         tm.tm_min = min;
         tm.tm_sec = sec;
-        return mktime(&tm);
+        return utcTimeFromTm(&tm);
     }
     return 0;
 }
@@ -1171,6 +1237,31 @@ static bool connectToNetwork(int netIdx) {
     return false;
 }
 
+static bool syncTimeOverWifi() {
+    esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG(WIFI_NTP_SERVER);
+    esp_err_t err = esp_netif_sntp_init(&config);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG_WIFI, "NTP init failed: %d", err);
+        return false;
+    }
+
+    err = esp_netif_sntp_sync_wait(pdMS_TO_TICKS(8000));
+    esp_netif_sntp_deinit();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG_WIFI, "NTP sync failed: %d", err);
+        return false;
+    }
+
+    time_t now = time(NULL);
+    struct tm timeInfo = {};
+    localtime_r(&now, &timeInfo);
+    char timeStr[32];
+    strftime(timeStr, sizeof(timeStr), "%Y-%m-%d %H:%M:%S", &timeInfo);
+    ESP_LOGI(TAG_WIFI, "Time synced over WiFi: %s (UTC%+d)", timeStr, TIMEZONE_OFFSET_H);
+    gotXTIME = true;
+    return true;
+}
+
 static void disconnectWiFi() {
     esp_wifi_disconnect();
     esp_wifi_stop();
@@ -1257,6 +1348,7 @@ void vWifiTask(void *pvParameters) {
         if (netIdx >= 0) {
             // Found a known network — connect and fetch
             if (connectToNetwork(netIdx)) {
+                syncTimeOverWifi();
                 wifiState = WIFI_STATE_FETCHING;
                 int count = fetchDapnetMessages();
                 if (count >= 0) {
@@ -1378,6 +1470,7 @@ static void saveConfig() {
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "CALLSIGN", CALLSIGN);
     cJSON_AddNumberToObject(root, "XTIME_ADDRESS", XTIME_ADDRESS);
+    cJSON_AddNumberToObject(root, "TIMEZONE_OFFSET_H", TIMEZONE_OFFSET_H);
 
     cJSON *addrs = cJSON_CreateArray();
     for (int i = 0; i < MAX_RICS; i++) {
@@ -1429,6 +1522,7 @@ static void serialSendConfig() {
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "CALLSIGN", CALLSIGN);
     cJSON_AddNumberToObject(root, "XTIME_ADDRESS", XTIME_ADDRESS);
+    cJSON_AddNumberToObject(root, "TIMEZONE_OFFSET_H", TIMEZONE_OFFSET_H);
     cJSON_AddNumberToObject(root, "FREQUENCY", FREQUENCY);
     cJSON_AddNumberToObject(root, "OFFSET", OFFSET);
 
@@ -1493,6 +1587,11 @@ static void serialHandleCommand(const char *cmd) {
         if (xt != NULL && cJSON_IsNumber(xt)) {
             XTIME_ADDRESS = xt->valueint;
         }
+        cJSON *timezone = cJSON_GetObjectItem(root, "TIMEZONE_OFFSET_H");
+        if (timezone != NULL && cJSON_IsNumber(timezone)) {
+            TIMEZONE_OFFSET_H = sanitizeTimezoneOffset(timezone->valueint);
+            applyTimezone();
+        }
         cJSON_Delete(root);
         // Clear all RICs
         for (int i = 0; i < MAX_RICS; i++) {
@@ -1549,7 +1648,7 @@ static void serialHandleCommand(const char *cmd) {
         loadRicSummaries();
         serialWrite("OK:Config saved\n", 16);
     } else if (strncmp(cmd, "WIFI_BEGIN ", 11) == 0) {
-        // Start WiFi config upload: WIFI_BEGIN {enabled,interval,user,pass}
+        // Start WiFi config upload: WIFI_BEGIN {enabled,interval,user,pass,timezone}
         const char *json = cmd + 11;
         cJSON *root = cJSON_Parse(json);
         if (root == NULL) {
@@ -1572,6 +1671,11 @@ static void serialHandleCommand(const char *cmd) {
         if (pass != NULL && cJSON_IsString(pass)) {
             strncpy(DAPNET_PASS, pass->valuestring, DAPNET_PASS_MAX - 1);
             DAPNET_PASS[DAPNET_PASS_MAX - 1] = 0;
+        }
+        cJSON *timezone = cJSON_GetObjectItem(root, "timezone");
+        if (timezone != NULL && cJSON_IsNumber(timezone)) {
+            TIMEZONE_OFFSET_H = sanitizeTimezoneOffset(timezone->valueint);
+            applyTimezone();
         }
         cJSON_Delete(root);
         // Clear all WiFi networks
@@ -1643,6 +1747,11 @@ static void serialHandleCommand(const char *cmd) {
         cJSON *xt = cJSON_GetObjectItem(root, "XTIME_ADDRESS");
         if (xt != NULL && cJSON_IsNumber(xt)) {
             XTIME_ADDRESS = xt->valueint;
+        }
+        cJSON *timezone = cJSON_GetObjectItem(root, "TIMEZONE_OFFSET_H");
+        if (timezone != NULL && cJSON_IsNumber(timezone)) {
+            TIMEZONE_OFFSET_H = sanitizeTimezoneOffset(timezone->valueint);
+            applyTimezone();
         }
 
         cJSON *addrs = cJSON_GetObjectItem(root, "ADDRESSES");
@@ -1991,6 +2100,7 @@ void app_main() {
 
     esp_vfs_spiffs_register(&spiffsConfig);
     readConfig();
+    applyTimezone();
     dumpMessages();
 
 #if defined(S3MINI) && defined(ST7567)
