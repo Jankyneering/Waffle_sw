@@ -585,7 +585,7 @@
         function startReconnectPoll() {
             if (reconnectTimer) clearInterval(reconnectTimer);
             let attempts = 0;
-            const maxAttempts = 15; // 30 seconds total (2s interval)
+            const maxAttempts = 30; // 60 seconds total (2s interval)
 
             reconnectTimer = setInterval(async () => {
                 attempts++;
@@ -597,7 +597,7 @@
                     reconnectTimer = null;
                     rebooting = false;
                     $('rebootOverlay').classList.remove('active');
-                    showStatus('Reconnect failed. Please click Connect manually.', true);
+                    showStatus('Reconnect failed. Click Connect to re-select the device.', true);
                     updateConnBadge(false);
                     return;
                 }
@@ -607,6 +607,9 @@
         }
 
         async function attemptReconnect() {
+            // Clear stale port reference — after USB re-enumeration the old
+            // SerialPort object is dead and open() will always fail on it.
+            port = null;
             try {
                 const ports = await navigator.serial.getPorts();
                 if (ports.length === 0) return; // Device not back yet
@@ -644,7 +647,8 @@
                     setTimeout(() => sendCommand('SCREEN_CAPTURE'), 2000);
                 }, 1500);
             } catch (e) {
-                // Port not ready yet, will retry on next interval
+                // Port not ready yet — log the error for diagnosis, retry on next interval
+                log(`Reconnect attempt failed: ${e.name}: ${e.message}`);
             }
         }
 
@@ -675,6 +679,7 @@
                 updateConnBadge(false);
                 showStatus('Connection lost', true);
                 log('Connection lost unexpectedly');
+                port = null;
             }
         }
 
@@ -859,6 +864,26 @@
         // Message feed
         $('btnPollMessages').addEventListener('click', () => sendCommand('MSG_GET'));
         $('btnClearFeed').addEventListener('click', clearFeed);
+
+        // Listen for USB device arrival/removal — fires immediately on
+        // re-enumeration, much faster than polling getPorts().
+        if ('serial' in navigator) {
+            navigator.serial.addEventListener('connect', (event) => {
+                log('USB device connected (event)');
+                // If we're waiting for a reboot, try to connect now
+                if (rebooting && !port) {
+                    attemptReconnect();
+                }
+            });
+            navigator.serial.addEventListener('disconnect', (event) => {
+                log('USB device disconnected (event)');
+                // If this is our port and we're rebooting, null it out
+                // so attemptReconnect() gets a fresh object from getPorts()
+                if (rebooting && port) {
+                    port = null;
+                }
+            });
+        }
 
         // Check Web Serial support
         if (!('serial' in navigator)) {
