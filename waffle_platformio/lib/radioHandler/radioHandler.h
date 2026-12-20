@@ -172,9 +172,17 @@ private:
     int reset();
     int setFrequency(float mhz);
     void processRadio();
-    void processCodeword(uint32_t cw);
+    void processCodeword(uint32_t cw, int codewordIndex);
     uint32_t bchDecode(uint32_t cw, bool *ok);
     void flushMessage();
+
+    static uint8_t reverse7Bits(uint8_t value) {
+        uint8_t reversed = 0;
+        for (int i = 0; i < 7; i++) {
+            reversed |= ((value >> i) & 1) << (6 - i);
+        }
+        return reversed;
+    }
 };
 
 #endif // RADIOHANDLER_H

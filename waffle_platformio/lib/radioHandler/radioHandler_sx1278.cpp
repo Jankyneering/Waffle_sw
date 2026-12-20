@@ -507,7 +507,7 @@ uint32_t radioHandler::bchDecode(uint32_t cw, bool *ok) {
 // POCSAG message assembly
 // ============================================================
 
-void radioHandler::processCodeword(uint32_t cw) {
+void radioHandler::processCodeword(uint32_t cw, int codewordIndex) {
     bool bchOk = false;
     uint32_t decoded = bchDecode(cw, &bchOk);
 
@@ -524,31 +524,31 @@ void radioHandler::processCodeword(uint32_t cw) {
     uint8_t msgType = (decoded >> 31) & 1;
 
     if (msgType == 0) {
-        // Address codeword: [30:13]=RIC(18b) [12:11]=function(2b)
         if (_msgActive) flushMessage();
 
-        _currentAddress = (decoded >> 13) & 0x3FFFF;
+        uint8_t frame = (codewordIndex >> 1) & 0x07;
+        _currentAddress = (((decoded >> 13) & 0x3FFFF) << 3) | frame;
         _msgActive  = true;
         _msgLen     = 0;
         _bitBuffer  = 0;
         _bitCount   = 0;
         memset(_msgBuffer, 0, sizeof(_msgBuffer));
 
-        ESP_LOGI(_tag, "Addr RIC=%lu func=%d",
-                 (unsigned long)_currentAddress, (int)((decoded >> 11) & 3));
+        ESP_LOGI(_tag, "Addr RIC=%lu func=%d frame=%d cw=0x%08X",
+                 (unsigned long)_currentAddress, (int)((decoded >> 11) & 3),
+                 (int)frame, (unsigned)cw);
     } else {
-        // Message codeword: [30:11]=20 bits of packed 7-bit ASCII
         if (!_msgActive) return;
 
         uint32_t msgData = (decoded >> 11) & 0xFFFFF;
 
-        // Accumulate bits and extract 7-bit characters.
         _bitBuffer = (_bitBuffer << 20) | msgData;
         _bitCount += 20;
 
-        while (_bitCount >= 7 && _msgLen < sizeof(_msgBuffer) - 1) {
+        while (_bitCount >= 7) {
             int shift = _bitCount - 7;
-            char c = (char)((_bitBuffer >> shift) & 0x7F);
+            uint8_t packed = (uint8_t)((_bitBuffer >> shift) & 0x7F);
+            char c = (char)reverse7Bits(packed);
             _bitCount -= 7;
             if (_bitCount > 0) {
                 _bitBuffer &= (1ULL << _bitCount) - 1;
@@ -557,11 +557,11 @@ void radioHandler::processCodeword(uint32_t cw) {
             }
 
             if (c == 0x04) {
-                // EOT - end of message
                 flushMessage();
                 return;
             }
-            if (c >= 0x20 || c == 0x0D || c == 0x0A) {
+            if ((c >= 0x20 || c == 0x0D || c == 0x0A) &&
+                _msgLen < sizeof(_msgBuffer) - 1) {
                 _msgBuffer[_msgLen++] = c;
             }
         }
@@ -623,7 +623,7 @@ void radioHandler::processRadio() {
                           ((uint32_t)fifoData[i * 4 + 1] << 16) |
                           ((uint32_t)fifoData[i * 4 + 2] << 8) |
                           ((uint32_t)fifoData[i * 4 + 3]);
-            processCodeword(cw);
+            processCodeword(cw, i);
         }
 
         // Clear IRQ flags and re-enter RX for the next batch

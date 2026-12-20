@@ -469,10 +469,9 @@ void radioHandler::processDirectBits() {
                     ESP_LOGI(_tag, "Batch complete: %d codewords, RSSI=%d",
                              _directCodewordCount, _lastRSSI);
                     for (int i = 0; i < POCSAG_CODEWORDS_PER_BATCH; i++) {
-                        processCodeword(_directCodewords[i]);
+                        processCodeword(_directCodewords[i], i);
                     }
-                    // Back to hunting for the next batch
-                    _directState = DIRECT_STATE_HUNT_PREAMBLE;
+                    _directState = DIRECT_STATE_HUNT_SYNC;
                     _directCodewordCount = 0;
                     _directBitCount = 0;
                 }
@@ -536,7 +535,7 @@ uint32_t radioHandler::bchDecode(uint32_t cw, bool *ok) {
 // POCSAG message assembly (shared logic)
 // ============================================================
 
-void radioHandler::processCodeword(uint32_t cw) {
+void radioHandler::processCodeword(uint32_t cw, int codewordIndex) {
     bool bchOk = false;
     uint32_t decoded = bchDecode(cw, &bchOk);
 
@@ -555,15 +554,17 @@ void radioHandler::processCodeword(uint32_t cw) {
     if (msgType == 0) {
         if (_msgActive) flushMessage();
 
-        _currentAddress = (decoded >> 13) & 0x3FFFF;
+        uint8_t frame = (codewordIndex >> 1) & 0x07;
+        _currentAddress = (((decoded >> 13) & 0x3FFFF) << 3) | frame;
         _msgActive  = true;
         _msgLen     = 0;
         _bitBuffer  = 0;
         _bitCount   = 0;
         memset(_msgBuffer, 0, sizeof(_msgBuffer));
 
-        ESP_LOGI(_tag, "Addr RIC=%lu func=%d",
-                 (unsigned long)_currentAddress, (int)((decoded >> 11) & 3));
+        ESP_LOGI(_tag, "Addr RIC=%lu func=%d frame=%d cw=0x%08X",
+                 (unsigned long)_currentAddress, (int)((decoded >> 11) & 3),
+                 (int)frame, (unsigned)cw);
     } else {
         if (!_msgActive) return;
 
@@ -572,9 +573,10 @@ void radioHandler::processCodeword(uint32_t cw) {
         _bitBuffer = (_bitBuffer << 20) | msgData;
         _bitCount += 20;
 
-        while (_bitCount >= 7 && _msgLen < sizeof(_msgBuffer) - 1) {
+        while (_bitCount >= 7) {
             int shift = _bitCount - 7;
-            char c = (char)((_bitBuffer >> shift) & 0x7F);
+            uint8_t packed = (uint8_t)((_bitBuffer >> shift) & 0x7F);
+            char c = (char)reverse7Bits(packed);
             _bitCount -= 7;
             if (_bitCount > 0) {
                 _bitBuffer &= (1ULL << _bitCount) - 1;
@@ -586,7 +588,8 @@ void radioHandler::processCodeword(uint32_t cw) {
                 flushMessage();
                 return;
             }
-            if (c >= 0x20 || c == 0x0D || c == 0x0A) {
+            if ((c >= 0x20 || c == 0x0D || c == 0x0A) &&
+                _msgLen < sizeof(_msgBuffer) - 1) {
                 _msgBuffer[_msgLen++] = c;
             }
         }

@@ -68,6 +68,7 @@ static volatile bool displayReady   = false;
 static SemaphoreHandle_t serialMutex = NULL;
 
 #define MAX_RICS 32
+#define POCSAG_MAX_RIC 2097151
 #define RIC_COMMENT_MAX 32
 
 // RIC entry: address + notification settings
@@ -143,6 +144,14 @@ static void saveConfig();
 static void loadMessageSummaries();
 static void loadRicSummaries();
 static const char *TAG_SPIFFS = "[SPIFFS    ]";
+
+static void logRicRangeWarning(int index, int address) {
+    if (address != -1 && (address < 0 || address > POCSAG_MAX_RIC)) {
+        ESP_LOGW(TAG_SPIFFS,
+                 "RIC[%d]=%d is outside the 21-bit POCSAG RF range 0..%d; value kept unchanged",
+                 index, address, POCSAG_MAX_RIC);
+    }
+}
 
 // Static buffer for message file read/write operations (16KB in BSS, not stack).
 // Task stacks are heap-allocated on ESP32-S3 — a 16KB stack array overflows
@@ -334,6 +343,7 @@ void readConfig() {
                              i, rics[i].address, rics[i].enabled, rics[i].notify,
                              rics[i].notifyVibrate, rics[i].notifyBuzzer, rics[i].notifyFlash,
                              rics[i].comment);
+                    logRicRangeWarning(i, rics[i].address);
                     i++;
                 }
             } else if (cJSON_IsArray(addr)) {
@@ -355,6 +365,7 @@ void readConfig() {
                     }
                     ESP_LOGI(TAG_SPIFFS, "RIC[%d]: %d (legacy prio=%d) '%s'",
                              i, rics[i].address, a1->valueint, rics[i].comment);
+                    logRicRangeWarning(i, rics[i].address);
                     i++;
                 }
             }
@@ -1704,6 +1715,7 @@ static void serialHandleCommand(const char *cmd) {
             } else {
                 rics[index].comment[0] = 0;
             }
+            logRicRangeWarning(index, rics[index].address);
         }
         cJSON_Delete(root);
         serialWrite("OK:RIC\n", 7);

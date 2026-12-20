@@ -410,6 +410,7 @@
                         </thead>
                         <tbody id="addressTable"></tbody>
                     </table>
+                    <label id="ricRangeWarning" style="display:none; margin-top:8px; color:#ffb020;"></label>
                     <label style="margin-top:8px">On=store messages · Notify=popup alert · Vib/Buzz/Flash=notification methods (active when Notify is on)</label>
                 </details>
 
@@ -711,6 +712,7 @@
 
         // === Build address table ===
         const MAX_RICS = 32;
+        const POCSAG_MAX_RIC = 2097151;
         const MAX_WIFI_NETWORKS = 32;
 
         function buildWiFiTable() {
@@ -757,7 +759,7 @@
                 const tr = document.createElement('tr');
                 tr.innerHTML = `
                     <td>${i}</td>
-                    <td><input type="number" id="addr_${i}_a" value="-1" style="width:80px"></td>
+                    <td><input type="number" id="addr_${i}_a" value="-1" min="-1" max="${POCSAG_MAX_RIC}" style="width:80px"></td>
                     <td><input type="checkbox" id="addr_${i}_en"></td>
                     <td><input type="checkbox" id="addr_${i}_no"></td>
                     <td><input type="checkbox" id="addr_${i}_vi"></td>
@@ -766,14 +768,40 @@
                     <td><input type="text" id="addr_${i}_c" maxlength="31" placeholder="Comment"></td>
                 `;
                 tbody.appendChild(tr);
+                $(`addr_${i}_a`).addEventListener('input', validateRicRange);
             }
+            validateRicRange();
+        }
+
+        function getInvalidRicSlots() {
+            const invalid = [];
+            for (let i = 0; i < MAX_RICS; i++) {
+                const raw = $(`addr_${i}_a`).value.trim();
+                if (raw === '') continue;
+                const value = Number(raw);
+                if (value !== -1 && (!Number.isInteger(value) || value < 0 || value > POCSAG_MAX_RIC)) {
+                    invalid.push(i);
+                }
+            }
+            return invalid;
+        }
+
+        function validateRicRange() {
+            const invalid = getInvalidRicSlots();
+            const warning = $('ricRangeWarning');
+            warning.style.display = invalid.length ? 'block' : 'none';
+            warning.textContent = invalid.length
+                ? `RIC slot(s) ${invalid.join(', ')} outside the 21-bit POCSAG RF range 0–${POCSAG_MAX_RIC}. Values are preserved, but they cannot match over-the-air messages.`
+                : '';
+            return invalid;
         }
 
         function getAddressesFromTable() {
             const addrs = [];
             for (let i = 0; i < MAX_RICS; i++) {
+                const value = parseInt($(`addr_${i}_a`).value);
                 addrs.push({
-                    a: parseInt($(`addr_${i}_a`).value) || -1,
+                    a: Number.isFinite(value) ? value : -1,
                     en: $(`addr_${i}_en`).checked ? 1 : 0,
                     no: $(`addr_${i}_no`).checked ? 1 : 0,
                     vi: $(`addr_${i}_vi`).checked ? 1 : 0,
@@ -820,6 +848,7 @@
                     $(`addr_${i}_c`).value = '';
                 }
             }
+            validateRicRange();
         }
 
         // === Serial connection ===
@@ -1128,6 +1157,7 @@
                 if (!Number.isFinite(frequencyOffset) || frequencyOffset < -1 || frequencyOffset > 1) {
                     throw new Error('Offset must be between -1 and +1 MHz');
                 }
+                const invalidRics = validateRicRange();
 
                 // Step 1: CONFIG_BEGIN with header
                 bar.style.width = '0%';
@@ -1183,7 +1213,11 @@
                 await sleep(300);
 
                 text.textContent = 'Config written successfully!';
-                showStatus('Config written to device', false);
+                if (invalidRics.length) {
+                    showStatus(`Config written; RIC slot(s) ${invalidRics.join(', ')} cannot match over the air`, true);
+                } else {
+                    showStatus('Config written to device', false);
+                }
                 setTimeout(() => { progress.style.display = 'none'; }, 2000);
             } catch (e) {
                 text.textContent = 'Error: ' + e.message;
