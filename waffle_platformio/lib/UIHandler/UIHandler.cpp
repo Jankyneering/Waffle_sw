@@ -4,6 +4,7 @@
 
 #include "u8g2_esp32_hal.h"
 #include <esp_log.h>
+#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <sdkconfig.h>
@@ -19,6 +20,9 @@
 #define SCREEN_HEIGHT 64
 #define LINE_HEIGHT 15
 #define FONT_HEIGHT 13
+#define MESSAGE_TEXT_COLS 21
+#define POPUP_VISIBLE_LINES 3
+#define POPUP_SCROLL_INTERVAL_MS 3000
 
 // Settings menu items
 static const char *SETTINGS_ITEMS[] = {
@@ -233,6 +237,9 @@ void UIHandler::showMessagePopup(const char *message, int messageIndex) {
     _prevState = _state;
     _state = UI_STATE_POPUP_MESSAGE;
     _msgDetailScroll = 0;
+    _popupScrollOffset = 0;
+    _popupTotalLines = 0;
+    _popupLastScrollMs = esp_timer_get_time() / 1000;
     _redrawFlag++;
 }
 
@@ -672,14 +679,14 @@ void UIHandler::btnMessages(UIButton btn) {
 // MESSAGE_DETAIL state
 // ============================================================
 
-int UIHandler::messageDetailLine(int wantedLine, char *output, size_t outputSize) {
+static int messageTextLine(const char *message, int wantedLine, char *output, size_t outputSize) {
     int line = 0;
     int lineLen = 0;
-    const char *p = _currentMessage;
+    const char *p = message;
     const char *start = p;
 
     while (true) {
-        if (*p == '\n' || *p == '\0' || lineLen >= 21) {
+        if (*p == '\n' || *p == '\0' || lineLen >= MESSAGE_TEXT_COLS) {
             if (line == wantedLine && output != nullptr && outputSize > 0) {
                 size_t copyLen = (size_t)lineLen;
                 if (copyLen >= outputSize) copyLen = outputSize - 1;
@@ -702,6 +709,10 @@ int UIHandler::messageDetailLine(int wantedLine, char *output, size_t outputSize
         lineLen++;
     }
     return line;
+}
+
+int UIHandler::messageDetailLine(int wantedLine, char *output, size_t outputSize) {
+    return messageTextLine(_currentMessage, wantedLine, output, outputSize);
 }
 
 void UIHandler::drawMessageDetail() {
@@ -1295,27 +1306,27 @@ void UIHandler::btnAbout(UIButton btn) {
 void UIHandler::drawPopupMessage() {
     createMenuBar(&u8g2, "NEW MESSAGE");
 
-    // Draw message text
     u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
-    int y = 28;
-    const char *p = _popupMessage;
-    char lineBuf[24];
-    int lineLen = 0;
+    char lineBuf[MESSAGE_TEXT_COLS + 1];
+    _popupTotalLines = messageTextLine(_popupMessage, -1, nullptr, 0);
+    int maxScroll = _popupTotalLines > POPUP_VISIBLE_LINES
+                        ? _popupTotalLines - POPUP_VISIBLE_LINES
+                        : 0;
+    if (_popupScrollOffset > maxScroll) _popupScrollOffset = maxScroll;
+    if (_popupScrollOffset < 0) _popupScrollOffset = 0;
 
-    while (*p && y < 58) {
-        if (*p == '\n' || lineLen >= 21) {
-            lineBuf[lineLen] = 0;
-            u8g2_DrawStr(&u8g2, 0, y, lineBuf);
-            y += LINE_HEIGHT;
-            lineLen = 0;
-            if (*p == '\n') p++;
-            continue;
-        }
-        lineBuf[lineLen++] = *p++;
+    for (int row = 0; row < POPUP_VISIBLE_LINES; row++) {
+        int lineIndex = _popupScrollOffset + row;
+        if (lineIndex >= _popupTotalLines) break;
+        messageTextLine(_popupMessage, lineIndex, lineBuf, sizeof(lineBuf));
+        u8g2_DrawStr(&u8g2, 0, 28 + row * LINE_HEIGHT, lineBuf);
     }
-    if (lineLen > 0 && y < 50) {
-        lineBuf[lineLen] = 0;
-        u8g2_DrawStr(&u8g2, 0, y, lineBuf);
+
+    if (_popupScrollOffset > 0) {
+        u8g2_DrawBitmap(&u8g2, 118, 20, 1, 8, arrow_up);
+    }
+    if (_popupScrollOffset < maxScroll) {
+        u8g2_DrawBitmap(&u8g2, 118, 50, 1, 8, arrow_down);
     }
 }
 
@@ -1337,6 +1348,18 @@ void UIHandler::btnPopupMessage(UIButton btn) {
 // ============================================================
 
 int UIHandler::getRedrawFlag() {
+    if (_state == UI_STATE_POPUP_MESSAGE) {
+        int maxScroll = _popupTotalLines > POPUP_VISIBLE_LINES
+                            ? _popupTotalLines - POPUP_VISIBLE_LINES
+                            : 0;
+        int64_t nowMs = esp_timer_get_time() / 1000;
+        if (_popupScrollOffset < maxScroll &&
+            nowMs - _popupLastScrollMs >= POPUP_SCROLL_INTERVAL_MS) {
+            _popupScrollOffset++;
+            _popupLastScrollMs = nowMs;
+            _redrawFlag++;
+        }
+    }
     int ret = _redrawFlag;
     _redrawFlag = 0;
     return ret;

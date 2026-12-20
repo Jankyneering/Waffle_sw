@@ -7,6 +7,7 @@
 
 #include "esp_log.h"
 #include "u8g2.h"
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -182,6 +183,9 @@ private:
     // Popup message (notification)
     char _popupMessage[UI_MESSAGE_MAX];
     int _popupMsgIndex = -1;
+    int _popupScrollOffset = 0;
+    int _popupTotalLines = 0;
+    int64_t _popupLastScrollMs = 0;
 
     // Settings
     int _settingsSelected = 0;
