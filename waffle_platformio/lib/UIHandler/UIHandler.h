@@ -12,7 +12,55 @@
 
 #include "config.h"
 
-#define UI_MESSAGE_MAX 128
+#define UI_MESSAGE_MAX 256
+#define UI_MSG_LIST_SIZE 32
+#define UI_CALLSIGN_MAX 32
+
+// Forward declaration — defined in main.cpp
+struct RicEntry;
+
+typedef enum {
+    UI_STATE_MAIN,            // Home: callsign, time, RSSI, unread indicator
+    UI_STATE_MESSAGES,        // Scrollable message list
+    UI_STATE_MESSAGE_DETAIL,  // Single message full text
+    UI_STATE_MESSAGE_OPTIONS, // Mark read / Delete / Back
+    UI_STATE_MARK_READ,       // "Mark as read?" yes/no
+    UI_STATE_CONFIRM_DELETE,  // "Delete message?" yes/no
+    UI_STATE_SETTINGS,        // Settings menu list
+    UI_STATE_SET_CALLSIGN,    // Callsign character editor
+    UI_STATE_SET_RICS,        // RIC list (toggle enabled)
+    UI_STATE_CONFIRM_ERASE,   // "Erase all messages?" yes/no
+    UI_STATE_CONFIRM_FACTORY, // "Factory reset?" yes/no
+    UI_STATE_ABOUT,           // About / info screen
+    UI_STATE_POPUP_MESSAGE,   // New message notification popup
+} UIState;
+
+typedef enum {
+    UI_BTN_NONE,
+    UI_BTN_UP,
+    UI_BTN_OK,
+    UI_BTN_DOWN,
+} UIButton;
+
+// Pending actions from UI (returned by getPendingAction)
+#define UI_ACTION_NONE         0
+#define UI_ACTION_MARK_READ    1
+#define UI_ACTION_MARK_UNREAD  2
+#define UI_ACTION_DELETE_MSG   3
+#define UI_ACTION_ERASE_ALL    4
+#define UI_ACTION_FACTORY_RESET 5
+#define UI_ACTION_CALLSIGN_CHANGED 6
+#define UI_ACTION_RIC_TOGGLED  7
+
+// Message summary for list display
+typedef struct {
+    bool valid;
+    bool isRead;
+    int address;
+    int rssi;
+    char comment[32];
+    char preview[64];  // first line of message text
+} UIMessageSummary;
 
 class UIHandler {
 public:
@@ -28,15 +76,37 @@ public:
     int getBacklightState();
     int blankScreen();
     int splashScreen();
-    int showMenu(int menu);
     int getRedrawFlag();
     void setRSSI(int rssi);
     void setXTIME(bool xtime);
-    int displayMessage(const char *message);
     void setNewMessage(bool newMessage);
-    void upButton(void *arg);
-    void okButton(void *arg);
-    void downButton(void *arg);
+    void displayMessage(const char *message);
+
+    // Unified button handling — returns true if screen changed
+    bool handleButton(UIButton btn);
+
+    // New message notification popup
+    void showMessagePopup(const char *message);
+
+    // Message list data (called from main.cpp)
+    void setMessageCount(int count);
+    void setMessageSummary(int index, bool isRead, int address, int rssi,
+                           const char *comment, const char *preview);
+    void setUnreadCount(int count);
+
+    // RIC data for settings (called from main.cpp)
+    void setRicCount(int count);
+    void setRicSummary(int index, int address, bool enabled, const char *comment);
+
+    // Callsign editing result
+    const char *getEditedCallsign();
+
+    // Pending action from UI (mark read, delete, etc.) — polled by main.cpp
+    // Returns action type, sets *msgIndex if applicable, clears pending
+    int getPendingAction(int *msgIndex);
+
+    // Get current state (for main.cpp to know when popup is active)
+    UIState getState();
 
     // Framebuffer access for screen mirroring (WebSerial)
     uint8_t *getFramebuffer();
@@ -58,16 +128,82 @@ private:
     const char *TAG_UI       = "UI";
     esp_log_level_t _LOG_LEVEL = ESP_LOG_INFO;
     const char *_code_rev    = "";
-    int _menu                = 0;
-    int _menuAmount          = 3;
     int _redrawFlag = 0;
     bool _gotXTIME           = false;
     bool _BACKLIGHT_STATE    = true;
+    int _rssi                = -180;
+    bool _newMessage         = false;
+
+    // State machine
+    UIState _state = UI_STATE_MAIN;
+    UIState _prevState = UI_STATE_MAIN;
+
+    // Message list
+    int _msgCount = 0;
+    int _msgSelected = 0;
+    int _msgScrollOffset = 0;
+    int _unreadCount = 0;
+    UIMessageSummary _messages[UI_MSG_LIST_SIZE];
+    char _currentMessage[UI_MESSAGE_MAX];
+    int _msgDetailScroll = 0;
+
+    // Popup message (notification)
+    char _popupMessage[UI_MESSAGE_MAX];
+
+    // Settings
+    int _settingsSelected = 0;
+    int _ricCount = 0;
+    int _ricSelected = 0;
+    int _ricScrollOffset = 0;
+
+    // Callsign editor
+    char _editCallsign[UI_CALLSIGN_MAX];
+    int _editCharPos = 0;
+
+    // Confirmation dialog result
+    bool _confirmYes = true;
+
+    // Pending action after confirmation (UI_ACTION_* constants)
+    int _pendingAction = UI_ACTION_NONE;
+    int _pendingMsgIndex = -1;
+
+    // Drawing helpers
     void drawRSSIbars(u8g2_t *_u8g2, u8g2_uint_t x, u8g2_uint_t y, int rssi);
     void createMenuBar(u8g2_t *_u8g2, const char *title);
-    int _rssi                              = -180;
-    char _message[UI_MESSAGE_MAX]          = "No message";
-    bool _newMessage                       = false;
+    void drawState();
+
+    // State draw functions
+    void drawMain();
+    void drawMessages();
+    void drawMessageDetail();
+    void drawMessageOptions();
+    void drawMarkRead();
+    void drawConfirmDelete();
+    void drawSettings();
+    void drawSetCallsign();
+    void drawSetRics();
+    void drawConfirmErase();
+    void drawConfirmFactory();
+    void drawAbout();
+    void drawPopupMessage();
+
+    // State button handlers
+    void btnMain(UIButton btn);
+    void btnMessages(UIButton btn);
+    void btnMessageDetail(UIButton btn);
+    void btnMessageOptions(UIButton btn);
+    void btnMarkRead(UIButton btn);
+    void btnConfirmDelete(UIButton btn);
+    void btnSettings(UIButton btn);
+    void btnSetCallsign(UIButton btn);
+    void btnSetRics(UIButton btn);
+    void btnConfirmErase(UIButton btn);
+    void btnConfirmFactory(UIButton btn);
+    void btnAbout(UIButton btn);
+    void btnPopupMessage(UIButton btn);
+
+    // Text wrapping helper
+    int drawWrappedText(const char *text, int x, int y, int maxWidth, int lineHeight, int maxLines, int scrollOffset);
 };
 
 #endif

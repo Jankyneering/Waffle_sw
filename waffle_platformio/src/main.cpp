@@ -36,6 +36,11 @@ static volatile bool newRSSI    = false;
 static volatile bool newMessage = false;
 static volatile bool gotXTIME   = false;
 static volatile int RSSI        = -180;
+static volatile uint8_t notifyMask = 0;
+
+#define NOTIFY_VIBRATE 0x01
+#define NOTIFY_BUZZER  0x02
+#define NOTIFY_FLASH   0x04
 
 // Static buffers (no heap allocation, no leaks)
 static char message[256];
@@ -55,10 +60,20 @@ static SemaphoreHandle_t serialMutex = NULL;
 #define MAX_RICS 32
 #define RIC_COMMENT_MAX 32
 
+// RIC entry: address + notification settings
+typedef struct {
+    int address;          // -1 = unused slot
+    bool enabled;         // store messages from this RIC
+    bool notify;          // master notification switch
+    bool notifyVibrate;   // vibrate on new message
+    bool notifyBuzzer;    // beep on new message
+    bool notifyFlash;     // flash screen on new message
+    char comment[RIC_COMMENT_MAX];
+} RicEntry;
+
 char CALLSIGN[32] = "N0CALL";
 int XTIME_ADDRESS = 208;
-int ADDRESSES[MAX_RICS][2];
-char ADDRESS_COMMENTS[MAX_RICS][RIC_COMMENT_MAX];
+RicEntry rics[MAX_RICS];
 
 static const UBaseType_t UITaskPriority    = 2;
 static const UBaseType_t RadioTaskPriority = 3;
@@ -72,6 +87,8 @@ static const char *TAG_RADIO  = "[RADIO     ]";
 
 // Forward declarations (functions defined later in file)
 static void serialWrite(const char *data, size_t len);
+static void saveConfig();
+static void loadMessageSummaries();
 static const char *TAG_SPIFFS = "[SPIFFS    ]";
 
 #ifdef SSD1306
@@ -97,11 +114,15 @@ esp_vfs_spiffs_conf_t spiffsConfig = {
 };
 
 void readConfig() {
-    // Initialize defaults
-    memset(ADDRESS_COMMENTS, 0, sizeof(ADDRESS_COMMENTS));
+    // Initialize defaults: all slots unused, notifications off
     for (int i = 0; i < MAX_RICS; i++) {
-        ADDRESSES[i][0] = -1;
-        ADDRESSES[i][1] = -1;
+        rics[i].address = -1;
+        rics[i].enabled = false;
+        rics[i].notify = false;
+        rics[i].notifyVibrate = false;
+        rics[i].notifyBuzzer = false;
+        rics[i].notifyFlash = false;
+        rics[i].comment[0] = 0;
     }
 
     FILE *f = fopen("/spiffs/config.json", "r");
@@ -152,19 +173,54 @@ void readConfig() {
         int i       = 0;
         cJSON_ArrayForEach(addr, addresses) {
             if (i >= MAX_RICS) break;
-            cJSON *a0 = cJSON_GetArrayItem(addr, 0);
-            cJSON *a1 = cJSON_GetArrayItem(addr, 1);
-            cJSON *a2 = cJSON_GetArrayItem(addr, 2); // optional comment
-            if (a0 != NULL && a1 != NULL) {
-                ADDRESSES[i][0] = a0->valueint;
-                ADDRESSES[i][1] = a1->valueint;
-                if (a2 != NULL && cJSON_IsString(a2)) {
-                    strncpy(ADDRESS_COMMENTS[i], a2->valuestring, RIC_COMMENT_MAX - 1);
-                    ADDRESS_COMMENTS[i][RIC_COMMENT_MAX - 1] = 0;
+
+            if (cJSON_IsObject(addr)) {
+                // New format: {"a":addr,"en":0/1,"no":0/1,"vi":0/1,"bu":0/1,"fl":0/1,"c":"comment"}
+                cJSON *a    = cJSON_GetObjectItem(addr, "a");
+                cJSON *en   = cJSON_GetObjectItem(addr, "en");
+                cJSON *no   = cJSON_GetObjectItem(addr, "no");
+                cJSON *vi   = cJSON_GetObjectItem(addr, "vi");
+                cJSON *bu   = cJSON_GetObjectItem(addr, "bu");
+                cJSON *fl   = cJSON_GetObjectItem(addr, "fl");
+                cJSON *c    = cJSON_GetObjectItem(addr, "c");
+                if (a != NULL && cJSON_IsNumber(a)) {
+                    rics[i].address = a->valueint;
+                    rics[i].enabled = (en != NULL) ? (en->valueint != 0) : (a->valueint != -1);
+                    rics[i].notify = (no != NULL) ? (no->valueint != 0) : false;
+                    rics[i].notifyVibrate = (vi != NULL) ? (vi->valueint != 0) : false;
+                    rics[i].notifyBuzzer = (bu != NULL) ? (bu->valueint != 0) : false;
+                    rics[i].notifyFlash = (fl != NULL) ? (fl->valueint != 0) : false;
+                    if (c != NULL && cJSON_IsString(c)) {
+                        strncpy(rics[i].comment, c->valuestring, RIC_COMMENT_MAX - 1);
+                        rics[i].comment[RIC_COMMENT_MAX - 1] = 0;
+                    }
+                    ESP_LOGI(TAG_SPIFFS, "RIC[%d]: %d en=%d no=%d vi=%d bu=%d fl=%d '%s'",
+                             i, rics[i].address, rics[i].enabled, rics[i].notify,
+                             rics[i].notifyVibrate, rics[i].notifyBuzzer, rics[i].notifyFlash,
+                             rics[i].comment);
+                    i++;
                 }
-                ESP_LOGI(TAG_SPIFFS, "RIC[%d]: %d, prio=%d, '%s'",
-                         i, a0->valueint, a1->valueint, ADDRESS_COMMENTS[i]);
-                i++;
+            } else if (cJSON_IsArray(addr)) {
+                // Old format: [address, priority, "comment"] — migrate to new model
+                cJSON *a0 = cJSON_GetArrayItem(addr, 0);
+                cJSON *a1 = cJSON_GetArrayItem(addr, 1);
+                cJSON *a2 = cJSON_GetArrayItem(addr, 2);
+                if (a0 != NULL && a1 != NULL) {
+                    rics[i].address = a0->valueint;
+                    // Old priority 1=high, 2=normal → map to enabled+notify
+                    rics[i].enabled = (a0->valueint != -1);
+                    rics[i].notify = (a1->valueint == 1); // priority 1 → notify
+                    rics[i].notifyVibrate = false;
+                    rics[i].notifyBuzzer = (a1->valueint == 1);
+                    rics[i].notifyFlash = (a1->valueint == 1);
+                    if (a2 != NULL && cJSON_IsString(a2)) {
+                        strncpy(rics[i].comment, a2->valuestring, RIC_COMMENT_MAX - 1);
+                        rics[i].comment[RIC_COMMENT_MAX - 1] = 0;
+                    }
+                    ESP_LOGI(TAG_SPIFFS, "RIC[%d]: %d (legacy prio=%d) '%s'",
+                             i, rics[i].address, a1->valueint, rics[i].comment);
+                    i++;
+                }
             }
         }
     }
@@ -208,6 +264,142 @@ void setTime(const char *msg) {
     gotXTIME = true;
 }
 
+// Load message summaries from SPIFFS into UIHandler
+static void loadMessageSummaries() {
+    if (f == NULL) {
+        uiHandler.setMessageCount(0);
+        uiHandler.setUnreadCount(0);
+        return;
+    }
+
+    char line[256];
+    int count = 0;
+    int unread = 0;
+
+    while (count < UI_MSG_LIST_SIZE && fgets(line, sizeof(line), f)) {
+        // Format: read,address,rssi,message
+        int readFlag = 0, addr = 0, rssi = 0;
+        char msgText[200] = {0};
+        if (sscanf(line, "%d,%d,%d,%199[^\n]", &readFlag, &addr, &rssi, msgText) >= 3) {
+            // Find RIC comment for this address
+            const char *comment = "";
+            for (int i = 0; i < MAX_RICS; i++) {
+                if (rics[i].address == addr && rics[i].address != -1) {
+                    comment = rics[i].comment;
+                    break;
+                }
+            }
+            uiHandler.setMessageSummary(count, readFlag != 0, addr, rssi, comment, msgText);
+            if (!readFlag) unread++;
+            count++;
+        }
+    }
+    fclose(f);
+    uiHandler.setMessageCount(count);
+    uiHandler.setUnreadCount(unread);
+}
+
+// Load full text of a specific message into the UI detail view
+static void loadMessageText(int index) {
+    FILE *f = fopen("/spiffs/messages.csv", "r");
+    if (f == NULL) return;
+
+    char line[256];
+    int count = 0;
+    while (fgets(line, sizeof(line), f)) {
+        if (count == index) {
+            // Parse and skip the read,address,rssi prefix
+            const char *p = line;
+            int commas = 0;
+            while (*p && commas < 3) {
+                if (*p == ',') commas++;
+                p++;
+            }
+            if (commas == 3) {
+                uiHandler.displayMessage(p);
+            }
+            break;
+        }
+        count++;
+    }
+    fclose(f);
+}
+
+// Handle pending actions from the UI state machine
+static void handleUIActions() {
+    int msgIndex = -1;
+    int action = uiHandler.getPendingAction(&msgIndex);
+    if (action == UI_ACTION_NONE) return;
+
+    switch (action) {
+    case 100: // Load message text for detail view
+        loadMessageText(msgIndex);
+        break;
+
+    case UI_ACTION_MARK_READ:
+    case UI_ACTION_MARK_UNREAD: {
+        int readState = (action == UI_ACTION_MARK_READ) ? 1 : 0;
+        FILE *f = fopen("/spiffs/messages.csv", "r");
+        if (f != NULL) {
+            char lines[64][256];
+            int count = 0;
+            while (count < 64 && fgets(lines[count], sizeof(lines[count]), f)) count++;
+            fclose(f);
+            if (msgIndex >= 0 && msgIndex < count) {
+                lines[msgIndex][0] = readState ? '1' : '0';
+                FILE *out = fopen("/spiffs/messages.csv", "w");
+                if (out != NULL) {
+                    for (int i = 0; i < count; i++) fputs(lines[i], out);
+                    fclose(out);
+                }
+            }
+            loadMessageSummaries();
+        }
+        break;
+    }
+
+    case UI_ACTION_DELETE_MSG: {
+        FILE *f = fopen("/spiffs/messages.csv", "r");
+        if (f != NULL) {
+            char lines[64][256];
+            int count = 0;
+            while (count < 64 && fgets(lines[count], sizeof(lines[count]), f)) count++;
+            fclose(f);
+            FILE *out = fopen("/spiffs/messages.csv", "w");
+            if (out != NULL) {
+                for (int i = 0; i < count; i++) {
+                    if (i != msgIndex) fputs(lines[i], out);
+                }
+                fclose(out);
+            }
+            loadMessageSummaries();
+        }
+        break;
+    }
+
+    case UI_ACTION_ERASE_ALL: {
+        FILE *f = fopen("/spiffs/messages.csv", "w");
+        if (f != NULL) fclose(f);
+        loadMessageSummaries();
+        break;
+    }
+
+    case UI_ACTION_FACTORY_RESET:
+        remove("/spiffs/config.json");
+        remove("/spiffs/messages.csv");
+        esp_restart();
+        break;
+
+    case UI_ACTION_CALLSIGN_CHANGED: {
+        const char *newCs = uiHandler.getEditedCallsign();
+        strncpy(CALLSIGN, newCs, 31);
+        CALLSIGN[31] = 0;
+        saveConfig();
+        break;
+    }
+    }
+}
+
 void vUITask(void *pvParameters) {
     if (esp_task_wdt_add(NULL) != ESP_OK) {
         ESP_LOGW(TAG_MAIN, "UITask: WDT add failed, running without watchdog");
@@ -215,7 +407,10 @@ void vUITask(void *pvParameters) {
 
     uiHandler.splashScreen();
     vTaskDelay(pdMS_TO_TICKS(3000));
-    uiHandler.showMenu(0);
+
+    // Load messages into UI
+    loadMessageSummaries();
+    uiHandler.redraw();
 
     uint32_t currentTimeS  = 0;
     uint32_t RSSIlastTimeS = 0;
@@ -229,31 +424,33 @@ void vUITask(void *pvParameters) {
         currentTimeS = esp_timer_get_time() / 1000000;
 
         // --- Button handling with software debounce ---
-        // ISR only sets volatile flags; we process them here in task context.
         if (btnUpPending || btnOkPending || btnDownPending) {
             uint32_t nowMs = esp_timer_get_time() / 1000;
             if (nowMs - lastBtnTimeMs > DEBOUNCE_MS) {
                 lastBtnTimeMs = nowMs;
                 if (btnUpPending) {
                     btnUpPending = false;
-                    uiHandler.upButton(NULL);
+                    uiHandler.handleButton(UI_BTN_UP);
                 }
                 if (btnOkPending) {
                     btnOkPending = false;
-                    uiHandler.okButton(NULL);
+                    uiHandler.handleButton(UI_BTN_OK);
                 }
                 if (btnDownPending) {
                     btnDownPending = false;
-                    uiHandler.downButton(NULL);
+                    uiHandler.handleButton(UI_BTN_DOWN);
                 }
                 UILastAction = currentTimeS;
+                handleUIActions();
             } else {
-                // Within debounce window: clear spurious triggers
                 btnUpPending   = false;
                 btnOkPending   = false;
                 btnDownPending = false;
             }
         }
+
+        // --- Handle pending UI actions (from serial BTN commands too) ---
+        handleUIActions();
 
         // --- Display sleep / backlight ---
 #ifndef DISPLAY_ALWAYS_ON
@@ -290,10 +487,36 @@ void vUITask(void *pvParameters) {
             RSSIdecay = true;
         }
 
-        // --- New message ---
+        // --- New message with notifications ---
         if (newMessage) {
             uiHandler.displayMessage(fullMessage);
             uiHandler.setNewMessage(true);
+
+            // Trigger enabled notification methods
+            uint8_t mask = notifyMask;
+            notifyMask = 0;
+
+            if (mask & NOTIFY_BUZZER) {
+                gpio_set_level(BUZZER, 1);
+                vTaskDelay(pdMS_TO_TICKS(BUZZER_BEEP_MS));
+                gpio_set_level(BUZZER, 0);
+            }
+            if (mask & NOTIFY_VIBRATE) {
+                gpio_set_level(VIBRATOR, 1);
+                vTaskDelay(pdMS_TO_TICKS(VIBRATOR_PULSE_MS));
+                gpio_set_level(VIBRATOR, 0);
+            }
+            if (mask & NOTIFY_FLASH) {
+                for (int f = 0; f < SCREEN_FLASH_COUNT; f++) {
+                    uiHandler.backlight(0);
+                    vTaskDelay(pdMS_TO_TICKS(SCREEN_FLASH_MS));
+                    uiHandler.backlight(1);
+                    vTaskDelay(pdMS_TO_TICKS(SCREEN_FLASH_MS));
+                }
+            }
+
+            // Switch UI to message detail view (stays until button press)
+            uiHandler.showMessagePopup(fullMessage);
             newMessage = false;
         }
 
@@ -362,26 +585,44 @@ void vRadioTask(void *pvParameters) {
                 }
 
                 for (int i = 0; i < MAX_RICS; i++) {
-                    if (ADDRESSES[i][0] == address && ADDRESSES[i][0] != -1) {
-                        ESP_LOGI(TAG_RADIO, "Address matched slot %d (priority %d, '%s')",
-                                 i, ADDRESSES[i][1], ADDRESS_COMMENTS[i]);
-                        snprintf(fullMessage, sizeof(fullMessage), "%d: %.500s", address, message);
-                        newMessage = true;
+                    if (rics[i].address == address && rics[i].address != -1) {
+                        ESP_LOGI(TAG_RADIO, "Address matched slot %d (en=%d no=%d, '%s')",
+                                 i, rics[i].enabled, rics[i].notify, rics[i].comment);
 
-                        // Push message event to web tool (if connected)
-                        // Format: EVT:MSG,<ric>,<rssi>,<comment>,<text>
+                        // Only store if this RIC is enabled
+                        if (!rics[i].enabled) {
+                            ESP_LOGI(TAG_RADIO, "RIC disabled, ignoring message");
+                            break;
+                        }
+
+                        snprintf(fullMessage, sizeof(fullMessage), "%d: %.500s", address, message);
+
+                        // Store message with read=0 (unread)
+                        // Format: read,address,rssi,message
+                        {
+                            FILE *f = fopen("/spiffs/messages.csv", "a");
+                            if (f != NULL) {
+                                fprintf(f, "0,%d,%d,%s\n", address, RSSI, message);
+                                fclose(f);
+                            }
+                        }
+
+                        // Push message event to web tool
                         {
                             char evtBuf[384];
                             int evtLen = snprintf(evtBuf, sizeof(evtBuf),
                                 "EVT:MSG,%d,%d,%.31s,%.300s\n",
-                                address, RSSI, ADDRESS_COMMENTS[i], message);
+                                address, RSSI, rics[i].comment, message);
                             serialWrite(evtBuf, evtLen);
                         }
 
-                        FILE *f = fopen("/spiffs/messages.csv", "a");
-                        if (f != NULL) {
-                            fprintf(f, "%d,%s,%d\n", address, message, RSSI);
-                            fclose(f);
+                        // Trigger notifications if enabled for this RIC
+                        if (rics[i].notify) {
+                            newMessage = true;
+                            notifyMask = 0;
+                            if (rics[i].notifyVibrate) notifyMask |= NOTIFY_VIBRATE;
+                            if (rics[i].notifyBuzzer)  notifyMask |= NOTIFY_BUZZER;
+                            if (rics[i].notifyFlash)   notifyMask |= NOTIFY_FLASH;
                         }
                         break;
                     }
@@ -439,10 +680,14 @@ static void saveConfig() {
 
     cJSON *addrs = cJSON_CreateArray();
     for (int i = 0; i < MAX_RICS; i++) {
-        cJSON *entry = cJSON_CreateArray();
-        cJSON_AddItemToArray(entry, cJSON_CreateNumber(ADDRESSES[i][0]));
-        cJSON_AddItemToArray(entry, cJSON_CreateNumber(ADDRESSES[i][1]));
-        cJSON_AddItemToArray(entry, cJSON_CreateString(ADDRESS_COMMENTS[i]));
+        cJSON *entry = cJSON_CreateObject();
+        cJSON_AddNumberToObject(entry, "a", rics[i].address);
+        cJSON_AddNumberToObject(entry, "en", rics[i].enabled ? 1 : 0);
+        cJSON_AddNumberToObject(entry, "no", rics[i].notify ? 1 : 0);
+        cJSON_AddNumberToObject(entry, "vi", rics[i].notifyVibrate ? 1 : 0);
+        cJSON_AddNumberToObject(entry, "bu", rics[i].notifyBuzzer ? 1 : 0);
+        cJSON_AddNumberToObject(entry, "fl", rics[i].notifyFlash ? 1 : 0);
+        cJSON_AddStringToObject(entry, "c", rics[i].comment);
         cJSON_AddItemToArray(addrs, entry);
     }
     cJSON_AddItemToObject(root, "ADDRESSES", addrs);
@@ -469,10 +714,14 @@ static void serialSendConfig() {
 
     cJSON *addrs = cJSON_CreateArray();
     for (int i = 0; i < MAX_RICS; i++) {
-        cJSON *entry = cJSON_CreateArray();
-        cJSON_AddItemToArray(entry, cJSON_CreateNumber(ADDRESSES[i][0]));
-        cJSON_AddItemToArray(entry, cJSON_CreateNumber(ADDRESSES[i][1]));
-        cJSON_AddItemToArray(entry, cJSON_CreateString(ADDRESS_COMMENTS[i]));
+        cJSON *entry = cJSON_CreateObject();
+        cJSON_AddNumberToObject(entry, "a", rics[i].address);
+        cJSON_AddNumberToObject(entry, "en", rics[i].enabled ? 1 : 0);
+        cJSON_AddNumberToObject(entry, "no", rics[i].notify ? 1 : 0);
+        cJSON_AddNumberToObject(entry, "vi", rics[i].notifyVibrate ? 1 : 0);
+        cJSON_AddNumberToObject(entry, "bu", rics[i].notifyBuzzer ? 1 : 0);
+        cJSON_AddNumberToObject(entry, "fl", rics[i].notifyFlash ? 1 : 0);
+        cJSON_AddStringToObject(entry, "c", rics[i].comment);
         cJSON_AddItemToArray(addrs, entry);
     }
     cJSON_AddItemToObject(root, "ADDRESSES", addrs);
@@ -517,25 +766,60 @@ static void serialHandleCommand(const char *cmd) {
             int i = 0;
             cJSON_ArrayForEach(addr, addrs) {
                 if (i >= MAX_RICS) break;
-                cJSON *a0 = cJSON_GetArrayItem(addr, 0);
-                cJSON *a1 = cJSON_GetArrayItem(addr, 1);
-                cJSON *a2 = cJSON_GetArrayItem(addr, 2); // optional comment
-                if (a0 != NULL && a1 != NULL) {
-                    ADDRESSES[i][0] = a0->valueint;
-                    ADDRESSES[i][1] = a1->valueint;
-                    if (a2 != NULL && cJSON_IsString(a2)) {
-                        strncpy(ADDRESS_COMMENTS[i], a2->valuestring, RIC_COMMENT_MAX - 1);
-                        ADDRESS_COMMENTS[i][RIC_COMMENT_MAX - 1] = 0;
-                    } else {
-                        ADDRESS_COMMENTS[i][0] = 0;
+                if (cJSON_IsObject(addr)) {
+                    // New object format
+                    cJSON *a  = cJSON_GetObjectItem(addr, "a");
+                    cJSON *en = cJSON_GetObjectItem(addr, "en");
+                    cJSON *no = cJSON_GetObjectItem(addr, "no");
+                    cJSON *vi = cJSON_GetObjectItem(addr, "vi");
+                    cJSON *bu = cJSON_GetObjectItem(addr, "bu");
+                    cJSON *fl = cJSON_GetObjectItem(addr, "fl");
+                    cJSON *c  = cJSON_GetObjectItem(addr, "c");
+                    if (a != NULL && cJSON_IsNumber(a)) {
+                        rics[i].address = a->valueint;
+                        rics[i].enabled = (en != NULL) ? (en->valueint != 0) : (a->valueint != -1);
+                        rics[i].notify = (no != NULL) ? (no->valueint != 0) : false;
+                        rics[i].notifyVibrate = (vi != NULL) ? (vi->valueint != 0) : false;
+                        rics[i].notifyBuzzer = (bu != NULL) ? (bu->valueint != 0) : false;
+                        rics[i].notifyFlash = (fl != NULL) ? (fl->valueint != 0) : false;
+                        if (c != NULL && cJSON_IsString(c)) {
+                            strncpy(rics[i].comment, c->valuestring, RIC_COMMENT_MAX - 1);
+                            rics[i].comment[RIC_COMMENT_MAX - 1] = 0;
+                        } else {
+                            rics[i].comment[0] = 0;
+                        }
+                        i++;
                     }
-                    i++;
+                } else if (cJSON_IsArray(addr)) {
+                    // Legacy array format: [address, priority, "comment"]
+                    cJSON *a0 = cJSON_GetArrayItem(addr, 0);
+                    cJSON *a1 = cJSON_GetArrayItem(addr, 1);
+                    cJSON *a2 = cJSON_GetArrayItem(addr, 2);
+                    if (a0 != NULL && a1 != NULL) {
+                        rics[i].address = a0->valueint;
+                        rics[i].enabled = (a0->valueint != -1);
+                        rics[i].notify = (a1->valueint == 1);
+                        rics[i].notifyVibrate = false;
+                        rics[i].notifyBuzzer = (a1->valueint == 1);
+                        rics[i].notifyFlash = (a1->valueint == 1);
+                        if (a2 != NULL && cJSON_IsString(a2)) {
+                            strncpy(rics[i].comment, a2->valuestring, RIC_COMMENT_MAX - 1);
+                            rics[i].comment[RIC_COMMENT_MAX - 1] = 0;
+                        } else {
+                            rics[i].comment[0] = 0;
+                        }
+                        i++;
+                    }
                 }
             }
             for (; i < MAX_RICS; i++) {
-                ADDRESSES[i][0] = -1;
-                ADDRESSES[i][1] = -1;
-                ADDRESS_COMMENTS[i][0] = 0;
+                rics[i].address = -1;
+                rics[i].enabled = false;
+                rics[i].notify = false;
+                rics[i].notifyVibrate = false;
+                rics[i].notifyBuzzer = false;
+                rics[i].notifyFlash = false;
+                rics[i].comment[0] = 0;
             }
         }
 
@@ -559,6 +843,75 @@ static void serialHandleCommand(const char *cmd) {
         FILE *f = fopen("/spiffs/messages.csv", "w");
         if (f != NULL) fclose(f);
         serialWrite("OK:Messages cleared\n", 20);
+    } else if (strncmp(cmd, "MSG_DELETE ", 11) == 0) {
+        // Delete message at index: MSG_DELETE <index>
+        int targetIdx = atoi(cmd + 11);
+        FILE *f = fopen("/spiffs/messages.csv", "r");
+        if (f == NULL) {
+            serialWrite("ERR:No messages\n", 16);
+            return;
+        }
+        // Read all lines, write back except target
+        char lines[64][256];
+        int count = 0;
+        while (count < 64 && fgets(lines[count], sizeof(lines[count]), f)) {
+            count++;
+        }
+        fclose(f);
+
+        FILE *out = fopen("/spiffs/messages.csv", "w");
+        if (out != NULL) {
+            for (int i = 0; i < count; i++) {
+                if (i != targetIdx) {
+                    fputs(lines[i], out);
+                }
+            }
+            fclose(out);
+            serialWrite("OK:Message deleted\n", 19);
+        } else {
+            serialWrite("ERR:Write failed\n", 16);
+        }
+    } else if (strncmp(cmd, "MSG_READ ", 9) == 0) {
+        // Mark message as read: MSG_READ <index> <0|1>
+        int targetIdx = atoi(cmd + 9);
+        const char *sp = strchr(cmd + 9, ' ');
+        int readState = (sp != NULL) ? atoi(sp + 1) : 1;
+
+        FILE *f = fopen("/spiffs/messages.csv", "r");
+        if (f == NULL) {
+            serialWrite("ERR:No messages\n", 16);
+            return;
+        }
+        char lines[64][256];
+        int count = 0;
+        while (count < 64 && fgets(lines[count], sizeof(lines[count]), f)) {
+            count++;
+        }
+        fclose(f);
+
+        if (targetIdx >= 0 && targetIdx < count) {
+            // Update read flag (first char of line)
+            lines[targetIdx][0] = readState ? '1' : '0';
+            FILE *out = fopen("/spiffs/messages.csv", "w");
+            if (out != NULL) {
+                for (int i = 0; i < count; i++) {
+                    fputs(lines[i], out);
+                }
+                fclose(out);
+                serialWrite("OK:Message updated\n", 19);
+            } else {
+                serialWrite("ERR:Write failed\n", 16);
+            }
+        } else {
+            serialWrite("ERR:Invalid index\n", 18);
+        }
+    } else if (strncmp(cmd, "FACTORY_RESET", 13) == 0) {
+        // Erase config and messages, reboot
+        remove("/spiffs/config.json");
+        remove("/spiffs/messages.csv");
+        serialWrite("OK:Factory reset\n", 17);
+        vTaskDelay(pdMS_TO_TICKS(200));
+        esp_restart();
     } else if (strncmp(cmd, "SPIFFS_LS", 9) == 0) {
         // List files in /spiffs with sizes
         DIR *dir = opendir("/spiffs");
@@ -726,6 +1079,10 @@ void app_main() {
 
     // --- GPIO init ---
     gpio_set_direction(LED, GPIO_MODE_OUTPUT);
+    gpio_set_direction(BUZZER, GPIO_MODE_OUTPUT);
+    gpio_set_direction(VIBRATOR, GPIO_MODE_OUTPUT);
+    gpio_set_level(BUZZER, 0);
+    gpio_set_level(VIBRATOR, 0);
 
     gpio_config_t btnConf = {
         .pin_bit_mask = (1ULL << UP) | (1ULL << OK) | (1ULL << DOWN),

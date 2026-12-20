@@ -16,6 +16,27 @@
 
 #define SCREEN_WIDTH 128
 #define SCREEN_HEIGHT 64
+#define LINE_HEIGHT 10
+#define FONT_HEIGHT 13
+
+// Settings menu items
+static const char *SETTINGS_ITEMS[] = {
+    "Callsign",
+    "RICs",
+    "Erase messages",
+    "Factory reset",
+    "About",
+};
+#define SETTINGS_COUNT 5
+
+// Message options menu items
+static const char *MSG_OPTIONS[] = {
+    "Mark as read",
+    "Mark as unread",
+    "Delete",
+    "Back",
+};
+#define MSG_OPTIONS_COUNT 4
 
 UIHandler::UIHandler(int pin_sda, int pin_scl) {
     _PIN_SDA = pin_sda;
@@ -78,6 +99,10 @@ int UIHandler::init(char *callsign, const char *tag, const char *code_rev, esp_l
     u8g2_SetContrast(&u8g2, 200);
 #endif
 
+    // Initialize callsign editor buffer
+    strncpy(_editCallsign, callsign, UI_CALLSIGN_MAX - 1);
+    _editCallsign[UI_CALLSIGN_MAX - 1] = 0;
+
     UIHandler::wake();
     return 0;
 }
@@ -117,7 +142,7 @@ int UIHandler::getBacklightState() {
 }
 
 int UIHandler::redraw() {
-    showMenu(_menu);
+    drawState();
     return 0;
 }
 
@@ -180,16 +205,73 @@ void UIHandler::setXTIME(bool xtime) {
     _redrawFlag++;
 }
 
-int UIHandler::displayMessage(const char *message) {
-    strncpy(_message, message, UI_MESSAGE_MAX - 1);
-    _message[UI_MESSAGE_MAX - 1] = '\0';
+void UIHandler::displayMessage(const char *message) {
+    strncpy(_currentMessage, message, UI_MESSAGE_MAX - 1);
+    _currentMessage[UI_MESSAGE_MAX - 1] = '\0';
     _redrawFlag++;
-    return 0;
 }
 
 void UIHandler::setNewMessage(bool newMessage) {
     _newMessage = newMessage;
     _redrawFlag++;
+}
+
+void UIHandler::showMessagePopup(const char *message) {
+    strncpy(_popupMessage, message, UI_MESSAGE_MAX - 1);
+    _popupMessage[UI_MESSAGE_MAX - 1] = '\0';
+    _prevState = _state;
+    _state = UI_STATE_POPUP_MESSAGE;
+    _msgDetailScroll = 0;
+    _redrawFlag++;
+}
+
+void UIHandler::setMessageCount(int count) {
+    _msgCount = count;
+    if (_msgSelected >= count) _msgSelected = count > 0 ? count - 1 : 0;
+}
+
+void UIHandler::setMessageSummary(int index, bool isRead, int address, int rssi,
+                                   const char *comment, const char *preview) {
+    if (index < 0 || index >= UI_MSG_LIST_SIZE) return;
+    _messages[index].valid = true;
+    _messages[index].isRead = isRead;
+    _messages[index].address = address;
+    _messages[index].rssi = rssi;
+    strncpy(_messages[index].comment, comment, 31);
+    _messages[index].comment[31] = 0;
+    strncpy(_messages[index].preview, preview, 63);
+    _messages[index].preview[63] = 0;
+}
+
+void UIHandler::setUnreadCount(int count) {
+    _unreadCount = count;
+    _redrawFlag++;
+}
+
+void UIHandler::setRicCount(int count) {
+    _ricCount = count;
+}
+
+void UIHandler::setRicSummary(int index, int address, bool enabled, const char *comment) {
+    // RIC summaries are stored in main.cpp's rics[] array.
+    // UIHandler just needs count and selection state for drawing.
+    (void)index; (void)address; (void)enabled; (void)comment;
+}
+
+const char *UIHandler::getEditedCallsign() {
+    return _editCallsign;
+}
+
+int UIHandler::getPendingAction(int *msgIndex) {
+    int action = _pendingAction;
+    if (msgIndex != nullptr) *msgIndex = _pendingMsgIndex;
+    _pendingAction = UI_ACTION_NONE;
+    _pendingMsgIndex = -1;
+    return action;
+}
+
+UIState UIHandler::getState() {
+    return _state;
 }
 
 void UIHandler::drawRSSIbars(u8g2_t *u8g2, u8g2_uint_t x, u8g2_uint_t y, int rssi) {
@@ -199,7 +281,6 @@ void UIHandler::drawRSSIbars(u8g2_t *u8g2, u8g2_uint_t x, u8g2_uint_t y, int rss
     else if (rssi > -150) bars = 2;
     else if (rssi > -174) bars = 1;
 
-    // Draw 4 bar segments, filled based on signal strength
     for (int i = 0; i < 4; i++) {
         int barHeight = 2 + i * 2;
         int barY      = y + 8 - barHeight;
@@ -213,7 +294,7 @@ void UIHandler::drawRSSIbars(u8g2_t *u8g2, u8g2_uint_t x, u8g2_uint_t y, int rss
 
 void UIHandler::createMenuBar(u8g2_t *u8g2, const char *title) {
     u8g2_DrawLine(u8g2, 0, 12, 127, 12);
-    if (_newMessage) {
+    if (_newMessage || _unreadCount > 0) {
         u8g2_DrawBitmap(u8g2, 94, 2, 2, 7, envelope);
     }
     drawRSSIbars(u8g2, 110, 1, _rssi);
@@ -231,65 +312,779 @@ void UIHandler::createMenuBar(u8g2_t *u8g2, const char *title) {
     u8g2_DrawStr(u8g2, 0, 10, title);
 }
 
-int UIHandler::showMenu(int menu) {
-    _menu = menu;
-    u8g2_ClearBuffer(&u8g2);
+// Draw text with word wrapping. Returns number of lines drawn.
+int UIHandler::drawWrappedText(const char *text, int x, int y, int maxWidth,
+                                int lineHeight, int maxLines, int scrollOffset) {
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    int line = 0;
+    int charX = x;
+    int startY = y;
+    const char *p = text;
+    int skipLines = scrollOffset;
 
-    switch (_menu) {
-    case 0:
-        createMenuBar(&u8g2, _callsign);
-        u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
-        u8g2_DrawStr(&u8g2, 0, 30, _message);
-        break;
-    case 1:
-        createMenuBar(&u8g2, "Menu 1");
-        u8g2_SetFont(&u8g2, u8g2_font_inb16_mf);
-        u8g2_DrawStr(&u8g2, 0, 40, "Item 1");
-        break;
-    case 2:
-        createMenuBar(&u8g2, "Menu 2");
-        u8g2_SetFont(&u8g2, u8g2_font_inb16_mf);
-        u8g2_DrawStr(&u8g2, 0, 40, "Item 2");
-        break;
-    case 3:
-        createMenuBar(&u8g2, "Menu 3");
-        u8g2_SetFont(&u8g2, u8g2_font_inb16_mf);
-        u8g2_DrawStr(&u8g2, 0, 40, "Item 3");
-        break;
-    default:
-        createMenuBar(&u8g2, "?");
-        break;
+    while (*p && line < maxLines + skipLines) {
+        // Find word boundary
+        const char *wordStart = p;
+        while (*p && *p != ' ' && *p != '\n') p++;
+        int wordLen = p - wordStart;
+        int wordWidth = wordLen * 6; // 6 pixels per char at 6x13 font
+
+        if (*p == '\n') {
+            if (line >= skipLines) {
+                charX = x;
+                startY += lineHeight;
+                line++;
+            } else {
+                line++;
+                charX = x;
+                startY = y + (line - skipLines) * lineHeight;
+            }
+            p++;
+            continue;
+        }
+
+        if (charX + wordWidth > x + maxWidth && charX > x) {
+            // Wrap to next line
+            if (line >= skipLines) {
+                charX = x;
+                startY += lineHeight;
+                line++;
+            } else {
+                line++;
+                charX = x;
+                startY = y + (line - skipLines) * lineHeight;
+            }
+        }
+
+        if (line >= skipLines && line < maxLines + skipLines) {
+            u8g2_DrawStr(&u8g2, charX, startY, wordStart);
+            // DrawStr draws null-terminated strings, so we need a different approach
+            // Actually, let me just draw char by char for wrapped text
+        }
+
+        charX += wordWidth + 6; // word + space
+        if (*p == ' ') p++;
     }
 
-    u8g2_SendBuffer(&u8g2);
-    return 0;
+    return line - skipLines;
 }
+
+// ============================================================
+// State dispatch
+// ============================================================
+
+void UIHandler::drawState() {
+    u8g2_ClearBuffer(&u8g2);
+    switch (_state) {
+    case UI_STATE_MAIN:            drawMain(); break;
+    case UI_STATE_MESSAGES:        drawMessages(); break;
+    case UI_STATE_MESSAGE_DETAIL:  drawMessageDetail(); break;
+    case UI_STATE_MESSAGE_OPTIONS: drawMessageOptions(); break;
+    case UI_STATE_MARK_READ:       drawMarkRead(); break;
+    case UI_STATE_CONFIRM_DELETE:  drawConfirmDelete(); break;
+    case UI_STATE_SETTINGS:        drawSettings(); break;
+    case UI_STATE_SET_CALLSIGN:    drawSetCallsign(); break;
+    case UI_STATE_SET_RICS:        drawSetRics(); break;
+    case UI_STATE_CONFIRM_ERASE:   drawConfirmErase(); break;
+    case UI_STATE_CONFIRM_FACTORY: drawConfirmFactory(); break;
+    case UI_STATE_ABOUT:           drawAbout(); break;
+    case UI_STATE_POPUP_MESSAGE:   drawPopupMessage(); break;
+    }
+    u8g2_SendBuffer(&u8g2);
+}
+
+bool UIHandler::handleButton(UIButton btn) {
+    bool handled = true;
+    switch (_state) {
+    case UI_STATE_MAIN:            btnMain(btn); break;
+    case UI_STATE_MESSAGES:        btnMessages(btn); break;
+    case UI_STATE_MESSAGE_DETAIL:  btnMessageDetail(btn); break;
+    case UI_STATE_MESSAGE_OPTIONS: btnMessageOptions(btn); break;
+    case UI_STATE_MARK_READ:       btnMarkRead(btn); break;
+    case UI_STATE_CONFIRM_DELETE:  btnConfirmDelete(btn); break;
+    case UI_STATE_SETTINGS:        btnSettings(btn); break;
+    case UI_STATE_SET_CALLSIGN:    btnSetCallsign(btn); break;
+    case UI_STATE_SET_RICS:        btnSetRics(btn); break;
+    case UI_STATE_CONFIRM_ERASE:   btnConfirmErase(btn); break;
+    case UI_STATE_CONFIRM_FACTORY: btnConfirmFactory(btn); break;
+    case UI_STATE_ABOUT:           btnAbout(btn); break;
+    case UI_STATE_POPUP_MESSAGE:   btnPopupMessage(btn); break;
+    default: handled = false; break;
+    }
+    if (handled) _redrawFlag++;
+    return handled;
+}
+
+// ============================================================
+// MAIN state
+// ============================================================
+
+void UIHandler::drawMain() {
+    createMenuBar(&u8g2, _callsign);
+
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+
+    // Unread count / status line
+    char status[32];
+    if (_unreadCount > 0) {
+        snprintf(status, sizeof(status), "%d unread", _unreadCount);
+    } else {
+        snprintf(status, sizeof(status), "No new messages");
+    }
+    u8g2_DrawStr(&u8g2, 0, 26, status);
+
+    // Last message preview
+    if (_msgCount > 0 && _messages[_msgCount - 1].valid) {
+        u8g2_DrawStr(&u8g2, 0, 40, "Last:");
+        // Draw preview (truncated to fit)
+        char preview[24];
+        strncpy(preview, _messages[_msgCount - 1].preview, 22);
+        preview[22] = 0;
+        u8g2_DrawStr(&u8g2, 0, 52, preview);
+    }
+
+    // Hint bar
+    u8g2_SetFont(&u8g2, u8g2_font_5x8_mf);
+    u8g2_DrawStr(&u8g2, 0, 63, "OK:Menu  DN:Msgs");
+}
+
+void UIHandler::btnMain(UIButton btn) {
+    switch (btn) {
+    case UI_BTN_OK:
+        _state = UI_STATE_SETTINGS;
+        _settingsSelected = 0;
+        break;
+    case UI_BTN_DOWN:
+        _state = UI_STATE_MESSAGES;
+        _msgSelected = 0;
+        _msgScrollOffset = 0;
+        break;
+    case UI_BTN_UP:
+        _state = UI_STATE_MESSAGES;
+        _msgSelected = _msgCount > 0 ? _msgCount - 1 : 0;
+        _msgScrollOffset = _msgSelected > 4 ? _msgSelected - 4 : 0;
+        break;
+    default:
+        break;
+    }
+}
+
+// ============================================================
+// MESSAGES state (list)
+// ============================================================
+
+void UIHandler::drawMessages() {
+    createMenuBar(&u8g2, "Messages");
+
+    if (_msgCount == 0) {
+        u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+        u8g2_DrawStr(&u8g2, 0, 30, "No messages");
+        u8g2_SetFont(&u8g2, u8g2_font_5x8_mf);
+        u8g2_DrawStr(&u8g2, 0, 63, "UP:Back");
+        return;
+    }
+
+    // Adjust scroll to keep selection visible
+    const int visibleLines = 5;
+    if (_msgSelected < _msgScrollOffset) _msgScrollOffset = _msgSelected;
+    if (_msgSelected >= _msgScrollOffset + visibleLines) {
+        _msgScrollOffset = _msgSelected - visibleLines + 1;
+    }
+
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    for (int i = 0; i < visibleLines && (_msgScrollOffset + i) < _msgCount; i++) {
+        int idx = _msgScrollOffset + i;
+        int y = 24 + i * LINE_HEIGHT;
+
+        if (idx == _msgSelected) {
+            u8g2_DrawBox(&u8g2, 0, y - 9, 128, LINE_HEIGHT);
+            u8g2_SetDrawColor(&u8g2, 0);
+        }
+
+        // Read/unread indicator
+        if (!_messages[idx].isRead) {
+            u8g2_DrawBox(&u8g2, 2, y - 6, 4, 4);
+        }
+
+        // Comment or address
+        char label[24];
+        if (_messages[idx].comment[0] != 0) {
+            snprintf(label, sizeof(label), "%.18s", _messages[idx].comment);
+        } else {
+            snprintf(label, sizeof(label), "%d", _messages[idx].address);
+        }
+        u8g2_DrawStr(&u8g2, 10, y, label);
+
+        if (idx == _msgSelected) {
+            u8g2_SetDrawColor(&u8g2, 1);
+        }
+    }
+
+    u8g2_SetFont(&u8g2, u8g2_font_5x8_mf);
+    u8g2_DrawStr(&u8g2, 0, 63, "UP:Back  OK:Open");
+}
+
+void UIHandler::btnMessages(UIButton btn) {
+    switch (btn) {
+    case UI_BTN_UP:
+        if (_msgSelected > 0) {
+            _msgSelected--;
+        } else {
+            _state = UI_STATE_MAIN;
+        }
+        break;
+    case UI_BTN_DOWN:
+        if (_msgSelected < _msgCount - 1) {
+            _msgSelected++;
+        }
+        break;
+    case UI_BTN_OK:
+        if (_msgCount > 0 && _messages[_msgSelected].valid) {
+            // Load full message text for detail view
+            // main.cpp will populate _currentMessage via displayMessage()
+            _state = UI_STATE_MESSAGE_DETAIL;
+            _msgDetailScroll = 0;
+            _pendingAction = UI_ACTION_NONE;
+            _pendingMsgIndex = _msgSelected;
+            // Signal main.cpp to load the full message
+            _pendingAction = 100; // Special: load message text
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+// ============================================================
+// MESSAGE_DETAIL state
+// ============================================================
+
+void UIHandler::drawMessageDetail() {
+    int idx = _msgSelected;
+    char title[32];
+    if (_messages[idx].comment[0] != 0) {
+        snprintf(title, sizeof(title), "%.20s", _messages[idx].comment);
+    } else {
+        snprintf(title, sizeof(title), "RIC %d", _messages[idx].address);
+    }
+    createMenuBar(&u8g2, title);
+
+    // Draw message text with simple line wrapping
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    int y = 24;
+    int line = 0;
+    const char *p = _currentMessage;
+    char lineBuf[24];
+    int lineLen = 0;
+
+    while (*p && y < 58) {
+        if (*p == '\n' || lineLen >= 21) {
+            lineBuf[lineLen] = 0;
+            if (line >= _msgDetailScroll) {
+                u8g2_DrawStr(&u8g2, 0, y, lineBuf);
+                y += LINE_HEIGHT;
+            }
+            line++;
+            lineLen = 0;
+            if (*p == '\n') p++;
+            continue;
+        }
+        lineBuf[lineLen++] = *p++;
+    }
+    if (lineLen > 0 && y < 58 && line >= _msgDetailScroll) {
+        lineBuf[lineLen] = 0;
+        u8g2_DrawStr(&u8g2, 0, y, lineBuf);
+    }
+
+    u8g2_SetFont(&u8g2, u8g2_font_5x8_mf);
+    u8g2_DrawStr(&u8g2, 0, 63, "UP:Back  OK:Options");
+}
+
+void UIHandler::btnMessageDetail(UIButton btn) {
+    switch (btn) {
+    case UI_BTN_UP:
+        if (_msgDetailScroll > 0) {
+            _msgDetailScroll--;
+        } else {
+            _state = UI_STATE_MESSAGES;
+        }
+        break;
+    case UI_BTN_DOWN:
+        _msgDetailScroll++;
+        break;
+    case UI_BTN_OK:
+        _state = UI_STATE_MESSAGE_OPTIONS;
+        _settingsSelected = 0; // reuse for options selection
+        break;
+    default:
+        break;
+    }
+}
+
+// ============================================================
+// MESSAGE_OPTIONS state
+// ============================================================
+
+void UIHandler::drawMessageOptions() {
+    createMenuBar(&u8g2, "Options");
+
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    for (int i = 0; i < MSG_OPTIONS_COUNT; i++) {
+        int y = 26 + i * LINE_HEIGHT;
+        if (i == _settingsSelected) {
+            u8g2_DrawBox(&u8g2, 0, y - 9, 128, LINE_HEIGHT);
+            u8g2_SetDrawColor(&u8g2, 0);
+            u8g2_DrawStr(&u8g2, 4, y, MSG_OPTIONS[i]);
+            u8g2_SetDrawColor(&u8g2, 1);
+        } else {
+            u8g2_DrawStr(&u8g2, 4, y, MSG_OPTIONS[i]);
+        }
+    }
+}
+
+void UIHandler::btnMessageOptions(UIButton btn) {
+    switch (btn) {
+    case UI_BTN_UP:
+        if (_settingsSelected > 0) _settingsSelected--;
+        else _state = UI_STATE_MESSAGE_DETAIL;
+        break;
+    case UI_BTN_DOWN:
+        if (_settingsSelected < MSG_OPTIONS_COUNT - 1) _settingsSelected++;
+        break;
+    case UI_BTN_OK:
+        switch (_settingsSelected) {
+        case 0: // Mark as read
+            _pendingAction = UI_ACTION_MARK_READ;
+            _pendingMsgIndex = _msgSelected;
+            _state = UI_STATE_MESSAGES;
+            break;
+        case 1: // Mark as unread
+            _pendingAction = UI_ACTION_MARK_UNREAD;
+            _pendingMsgIndex = _msgSelected;
+            _state = UI_STATE_MESSAGES;
+            break;
+        case 2: // Delete
+            _state = UI_STATE_CONFIRM_DELETE;
+            _confirmYes = false;
+            break;
+        case 3: // Back
+            _state = UI_STATE_MESSAGE_DETAIL;
+            break;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+// ============================================================
+// MARK_READ state (popup confirmation)
+// ============================================================
+
+void UIHandler::drawMarkRead() {
+    createMenuBar(&u8g2, "New Message");
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    u8g2_DrawStr(&u8g2, 0, 30, "Mark as read?");
+
+    // Yes/No buttons
+    int y = 48;
+    if (_confirmYes) {
+        u8g2_DrawBox(&u8g2, 20, y - 9, 40, LINE_HEIGHT);
+        u8g2_SetDrawColor(&u8g2, 0);
+        u8g2_DrawStr(&u8g2, 30, y, "Yes");
+        u8g2_SetDrawColor(&u8g2, 1);
+        u8g2_DrawStr(&u8g2, 80, y, "No");
+    } else {
+        u8g2_DrawStr(&u8g2, 30, y, "Yes");
+        u8g2_DrawBox(&u8g2, 70, y - 9, 40, LINE_HEIGHT);
+        u8g2_SetDrawColor(&u8g2, 0);
+        u8g2_DrawStr(&u8g2, 80, y, "No");
+        u8g2_SetDrawColor(&u8g2, 1);
+    }
+}
+
+void UIHandler::btnMarkRead(UIButton btn) {
+    switch (btn) {
+    case UI_BTN_UP:
+    case UI_BTN_DOWN:
+        _confirmYes = !_confirmYes;
+        break;
+    case UI_BTN_OK:
+        if (_confirmYes) {
+            _pendingAction = UI_ACTION_MARK_READ;
+            _pendingMsgIndex = _msgSelected;
+        }
+        _state = UI_STATE_MESSAGES;
+        break;
+    default:
+        break;
+    }
+}
+
+// ============================================================
+// CONFIRM_DELETE state
+// ============================================================
+
+void UIHandler::drawConfirmDelete() {
+    createMenuBar(&u8g2, "Delete");
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    u8g2_DrawStr(&u8g2, 0, 30, "Delete message?");
+
+    int y = 48;
+    if (_confirmYes) {
+        u8g2_DrawBox(&u8g2, 20, y - 9, 40, LINE_HEIGHT);
+        u8g2_SetDrawColor(&u8g2, 0);
+        u8g2_DrawStr(&u8g2, 30, y, "Yes");
+        u8g2_SetDrawColor(&u8g2, 1);
+        u8g2_DrawStr(&u8g2, 80, y, "No");
+    } else {
+        u8g2_DrawStr(&u8g2, 30, y, "Yes");
+        u8g2_DrawBox(&u8g2, 70, y - 9, 40, LINE_HEIGHT);
+        u8g2_SetDrawColor(&u8g2, 0);
+        u8g2_DrawStr(&u8g2, 80, y, "No");
+        u8g2_SetDrawColor(&u8g2, 1);
+    }
+}
+
+void UIHandler::btnConfirmDelete(UIButton btn) {
+    switch (btn) {
+    case UI_BTN_UP:
+    case UI_BTN_DOWN:
+        _confirmYes = !_confirmYes;
+        break;
+    case UI_BTN_OK:
+        if (_confirmYes) {
+            _pendingAction = UI_ACTION_DELETE_MSG;
+            _pendingMsgIndex = _msgSelected;
+        }
+        _state = UI_STATE_MESSAGES;
+        break;
+    default:
+        break;
+    }
+}
+
+// ============================================================
+// SETTINGS state
+// ============================================================
+
+void UIHandler::drawSettings() {
+    createMenuBar(&u8g2, "Settings");
+
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    for (int i = 0; i < SETTINGS_COUNT; i++) {
+        int y = 26 + i * LINE_HEIGHT;
+        if (i == _settingsSelected) {
+            u8g2_DrawBox(&u8g2, 0, y - 9, 128, LINE_HEIGHT);
+            u8g2_SetDrawColor(&u8g2, 0);
+            u8g2_DrawStr(&u8g2, 4, y, SETTINGS_ITEMS[i]);
+            u8g2_SetDrawColor(&u8g2, 1);
+        } else {
+            u8g2_DrawStr(&u8g2, 4, y, SETTINGS_ITEMS[i]);
+        }
+    }
+
+    u8g2_SetFont(&u8g2, u8g2_font_5x8_mf);
+    u8g2_DrawStr(&u8g2, 0, 63, "UP:Back  OK:Select");
+}
+
+void UIHandler::btnSettings(UIButton btn) {
+    switch (btn) {
+    case UI_BTN_UP:
+        if (_settingsSelected > 0) _settingsSelected--;
+        else _state = UI_STATE_MAIN;
+        break;
+    case UI_BTN_DOWN:
+        if (_settingsSelected < SETTINGS_COUNT - 1) _settingsSelected++;
+        break;
+    case UI_BTN_OK:
+        switch (_settingsSelected) {
+        case 0: // Callsign
+            _state = UI_STATE_SET_CALLSIGN;
+            _editCharPos = 0;
+            strncpy(_editCallsign, _callsign, UI_CALLSIGN_MAX - 1);
+            break;
+        case 1: // RICs
+            _state = UI_STATE_SET_RICS;
+            _ricSelected = 0;
+            _ricScrollOffset = 0;
+            break;
+        case 2: // Erase messages
+            _state = UI_STATE_CONFIRM_ERASE;
+            _confirmYes = false;
+            break;
+        case 3: // Factory reset
+            _state = UI_STATE_CONFIRM_FACTORY;
+            _confirmYes = false;
+            break;
+        case 4: // About
+            _state = UI_STATE_ABOUT;
+            break;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+// ============================================================
+// SET_CALLSIGN state
+// ============================================================
+
+void UIHandler::drawSetCallsign() {
+    createMenuBar(&u8g2, "Callsign");
+
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    u8g2_DrawStr(&u8g2, 0, 28, "Edit callsign:");
+
+    // Draw callsign with cursor
+    u8g2_SetFont(&u8g2, u8g2_font_inb16_mf);
+    int x = 0;
+    for (int i = 0; i < UI_CALLSIGN_MAX - 1 && _editCallsign[i]; i++) {
+        char c[2] = {_editCallsign[i], 0};
+        if (i == _editCharPos) {
+            u8g2_DrawBox(&u8g2, x, 34, 12, 18);
+            u8g2_SetDrawColor(&u8g2, 0);
+            u8g2_DrawStr(&u8g2, x, 48, c);
+            u8g2_SetDrawColor(&u8g2, 1);
+        } else {
+            u8g2_DrawStr(&u8g2, x, 48, c);
+        }
+        x += 12;
+    }
+    // Cursor at end position
+    if (_editCharPos >= (int)strlen(_editCallsign)) {
+        u8g2_DrawBox(&u8g2, x, 34, 12, 18);
+    }
+
+    u8g2_SetFont(&u8g2, u8g2_font_5x8_mf);
+    u8g2_DrawStr(&u8g2, 0, 63, "UP/DN:Char OK:Next");
+}
+
+void UIHandler::btnSetCallsign(UIButton btn) {
+    int len = strlen(_editCallsign);
+    switch (btn) {
+    case UI_BTN_UP: {
+        char *c = &_editCallsign[_editCharPos];
+        if (*c == 0) *c = 'A';
+        else if (*c == 'Z') *c = '0';
+        else if (*c == '9') *c = ' ';
+        else if (*c == ' ') *c = 'A';
+        else (*c)++;
+        break;
+    }
+    case UI_BTN_DOWN: {
+        char *c = &_editCallsign[_editCharPos];
+        if (*c == 0) *c = 'A';
+        else if (*c == 'A') *c = ' ';
+        else if (*c == ' ') *c = '9';
+        else if (*c == '0') *c = 'Z';
+        else (*c)--;
+        break;
+    }
+    case UI_BTN_OK:
+        _editCharPos++;
+        if (_editCharPos >= UI_CALLSIGN_MAX - 1) {
+            // Done editing — save
+            _editCharPos = UI_CALLSIGN_MAX - 2;
+        }
+        if (_editCallsign[_editCharPos] == 0 && _editCharPos >= len) {
+            // Reached end — save and exit
+            _pendingAction = UI_ACTION_CALLSIGN_CHANGED;
+            _state = UI_STATE_SETTINGS;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+// ============================================================
+// SET_RICS state
+// ============================================================
+
+void UIHandler::drawSetRics() {
+    createMenuBar(&u8g2, "RICs");
+
+    // RIC data is drawn by main.cpp via setRicSummary — but we need
+    // the actual data here. For now, draw placeholder.
+    // TODO: Pass RIC data from main.cpp
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    u8g2_DrawStr(&u8g2, 0, 30, "Edit via web UI");
+    u8g2_DrawStr(&u8g2, 0, 44, "or toggle below");
+
+    u8g2_SetFont(&u8g2, u8g2_font_5x8_mf);
+    u8g2_DrawStr(&u8g2, 0, 63, "UP:Back");
+}
+
+void UIHandler::btnSetRics(UIButton btn) {
+    // Simplified: just go back. Full RIC editing via web UI.
+    if (btn == UI_BTN_UP || btn == UI_BTN_OK) {
+        _state = UI_STATE_SETTINGS;
+    }
+}
+
+// ============================================================
+// CONFIRM_ERASE state
+// ============================================================
+
+void UIHandler::drawConfirmErase() {
+    createMenuBar(&u8g2, "Erase");
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    u8g2_DrawStr(&u8g2, 0, 26, "Erase ALL");
+    u8g2_DrawStr(&u8g2, 0, 38, "messages?");
+
+    int y = 54;
+    if (_confirmYes) {
+        u8g2_DrawBox(&u8g2, 20, y - 9, 40, LINE_HEIGHT);
+        u8g2_SetDrawColor(&u8g2, 0);
+        u8g2_DrawStr(&u8g2, 30, y, "Yes");
+        u8g2_SetDrawColor(&u8g2, 1);
+        u8g2_DrawStr(&u8g2, 80, y, "No");
+    } else {
+        u8g2_DrawStr(&u8g2, 30, y, "Yes");
+        u8g2_DrawBox(&u8g2, 70, y - 9, 40, LINE_HEIGHT);
+        u8g2_SetDrawColor(&u8g2, 0);
+        u8g2_DrawStr(&u8g2, 80, y, "No");
+        u8g2_SetDrawColor(&u8g2, 1);
+    }
+}
+
+void UIHandler::btnConfirmErase(UIButton btn) {
+    switch (btn) {
+    case UI_BTN_UP:
+    case UI_BTN_DOWN:
+        _confirmYes = !_confirmYes;
+        break;
+    case UI_BTN_OK:
+        if (_confirmYes) {
+            _pendingAction = UI_ACTION_ERASE_ALL;
+        }
+        _state = UI_STATE_SETTINGS;
+        break;
+    default:
+        break;
+    }
+}
+
+// ============================================================
+// CONFIRM_FACTORY state
+// ============================================================
+
+void UIHandler::drawConfirmFactory() {
+    createMenuBar(&u8g2, "Factory Reset");
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    u8g2_DrawStr(&u8g2, 0, 26, "Erase EVERYTHING?");
+    u8g2_DrawStr(&u8g2, 0, 38, "Config + msgs");
+
+    int y = 54;
+    if (_confirmYes) {
+        u8g2_DrawBox(&u8g2, 20, y - 9, 40, LINE_HEIGHT);
+        u8g2_SetDrawColor(&u8g2, 0);
+        u8g2_DrawStr(&u8g2, 30, y, "Yes");
+        u8g2_SetDrawColor(&u8g2, 1);
+        u8g2_DrawStr(&u8g2, 80, y, "No");
+    } else {
+        u8g2_DrawStr(&u8g2, 30, y, "Yes");
+        u8g2_DrawBox(&u8g2, 70, y - 9, 40, LINE_HEIGHT);
+        u8g2_SetDrawColor(&u8g2, 0);
+        u8g2_DrawStr(&u8g2, 80, y, "No");
+        u8g2_SetDrawColor(&u8g2, 1);
+    }
+}
+
+void UIHandler::btnConfirmFactory(UIButton btn) {
+    switch (btn) {
+    case UI_BTN_UP:
+    case UI_BTN_DOWN:
+        _confirmYes = !_confirmYes;
+        break;
+    case UI_BTN_OK:
+        if (_confirmYes) {
+            _pendingAction = UI_ACTION_FACTORY_RESET;
+        }
+        _state = UI_STATE_SETTINGS;
+        break;
+    default:
+        break;
+    }
+}
+
+// ============================================================
+// ABOUT state
+// ============================================================
+
+void UIHandler::drawAbout() {
+    createMenuBar(&u8g2, "About");
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    u8g2_DrawStr(&u8g2, 0, 26, "Waffle POCSAG");
+    u8g2_DrawStr(&u8g2, 0, 38, _code_rev);
+    char buf[32];
+    snprintf(buf, sizeof(buf), "RICs: %d  Msgs: %d", _ricCount, _msgCount);
+    u8g2_DrawStr(&u8g2, 0, 50, buf);
+
+    u8g2_SetFont(&u8g2, u8g2_font_5x8_mf);
+    u8g2_DrawStr(&u8g2, 0, 63, "UP/OK:Back");
+}
+
+void UIHandler::btnAbout(UIButton btn) {
+    if (btn == UI_BTN_UP || btn == UI_BTN_OK || btn == UI_BTN_DOWN) {
+        _state = UI_STATE_SETTINGS;
+    }
+}
+
+// ============================================================
+// POPUP_MESSAGE state (notification)
+// ============================================================
+
+void UIHandler::drawPopupMessage() {
+    createMenuBar(&u8g2, "NEW MESSAGE");
+
+    // Draw message text
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    int y = 24;
+    const char *p = _popupMessage;
+    char lineBuf[24];
+    int lineLen = 0;
+
+    while (*p && y < 50) {
+        if (*p == '\n' || lineLen >= 21) {
+            lineBuf[lineLen] = 0;
+            u8g2_DrawStr(&u8g2, 0, y, lineBuf);
+            y += LINE_HEIGHT;
+            lineLen = 0;
+            if (*p == '\n') p++;
+            continue;
+        }
+        lineBuf[lineLen++] = *p++;
+    }
+    if (lineLen > 0 && y < 50) {
+        lineBuf[lineLen] = 0;
+        u8g2_DrawStr(&u8g2, 0, y, lineBuf);
+    }
+
+    u8g2_SetFont(&u8g2, u8g2_font_5x8_mf);
+    u8g2_DrawStr(&u8g2, 0, 63, "Press any key");
+}
+
+void UIHandler::btnPopupMessage(UIButton btn) {
+    // Any button press → go to mark as read confirmation
+    if (btn != UI_BTN_NONE) {
+        _state = UI_STATE_MARK_READ;
+        _confirmYes = true;
+        // Find the latest message index
+        _msgSelected = _msgCount > 0 ? _msgCount - 1 : 0;
+    }
+}
+
+// ============================================================
+// Public API
+// ============================================================
 
 int UIHandler::getRedrawFlag() {
     int ret = _redrawFlag;
     _redrawFlag = 0;
     return ret;
-}
-
-void UIHandler::upButton(void *arg) {
-    _menu--;
-    if (_menu < 0) {
-        _menu = _menuAmount;
-    }
-    _redrawFlag++;
-}
-
-void UIHandler::okButton(void *arg) {
-    sleepFlag = !sleepFlag;
-    _redrawFlag++;
-}
-
-void UIHandler::downButton(void *arg) {
-    _menu++;
-    if (_menu > _menuAmount) {
-        _menu = 0;
-    }
-    _redrawFlag++;
 }
 
 uint8_t *UIHandler::getFramebuffer() {

@@ -64,6 +64,7 @@
 #define OK GPIO_NUM_15
 #define DOWN GPIO_NUM_2
 #define BUZZER GPIO_NUM_4
+#define VIBRATOR GPIO_NUM_17
 #endif
 
 /*
@@ -111,7 +112,14 @@
 #define OK GPIO_NUM_15
 #define DOWN GPIO_NUM_2
 #define BUZZER GPIO_NUM_4
+#define VIBRATOR GPIO_NUM_6
 #endif
+
+// Notification timing
+#define BUZZER_BEEP_MS 200
+#define VIBRATOR_PULSE_MS 300
+#define SCREEN_FLASH_MS 100
+#define SCREEN_FLASH_COUNT 3
 
 // Fallback: if no board-specific SPI host defined, use SPI2_HOST
 #ifndef LORA_SPI_HOST
