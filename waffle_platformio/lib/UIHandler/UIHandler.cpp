@@ -312,63 +312,6 @@ void UIHandler::createMenuBar(u8g2_t *u8g2, const char *title) {
     u8g2_DrawStr(u8g2, 0, 10, title);
 }
 
-// Draw text with word wrapping. Returns number of lines drawn.
-int UIHandler::drawWrappedText(const char *text, int x, int y, int maxWidth,
-                                int lineHeight, int maxLines, int scrollOffset) {
-    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
-    int line = 0;
-    int charX = x;
-    int startY = y;
-    const char *p = text;
-    int skipLines = scrollOffset;
-
-    while (*p && line < maxLines + skipLines) {
-        // Find word boundary
-        const char *wordStart = p;
-        while (*p && *p != ' ' && *p != '\n') p++;
-        int wordLen = p - wordStart;
-        int wordWidth = wordLen * 6; // 6 pixels per char at 6x13 font
-
-        if (*p == '\n') {
-            if (line >= skipLines) {
-                charX = x;
-                startY += lineHeight;
-                line++;
-            } else {
-                line++;
-                charX = x;
-                startY = y + (line - skipLines) * lineHeight;
-            }
-            p++;
-            continue;
-        }
-
-        if (charX + wordWidth > x + maxWidth && charX > x) {
-            // Wrap to next line
-            if (line >= skipLines) {
-                charX = x;
-                startY += lineHeight;
-                line++;
-            } else {
-                line++;
-                charX = x;
-                startY = y + (line - skipLines) * lineHeight;
-            }
-        }
-
-        if (line >= skipLines && line < maxLines + skipLines) {
-            u8g2_DrawStr(&u8g2, charX, startY, wordStart);
-            // DrawStr draws null-terminated strings, so we need a different approach
-            // Actually, let me just draw char by char for wrapped text
-        }
-
-        charX += wordWidth + 6; // word + space
-        if (*p == ' ') p++;
-    }
-
-    return line - skipLines;
-}
-
 // ============================================================
 // State dispatch
 // ============================================================
@@ -436,16 +379,11 @@ void UIHandler::drawMain() {
     // Last message preview
     if (_msgCount > 0 && _messages[_msgCount - 1].valid) {
         u8g2_DrawStr(&u8g2, 0, 40, "Last:");
-        // Draw preview (truncated to fit)
         char preview[24];
         strncpy(preview, _messages[_msgCount - 1].preview, 22);
         preview[22] = 0;
         u8g2_DrawStr(&u8g2, 0, 52, preview);
     }
-
-    // Hint bar
-    u8g2_SetFont(&u8g2, u8g2_font_5x8_mf);
-    u8g2_DrawStr(&u8g2, 0, 63, "OK:Menu  DN:Msgs");
 }
 
 void UIHandler::btnMain(UIButton btn) {
@@ -453,6 +391,7 @@ void UIHandler::btnMain(UIButton btn) {
     case UI_BTN_OK:
         _state = UI_STATE_SETTINGS;
         _settingsSelected = 0;
+        _settingsScrollOffset = 0;
         break;
     case UI_BTN_DOWN:
         _state = UI_STATE_MESSAGES;
@@ -479,8 +418,6 @@ void UIHandler::drawMessages() {
     if (_msgCount == 0) {
         u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
         u8g2_DrawStr(&u8g2, 0, 30, "No messages");
-        u8g2_SetFont(&u8g2, u8g2_font_5x8_mf);
-        u8g2_DrawStr(&u8g2, 0, 63, "UP:Back");
         return;
     }
 
@@ -519,9 +456,6 @@ void UIHandler::drawMessages() {
             u8g2_SetDrawColor(&u8g2, 1);
         }
     }
-
-    u8g2_SetFont(&u8g2, u8g2_font_5x8_mf);
-    u8g2_DrawStr(&u8g2, 0, 63, "UP:Back  OK:Open");
 }
 
 void UIHandler::btnMessages(UIButton btn) {
@@ -595,9 +529,6 @@ void UIHandler::drawMessageDetail() {
         lineBuf[lineLen] = 0;
         u8g2_DrawStr(&u8g2, 0, y, lineBuf);
     }
-
-    u8g2_SetFont(&u8g2, u8g2_font_5x8_mf);
-    u8g2_DrawStr(&u8g2, 0, 63, "UP:Back  OK:Options");
 }
 
 void UIHandler::btnMessageDetail(UIButton btn) {
@@ -771,21 +702,34 @@ void UIHandler::btnConfirmDelete(UIButton btn) {
 void UIHandler::drawSettings() {
     createMenuBar(&u8g2, "Settings");
 
+    // Scrollable list — 4 visible items max (screen fits ~4 lines after menu bar)
+    const int visibleLines = 4;
+    if (_settingsSelected < _settingsScrollOffset) _settingsScrollOffset = _settingsSelected;
+    if (_settingsSelected >= _settingsScrollOffset + visibleLines) {
+        _settingsScrollOffset = _settingsSelected - visibleLines + 1;
+    }
+
     u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
-    for (int i = 0; i < SETTINGS_COUNT; i++) {
+    for (int i = 0; i < visibleLines && (_settingsScrollOffset + i) < SETTINGS_COUNT; i++) {
+        int idx = _settingsScrollOffset + i;
         int y = 26 + i * LINE_HEIGHT;
-        if (i == _settingsSelected) {
+        if (idx == _settingsSelected) {
             u8g2_DrawBox(&u8g2, 0, y - 9, 128, LINE_HEIGHT);
             u8g2_SetDrawColor(&u8g2, 0);
-            u8g2_DrawStr(&u8g2, 4, y, SETTINGS_ITEMS[i]);
+            u8g2_DrawStr(&u8g2, 4, y, SETTINGS_ITEMS[idx]);
             u8g2_SetDrawColor(&u8g2, 1);
         } else {
-            u8g2_DrawStr(&u8g2, 4, y, SETTINGS_ITEMS[i]);
+            u8g2_DrawStr(&u8g2, 4, y, SETTINGS_ITEMS[idx]);
         }
     }
 
-    u8g2_SetFont(&u8g2, u8g2_font_5x8_mf);
-    u8g2_DrawStr(&u8g2, 0, 63, "UP:Back  OK:Select");
+    // Scroll indicators
+    if (_settingsScrollOffset > 0) {
+        u8g2_DrawStr(&u8g2, 120, 20, "^");
+    }
+    if (_settingsScrollOffset + visibleLines < SETTINGS_COUNT) {
+        u8g2_DrawStr(&u8g2, 120, 60, "v");
+    }
 }
 
 void UIHandler::btnSettings(UIButton btn) {
@@ -856,9 +800,6 @@ void UIHandler::drawSetCallsign() {
     if (_editCharPos >= (int)strlen(_editCallsign)) {
         u8g2_DrawBox(&u8g2, x, 34, 12, 18);
     }
-
-    u8g2_SetFont(&u8g2, u8g2_font_5x8_mf);
-    u8g2_DrawStr(&u8g2, 0, 63, "UP/DN:Char OK:Next");
 }
 
 void UIHandler::btnSetCallsign(UIButton btn) {
@@ -906,15 +847,8 @@ void UIHandler::btnSetCallsign(UIButton btn) {
 void UIHandler::drawSetRics() {
     createMenuBar(&u8g2, "RICs");
 
-    // RIC data is drawn by main.cpp via setRicSummary — but we need
-    // the actual data here. For now, draw placeholder.
-    // TODO: Pass RIC data from main.cpp
     u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
     u8g2_DrawStr(&u8g2, 0, 30, "Edit via web UI");
-    u8g2_DrawStr(&u8g2, 0, 44, "or toggle below");
-
-    u8g2_SetFont(&u8g2, u8g2_font_5x8_mf);
-    u8g2_DrawStr(&u8g2, 0, 63, "UP:Back");
 }
 
 void UIHandler::btnSetRics(UIButton btn) {
@@ -1022,9 +956,6 @@ void UIHandler::drawAbout() {
     char buf[32];
     snprintf(buf, sizeof(buf), "RICs: %d  Msgs: %d", _ricCount, _msgCount);
     u8g2_DrawStr(&u8g2, 0, 50, buf);
-
-    u8g2_SetFont(&u8g2, u8g2_font_5x8_mf);
-    u8g2_DrawStr(&u8g2, 0, 63, "UP/OK:Back");
 }
 
 void UIHandler::btnAbout(UIButton btn) {
@@ -1062,9 +993,6 @@ void UIHandler::drawPopupMessage() {
         lineBuf[lineLen] = 0;
         u8g2_DrawStr(&u8g2, 0, y, lineBuf);
     }
-
-    u8g2_SetFont(&u8g2, u8g2_font_5x8_mf);
-    u8g2_DrawStr(&u8g2, 0, 63, "Press any key");
 }
 
 void UIHandler::btnPopupMessage(UIButton btn) {

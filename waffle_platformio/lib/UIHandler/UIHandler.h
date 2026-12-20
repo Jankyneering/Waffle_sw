@@ -149,6 +149,7 @@ private:
 
     // Settings
     int _settingsSelected = 0;
+    int _settingsScrollOffset = 0;
     int _ricCount = 0;
     int _ricSelected = 0;
     int _ricScrollOffset = 0;
@@ -198,9 +199,6 @@ private:
     void btnConfirmFactory(UIButton btn);
     void btnAbout(UIButton btn);
     void btnPopupMessage(UIButton btn);
-
-    // Text wrapping helper
-    int drawWrappedText(const char *text, int x, int y, int maxWidth, int lineHeight, int maxLines, int scrollOffset);
 };
 
 #endif
