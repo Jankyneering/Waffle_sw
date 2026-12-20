@@ -291,10 +291,32 @@ static void loadMessageSummaries() {
     int unread = 0;
 
     while (count < UI_MSG_LIST_SIZE && fgets(line, sizeof(line), f)) {
-        // Format: read,address,rssi,message
         int readFlag = 0, addr = 0, rssi = 0;
         char msgText[200] = {0};
-        if (sscanf(line, "%d,%d,%d,%199[^\n]", &readFlag, &addr, &rssi, msgText) >= 3) {
+
+        // Detect format: new is "read,addr,rssi,msg", legacy is "addr,msg,rssi"
+        // New format: first two fields are both integers
+        // Legacy format: second field is message text (may contain non-digits)
+        int fields = sscanf(line, "%d,%d,%d,%199[^\n]", &readFlag, &addr, &rssi, msgText);
+
+        if (fields < 3) {
+            // Try legacy format: addr,message,rssi
+            char legacyMsg[200] = {0};
+            int legacyAddr = 0, legacyRssi = 0;
+            if (sscanf(line, "%d,%199[^,],%d", &legacyAddr, legacyMsg, &legacyRssi) >= 2) {
+                readFlag = 0; // legacy messages are unread
+                addr = legacyAddr;
+                rssi = legacyRssi;
+                strncpy(msgText, legacyMsg, sizeof(msgText) - 1);
+                // Trim leading spaces/quotes from legacy message
+                char *p = msgText;
+                while (*p == ' ' || *p == '"') p++;
+                memmove(msgText, p, strlen(p) + 1);
+                fields = 3; // mark as successfully parsed
+            }
+        }
+
+        if (fields >= 3) {
             // Find RIC comment for this address
             const char *comment = "";
             for (int i = 0; i < MAX_RICS; i++) {

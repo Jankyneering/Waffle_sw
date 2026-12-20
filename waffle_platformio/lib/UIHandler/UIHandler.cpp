@@ -21,13 +21,12 @@
 
 // Settings menu items
 static const char *SETTINGS_ITEMS[] = {
-    "Callsign",
     "RICs",
     "Erase messages",
     "Factory reset",
     "About",
 };
-#define SETTINGS_COUNT 5
+#define SETTINGS_COUNT 4
 
 // Message options menu items
 static const char *MSG_OPTIONS[] = {
@@ -249,7 +248,11 @@ void UIHandler::setUnreadCount(int count) {
 }
 
 void UIHandler::setRicCount(int count) {
+    if (count < 0) count = 0;
+    if (count > 32) count = 32;
     _ricCount = count;
+    if (_ricSelected >= _ricCount) _ricSelected = _ricCount > 0 ? _ricCount - 1 : 0;
+    if (_ricScrollOffset >= _ricCount) _ricScrollOffset = _ricCount > 0 ? _ricCount - 1 : 0;
 }
 
 void UIHandler::setRicSummary(int index, int address, bool enabled, const char *comment) {
@@ -262,7 +265,7 @@ void UIHandler::setRicSummary(int index, int address, bool enabled, const char *
 }
 
 bool UIHandler::getRicEnabled(int index) {
-    if (index < 0 || index >= 32) return false;
+    if (index < 0 || index >= 32 || index >= _ricCount) return false;
     return _rics[index].enabled;
 }
 
@@ -429,7 +432,7 @@ void UIHandler::drawMenu() {
     for (int i = 0; i < MENU_COUNT; i++) {
         int y = 28 + i * LINE_HEIGHT;
         if (i == _menuSelected) {
-            u8g2_DrawBox(&u8g2, 0, y - 12, 128, LINE_HEIGHT);
+            u8g2_DrawBox(&u8g2, 0, y - 12, 110, LINE_HEIGHT);
             u8g2_SetDrawColor(&u8g2, 0);
             u8g2_DrawStr(&u8g2, 4, y, MENU_ITEMS[i]);
             u8g2_SetDrawColor(&u8g2, 1);
@@ -499,7 +502,7 @@ void UIHandler::drawMessages() {
         int y = 28 + i * LINE_HEIGHT;
 
         if (idx == _msgSelected) {
-            u8g2_DrawBox(&u8g2, 0, y - 12, 128, LINE_HEIGHT);
+            u8g2_DrawBox(&u8g2, 0, y - 12, 110, LINE_HEIGHT);
             u8g2_SetDrawColor(&u8g2, 0);
         }
 
@@ -637,7 +640,7 @@ void UIHandler::drawMessageOptions() {
         int idx = _settingsScrollOffset + i;
         int y = 28 + i * LINE_HEIGHT;
         if (idx == _settingsSelected) {
-            u8g2_DrawBox(&u8g2, 0, y - 12, 128, LINE_HEIGHT);
+            u8g2_DrawBox(&u8g2, 0, y - 12, 110, LINE_HEIGHT);
             u8g2_SetDrawColor(&u8g2, 0);
             u8g2_DrawStr(&u8g2, 4, y, MSG_OPTIONS[idx]);
             u8g2_SetDrawColor(&u8g2, 1);
@@ -648,10 +651,10 @@ void UIHandler::drawMessageOptions() {
 
     // Scroll indicators (bitmap arrows)
     if (_settingsScrollOffset > 0) {
-        u8g2_DrawBitmap(&u8g2, 118, 16, 1, 8, arrow_up);
+        u8g2_DrawBitmap(&u8g2, 118, 20, 1, 8, arrow_up);
     }
     if (_settingsScrollOffset + visibleLines < MSG_OPTIONS_COUNT) {
-        u8g2_DrawBitmap(&u8g2, 118, 54, 1, 8, arrow_down);
+        u8g2_DrawBitmap(&u8g2, 118, 50, 1, 8, arrow_down);
     }
 }
 
@@ -796,7 +799,7 @@ void UIHandler::drawSettings() {
         int idx = _settingsScrollOffset + i;
         int y = 28 + i * LINE_HEIGHT;
         if (idx == _settingsSelected) {
-            u8g2_DrawBox(&u8g2, 0, y - 12, 128, LINE_HEIGHT);
+            u8g2_DrawBox(&u8g2, 0, y - 12, 110, LINE_HEIGHT);
             u8g2_SetDrawColor(&u8g2, 0);
             u8g2_DrawStr(&u8g2, 4, y, SETTINGS_ITEMS[idx]);
             u8g2_SetDrawColor(&u8g2, 1);
@@ -807,10 +810,10 @@ void UIHandler::drawSettings() {
 
     // Scroll indicators (bitmap arrows)
     if (_settingsScrollOffset > 0) {
-        u8g2_DrawBitmap(&u8g2, 118, 16, 1, 8, arrow_up);
+        u8g2_DrawBitmap(&u8g2, 118, 20, 1, 8, arrow_up);
     }
     if (_settingsScrollOffset + visibleLines < SETTINGS_COUNT) {
-        u8g2_DrawBitmap(&u8g2, 118, 54, 1, 8, arrow_down);
+        u8g2_DrawBitmap(&u8g2, 118, 50, 1, 8, arrow_down);
     }
 }
 
@@ -825,25 +828,20 @@ void UIHandler::btnSettings(UIButton btn) {
         break;
     case UI_BTN_OK:
         switch (_settingsSelected) {
-        case 0: // Callsign
-            _state = UI_STATE_SET_CALLSIGN;
-            _editCharPos = 0;
-            strncpy(_editCallsign, _callsign, UI_CALLSIGN_MAX - 1);
-            break;
-        case 1: // RICs
+        case 0: // RICs
             _state = UI_STATE_SET_RICS;
             _ricSelected = 0;
             _ricScrollOffset = 0;
             break;
-        case 2: // Erase messages
+        case 1: // Erase messages
             _state = UI_STATE_CONFIRM_ERASE;
             _confirmYes = false;
             break;
-        case 3: // Factory reset
+        case 2: // Factory reset
             _state = UI_STATE_CONFIRM_FACTORY;
             _confirmYes = false;
             break;
-        case 4: // About
+        case 3: // About
             _state = UI_STATE_ABOUT;
             break;
         }
@@ -854,71 +852,18 @@ void UIHandler::btnSettings(UIButton btn) {
 }
 
 // ============================================================
-// SET_CALLSIGN state
+// SET_CALLSIGN state (removed — edit via web UI only)
 // ============================================================
 
 void UIHandler::drawSetCallsign() {
     createMenuBar(&u8g2, "Callsign");
-
-    // Draw callsign with cursor (large font, vertically centered)
-    u8g2_SetFont(&u8g2, u8g2_font_inb16_mf);
-    int x = 0;
-    int baseline = 46;
-    int boxTop = 32;
-    int boxHeight = 20;
-    for (int i = 0; i < UI_CALLSIGN_MAX - 1 && _editCallsign[i]; i++) {
-        char c[2] = {_editCallsign[i], 0};
-        if (i == _editCharPos) {
-            u8g2_DrawBox(&u8g2, x, boxTop, 12, boxHeight);
-            u8g2_SetDrawColor(&u8g2, 0);
-            u8g2_DrawStr(&u8g2, x, baseline, c);
-            u8g2_SetDrawColor(&u8g2, 1);
-        } else {
-            u8g2_DrawStr(&u8g2, x, baseline, c);
-        }
-        x += 12;
-    }
-    // Cursor at end position (append mode)
-    if (_editCharPos >= (int)strlen(_editCallsign)) {
-        u8g2_DrawBox(&u8g2, x, boxTop, 12, boxHeight);
-    }
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    u8g2_DrawStr(&u8g2, 0, 30, "Edit via web UI");
 }
 
 void UIHandler::btnSetCallsign(UIButton btn) {
-    int len = strlen(_editCallsign);
-    switch (btn) {
-    case UI_BTN_UP: {
-        char *c = &_editCallsign[_editCharPos];
-        if (*c == 0) *c = 'A';
-        else if (*c == 'Z') *c = '0';
-        else if (*c == '9') *c = ' ';
-        else if (*c == ' ') *c = 'A';
-        else (*c)++;
-        break;
-    }
-    case UI_BTN_DOWN: {
-        char *c = &_editCallsign[_editCharPos];
-        if (*c == 0) *c = 'A';
-        else if (*c == 'A') *c = ' ';
-        else if (*c == ' ') *c = '9';
-        else if (*c == '0') *c = 'Z';
-        else (*c)--;
-        break;
-    }
-    case UI_BTN_OK:
-        _editCharPos++;
-        if (_editCharPos >= UI_CALLSIGN_MAX - 1) {
-            // Done editing — save
-            _editCharPos = UI_CALLSIGN_MAX - 2;
-        }
-        if (_editCallsign[_editCharPos] == 0 && _editCharPos >= len) {
-            // Reached end — save and exit
-            _pendingAction = UI_ACTION_CALLSIGN_CHANGED;
-            _state = UI_STATE_SETTINGS;
-        }
-        break;
-    default:
-        break;
+    if (btn != UI_BTN_NONE) {
+        _state = UI_STATE_SETTINGS;
     }
 }
 
@@ -945,10 +890,11 @@ void UIHandler::drawSetRics() {
     u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
     for (int i = 0; i < visibleLines && (_ricScrollOffset + i) < _ricCount; i++) {
         int idx = _ricScrollOffset + i;
+        if (idx < 0 || idx >= 32) continue; // bounds check
         int y = 28 + i * LINE_HEIGHT;
 
         if (idx == _ricSelected) {
-            u8g2_DrawBox(&u8g2, 0, y - 12, 128, LINE_HEIGHT);
+            u8g2_DrawBox(&u8g2, 0, y - 12, 110, LINE_HEIGHT);
             u8g2_SetDrawColor(&u8g2, 0);
         }
 
@@ -975,10 +921,10 @@ void UIHandler::drawSetRics() {
 
     // Scroll indicators
     if (_ricScrollOffset > 0) {
-        u8g2_DrawBitmap(&u8g2, 118, 16, 1, 8, arrow_up);
+        u8g2_DrawBitmap(&u8g2, 118, 20, 1, 8, arrow_up);
     }
     if (_ricScrollOffset + visibleLines < _ricCount) {
-        u8g2_DrawBitmap(&u8g2, 118, 54, 1, 8, arrow_down);
+        u8g2_DrawBitmap(&u8g2, 118, 50, 1, 8, arrow_down);
     }
 }
 
@@ -996,7 +942,7 @@ void UIHandler::btnSetRics(UIButton btn) {
         break;
     case UI_BTN_OK:
         // Toggle enabled state
-        if (_ricSelected >= 0 && _ricSelected < _ricCount) {
+        if (_ricSelected >= 0 && _ricSelected < _ricCount && _ricSelected < 32) {
             _rics[_ricSelected].enabled = !_rics[_ricSelected].enabled;
             _pendingAction = UI_ACTION_RIC_TOGGLED;
             _pendingMsgIndex = _ricSelected;
