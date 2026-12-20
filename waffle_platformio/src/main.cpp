@@ -684,6 +684,67 @@ void vUITask(void *pvParameters) {
     }
 }
 
+// Process an incoming POCSAG message — shared by radio task and SIM_MSG
+// serial command. Returns true if the address matched a configured RIC.
+// Uses the global `message` buffer for the text (caller must populate it).
+static bool processIncomingMessage(int addr, int rssi) {
+    address = addr;
+    RSSI = rssi;
+    newRSSI = true;
+
+    ESP_LOGI(TAG_RADIO, "Msg from %d (RSSI %d): %s", address, RSSI, message);
+
+    if (address == XTIME_ADDRESS) {
+        setTime(message);
+    }
+
+    for (int i = 0; i < MAX_RICS; i++) {
+        if (rics[i].address == address && rics[i].address != -1) {
+            ESP_LOGI(TAG_RADIO, "Address matched slot %d (en=%d no=%d, '%s')",
+                     i, rics[i].enabled, rics[i].notify, rics[i].comment);
+
+            if (!rics[i].enabled) {
+                ESP_LOGI(TAG_RADIO, "RIC disabled, ignoring message");
+                return true; // matched but disabled
+            }
+
+            snprintf(fullMessage, sizeof(fullMessage), "%d: %.500s", address, message);
+
+            // Store message with read=0 (unread)
+            {
+                FILE *f = fopen("/spiffs/messages.csv", "a");
+                if (f != NULL) {
+                    fprintf(f, "0,%d,%d,%s\n", address, RSSI, message);
+                    fclose(f);
+                }
+            }
+
+            // Push message event to web tool
+            {
+                char evtBuf[384];
+                int evtLen = snprintf(evtBuf, sizeof(evtBuf),
+                    "EVT:MSG,%d,%d,%.31s,%.300s\n",
+                    address, RSSI, rics[i].comment, message);
+                serialWrite(evtBuf, evtLen);
+            }
+
+            // Trigger notifications if enabled for this RIC
+            if (rics[i].notify) {
+                newMessage = true;
+                notifyMask = 0;
+                if (rics[i].notifyVibrate) notifyMask |= NOTIFY_VIBRATE;
+                if (rics[i].notifyBuzzer)  notifyMask |= NOTIFY_BUZZER;
+                if (rics[i].notifyFlash)   notifyMask |= NOTIFY_FLASH;
+            }
+
+            // Refresh message list so the new message appears
+            loadMessageSummaries();
+            return true;
+        }
+    }
+    return false; // no matching RIC
+}
+
 void vRadioTask(void *pvParameters) {
     bool wdtSubscribed = (esp_task_wdt_add(NULL) == ESP_OK);
     if (!wdtSubscribed) {
@@ -719,59 +780,7 @@ void vRadioTask(void *pvParameters) {
             int len  = sxradio.readMessage((uint8_t *)message, sizeof(message) - 1, &addr);
             if (len > 0) {
                 message[len] = 0;
-                address      = addr;
-                RSSI         = sxradio.getRSSI();
-                newRSSI      = true;
-
-                ESP_LOGI(TAG_RADIO, "Msg from %d (RSSI %d): %s", address, RSSI, message);
-
-                if (address == XTIME_ADDRESS) {
-                    setTime(message);
-                }
-
-                for (int i = 0; i < MAX_RICS; i++) {
-                    if (rics[i].address == address && rics[i].address != -1) {
-                        ESP_LOGI(TAG_RADIO, "Address matched slot %d (en=%d no=%d, '%s')",
-                                 i, rics[i].enabled, rics[i].notify, rics[i].comment);
-
-                        // Only store if this RIC is enabled
-                        if (!rics[i].enabled) {
-                            ESP_LOGI(TAG_RADIO, "RIC disabled, ignoring message");
-                            break;
-                        }
-
-                        snprintf(fullMessage, sizeof(fullMessage), "%d: %.500s", address, message);
-
-                        // Store message with read=0 (unread)
-                        // Format: read,address,rssi,message
-                        {
-                            FILE *f = fopen("/spiffs/messages.csv", "a");
-                            if (f != NULL) {
-                                fprintf(f, "0,%d,%d,%s\n", address, RSSI, message);
-                                fclose(f);
-                            }
-                        }
-
-                        // Push message event to web tool
-                        {
-                            char evtBuf[384];
-                            int evtLen = snprintf(evtBuf, sizeof(evtBuf),
-                                "EVT:MSG,%d,%d,%.31s,%.300s\n",
-                                address, RSSI, rics[i].comment, message);
-                            serialWrite(evtBuf, evtLen);
-                        }
-
-                        // Trigger notifications if enabled for this RIC
-                        if (rics[i].notify) {
-                            newMessage = true;
-                            notifyMask = 0;
-                            if (rics[i].notifyVibrate) notifyMask |= NOTIFY_VIBRATE;
-                            if (rics[i].notifyBuzzer)  notifyMask |= NOTIFY_BUZZER;
-                            if (rics[i].notifyFlash)   notifyMask |= NOTIFY_FLASH;
-                        }
-                        break;
-                    }
-                }
+                processIncomingMessage(addr, sxradio.getRSSI());
             }
         }
 
@@ -1246,6 +1255,36 @@ static void serialHandleCommand(const char *cmd) {
     } else if (strncmp(cmd, "BTN_DOWN", 8) == 0) {
         btnDownPending = true;
         serialWrite("OK:BTN_DOWN\n", 12);
+    } else if (strncmp(cmd, "SIM_MSG ", 8) == 0) {
+        // Simulate message reception: SIM_MSG <ric> <rssi> <text>
+        // Injects a fake message through the same path as the radio task.
+        const char *p = cmd + 8;
+        int simRic = atoi(p);
+        const char *sp1 = strchr(p, ' ');
+        if (sp1 == NULL) {
+            serialWrite("ERR:Usage: SIM_MSG <ric> <rssi> <text>\n", 36);
+            return;
+        }
+        int simRssi = atoi(sp1 + 1);
+        const char *sp2 = strchr(sp1 + 1, ' ');
+        if (sp2 == NULL) {
+            serialWrite("ERR:Usage: SIM_MSG <ric> <rssi> <text>\n", 36);
+            return;
+        }
+        const char *simText = sp2 + 1;
+
+        // Copy into the global message buffer (same as radio task)
+        strncpy(message, simText, sizeof(message) - 1);
+        message[sizeof(message) - 1] = 0;
+
+        ESP_LOGI(TAG_MAIN, "SIM_MSG: ric=%d rssi=%d text='%.40s'", simRic, simRssi, message);
+
+        bool matched = processIncomingMessage(simRic, simRssi);
+        if (matched) {
+            serialWrite("OK:Simulated\n", 13);
+        } else {
+            serialWrite("ERR:RIC not configured\n", 23);
+        }
     } else {
         serialWrite("ERR:Unknown command\n", 20);
     }

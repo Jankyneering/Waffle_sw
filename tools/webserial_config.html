@@ -272,7 +272,7 @@
             <div class="tab-nav">
                 <button class="tab-btn active" data-tab="live">📺 Live</button>
                 <button class="tab-btn" data-tab="settings">⚙️ Settings</button>
-                <button class="tab-btn" data-tab="console">📋 Console</button>
+                <button class="tab-btn" data-tab="console">🐛 Debug</button>
             </div>
 
             <!-- === LIVE TAB === -->
@@ -361,6 +361,32 @@
 
             <!-- === CONSOLE TAB === -->
             <div id="tab-console" class="tab-panel">
+                <div class="card">
+                    <h2>📡 Message Simulator</h2>
+                    <p style="color:#aaa; font-size:0.85em; margin-bottom:12px;">
+                        Inject a fake POCSAG message through the same code path as radio reception.
+                        Tests RIC matching, storage, notifications, and popup — no radio needed.
+                    </p>
+                    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:flex-end;">
+                        <div>
+                            <label style="font-size:0.8em; color:#aaa;">RIC Address</label><br>
+                            <input type="number" id="simRic" value="6205009" style="width:120px;">
+                        </div>
+                        <div>
+                            <label style="font-size:0.8em; color:#aaa;">RSSI (dBm)</label><br>
+                            <input type="number" id="simRssi" value="-69" style="width:80px;">
+                        </div>
+                        <div style="flex:1; min-width:200px;">
+                            <label style="font-size:0.8em; color:#aaa;">Message Text</label><br>
+                            <input type="text" id="simText" value="Hello from simulator!" style="width:100%;" maxlength="200">
+                        </div>
+                        <button id="btnSimMsg" class="primary">▶ Simulate</button>
+                    </div>
+                    <div style="margin-top:8px; font-size:0.8em; color:#666;">
+                        Tip: configure the RIC in Settings first, enable Notify + Buzzer/Flash to test alerts.
+                    </div>
+                </div>
+
                 <div class="card">
                     <h2>Console</h2>
                     <div id="log"></div>
@@ -992,6 +1018,16 @@
         // Screen mirroring
         $('btnCapture').addEventListener('click', () => sendCommand('SCREEN_CAPTURE'));
         $('btnSplash').addEventListener('click', () => sendCommand('SPLASH'));
+
+        // Message simulator
+        $('btnSimMsg').addEventListener('click', () => {
+            const ric = parseInt($('simRic').value) || 0;
+            const rssi = parseInt($('simRssi').value) || -69;
+            const text = $('simText').value || 'Test message';
+            if (!ric) { showStatus('Enter a RIC address', true); return; }
+            sendCommand(`SIM_MSG ${ric} ${rssi} ${text}`);
+            log(`>>> Simulating message on RIC ${ric} (RSSI ${rssi}): "${text}"`);
+        });
 
         // Virtual buttons
         $('vBtnUp').addEventListener('click', () => sendCommand('BTN_UP'));
