@@ -92,6 +92,13 @@ static void loadMessageSummaries();
 static void loadRicSummaries();
 static const char *TAG_SPIFFS = "[SPIFFS    ]";
 
+// Static buffer for message file read/write operations (16KB in BSS, not stack).
+// Task stacks are heap-allocated on ESP32-S3 — a 16KB stack array overflows
+// the stack and corrupts adjacent heap metadata (TLSF assert on next malloc).
+#define MSG_LINES_MAX 64
+#define MSG_LINE_LEN 256
+static char msgLines[MSG_LINES_MAX][MSG_LINE_LEN];
+
 #ifdef SSD1306
 UIHandler uiHandler(PIN_SDA, PIN_SCL);
 #endif
@@ -409,15 +416,14 @@ static void handleUIActions() {
         int readState = (action == UI_ACTION_MARK_READ) ? 1 : 0;
         FILE *f = fopen("/spiffs/messages.csv", "r");
         if (f != NULL) {
-            char lines[64][256];
             int count = 0;
-            while (count < 64 && fgets(lines[count], sizeof(lines[count]), f)) count++;
+            while (count < 64 && fgets(msgLines[count], sizeof(msgLines[count]), f)) count++;
             fclose(f);
             if (msgIndex >= 0 && msgIndex < count) {
-                lines[msgIndex][0] = readState ? '1' : '0';
+                msgLines[msgIndex][0] = readState ? '1' : '0';
                 FILE *out = fopen("/spiffs/messages.csv", "w");
                 if (out != NULL) {
-                    for (int i = 0; i < count; i++) fputs(lines[i], out);
+                    for (int i = 0; i < count; i++) fputs(msgLines[i], out);
                     fclose(out);
                 }
             }
@@ -429,14 +435,13 @@ static void handleUIActions() {
     case UI_ACTION_DELETE_MSG: {
         FILE *f = fopen("/spiffs/messages.csv", "r");
         if (f != NULL) {
-            char lines[64][256];
             int count = 0;
-            while (count < 64 && fgets(lines[count], sizeof(lines[count]), f)) count++;
+            while (count < 64 && fgets(msgLines[count], sizeof(msgLines[count]), f)) count++;
             fclose(f);
             FILE *out = fopen("/spiffs/messages.csv", "w");
             if (out != NULL) {
                 for (int i = 0; i < count; i++) {
-                    if (i != msgIndex) fputs(lines[i], out);
+                    if (i != msgIndex) fputs(msgLines[i], out);
                 }
                 fclose(out);
             }
@@ -773,6 +778,11 @@ static void IRAM_ATTR gpio_isr_handler(void *arg) {
 #define SERIAL_CMD_MAX 512
 static char cmdBuf[SERIAL_CMD_MAX];
 
+// Static buffer for message file read/write operations.
+// NOT on stack — 64*256 = 16KB would overflow task stacks (which are
+// heap-allocated on ESP32-S3, causing heap corruption when overflowed).
+// These operations are non-reentrant (single UI task + single serial task
+// never run them simultaneously), so a shared static buffer is safe.
 // Serial output helper: writes to stdout (routes to USB-JTAG on S3 Mini,
 // UART0/CP2102 on TTGO). Thread-safe via mutex when available.
 static void serialWrite(const char *data, size_t len) {
@@ -1041,9 +1051,8 @@ static void serialHandleCommand(const char *cmd) {
             return;
         }
         // Read all lines, write back except target
-        char lines[64][256];
         int count = 0;
-        while (count < 64 && fgets(lines[count], sizeof(lines[count]), f)) {
+        while (count < 64 && fgets(msgLines[count], sizeof(msgLines[count]), f)) {
             count++;
         }
         fclose(f);
@@ -1052,7 +1061,7 @@ static void serialHandleCommand(const char *cmd) {
         if (out != NULL) {
             for (int i = 0; i < count; i++) {
                 if (i != targetIdx) {
-                    fputs(lines[i], out);
+                    fputs(msgLines[i], out);
                 }
             }
             fclose(out);
@@ -1071,20 +1080,19 @@ static void serialHandleCommand(const char *cmd) {
             serialWrite("ERR:No messages\n", 16);
             return;
         }
-        char lines[64][256];
         int count = 0;
-        while (count < 64 && fgets(lines[count], sizeof(lines[count]), f)) {
+        while (count < 64 && fgets(msgLines[count], sizeof(msgLines[count]), f)) {
             count++;
         }
         fclose(f);
 
         if (targetIdx >= 0 && targetIdx < count) {
             // Update read flag (first char of line)
-            lines[targetIdx][0] = readState ? '1' : '0';
+            msgLines[targetIdx][0] = readState ? '1' : '0';
             FILE *out = fopen("/spiffs/messages.csv", "w");
             if (out != NULL) {
                 for (int i = 0; i < count; i++) {
-                    fputs(lines[i], out);
+                    fputs(msgLines[i], out);
                 }
                 fclose(out);
                 serialWrite("OK:Message updated\n", 19);

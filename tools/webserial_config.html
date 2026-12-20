@@ -387,10 +387,76 @@
         const SCREEN_H = 64;
         const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+        // ANSI escape code → HTML color mapping (ESP-IDF standard colors)
+        const ANSI_COLORS = {
+            '30': '#000000', '31': '#ff5555', '32': '#55ff55', '33': '#ffff55',
+            '34': '#5555ff', '35': '#ff55ff', '36': '#55ffff', '37': '#ffffff',
+            '90': '#555555', '91': '#ff5555', '92': '#55ff55', '93': '#ffff55',
+            '94': '#5555ff', '95': '#ff55ff', '96': '#55ffff', '97': '#ffffff',
+        };
+
+        // Convert ANSI escape sequences to HTML spans.
+        // Handles: \x1b[0;32m (green), \x1b[1;31m (bold red), \x1b[0m (reset)
+        function ansiToHtml(text) {
+            // First escape HTML entities
+            let html = text.replace(/[&<>"']/g, c => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            }[c]));
+
+            // Replace ANSI codes with span tags
+            let result = '';
+            let currentColor = null;
+            let currentBold = false;
+            const regex = /\x1b\[([0-9;]*)m/g;
+            let lastIndex = 0;
+            let match;
+
+            while ((match = regex.exec(html)) !== null) {
+                // Add text before this escape code
+                const before = html.substring(lastIndex, match.index);
+                if (before) {
+                    result += wrapAnsi(before, currentColor, currentBold);
+                }
+
+                // Parse the escape code
+                const codes = match[1].split(';').filter(c => c !== '');
+                if (codes.length === 0 || codes[0] === '0') {
+                    // Reset
+                    currentColor = null;
+                    currentBold = false;
+                } else {
+                    for (const code of codes) {
+                        if (code === '1') currentBold = true;
+                        else if (code === '22') currentBold = false;
+                        else if (ANSI_COLORS[code]) currentColor = ANSI_COLORS[code];
+                        else if (code === '39') currentColor = null;
+                    }
+                }
+                lastIndex = regex.lastIndex;
+            }
+
+            // Add remaining text
+            const remaining = html.substring(lastIndex);
+            if (remaining) {
+                result += wrapAnsi(remaining, currentColor, currentBold);
+            }
+
+            return result;
+        }
+
+        function wrapAnsi(text, color, bold) {
+            if (!color && !bold) return text;
+            const styles = [];
+            if (color) styles.push(`color:${color}`);
+            if (bold) styles.push('font-weight:bold');
+            return `<span style="${styles.join(';')}">${text}</span>`;
+        }
+
         function log(msg) {
             const el = $('log');
-            el.textContent += msg + '\n';
-            el.scrollTop = el.scrollHeight;
+            const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 10;
+            el.insertAdjacentHTML('beforeend', ansiToHtml(msg) + '\n');
+            if (atBottom) el.scrollTop = el.scrollHeight;
         }
 
         function showStatus(msg, isError) {
