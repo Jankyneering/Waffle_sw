@@ -50,9 +50,13 @@ static volatile bool displayReady   = false;
 // without interleaving bytes with the serial command task
 static SemaphoreHandle_t serialMutex = NULL;
 
+#define MAX_RICS 32
+#define RIC_COMMENT_MAX 32
+
 char CALLSIGN[32] = "N0CALL";
 int XTIME_ADDRESS = 208;
-int ADDRESSES[10][2];
+int ADDRESSES[MAX_RICS][2];
+char ADDRESS_COMMENTS[MAX_RICS][RIC_COMMENT_MAX];
 
 static const UBaseType_t UITaskPriority    = 2;
 static const UBaseType_t RadioTaskPriority = 3;
@@ -90,7 +94,14 @@ esp_vfs_spiffs_conf_t spiffsConfig = {
     .format_if_mount_failed = true,
 };
 
-void readConfig(char *_CALLSIGN, int *_XTIME_ADDRESS, int (*_ADDRESSES)[2]) {
+void readConfig() {
+    // Initialize defaults
+    memset(ADDRESS_COMMENTS, 0, sizeof(ADDRESS_COMMENTS));
+    for (int i = 0; i < MAX_RICS; i++) {
+        ADDRESSES[i][0] = -1;
+        ADDRESSES[i][1] = -1;
+    }
+
     FILE *f = fopen("/spiffs/config.json", "r");
     if (f == NULL) {
         ESP_LOGE(TAG_SPIFFS, "Failed to open config.json for reading");
@@ -123,18 +134,14 @@ void readConfig(char *_CALLSIGN, int *_XTIME_ADDRESS, int (*_ADDRESSES)[2]) {
     cJSON *callsign = cJSON_GetObjectItem(root, "CALLSIGN");
     if (callsign != NULL && cJSON_IsString(callsign)) {
         ESP_LOGI(TAG_SPIFFS, "CALLSIGN: %s", callsign->valuestring);
-        strncpy(_CALLSIGN, callsign->valuestring, 31);
-        _CALLSIGN[31] = 0;
-    } else {
-        ESP_LOGE(TAG_SPIFFS, "CALLSIGN not found in config.json");
+        strncpy(CALLSIGN, callsign->valuestring, 31);
+        CALLSIGN[31] = 0;
     }
 
     cJSON *xtime_address = cJSON_GetObjectItem(root, "XTIME_ADDRESS");
     if (xtime_address != NULL && cJSON_IsNumber(xtime_address)) {
         ESP_LOGI(TAG_SPIFFS, "XTIME_ADDRESS: %d", xtime_address->valueint);
-        *_XTIME_ADDRESS = xtime_address->valueint;
-    } else {
-        ESP_LOGE(TAG_SPIFFS, "XTIME_ADDRESS not found in config.json");
+        XTIME_ADDRESS = xtime_address->valueint;
     }
 
     cJSON *addresses = cJSON_GetObjectItem(root, "ADDRESSES");
@@ -142,26 +149,21 @@ void readConfig(char *_CALLSIGN, int *_XTIME_ADDRESS, int (*_ADDRESSES)[2]) {
         cJSON *addr = NULL;
         int i       = 0;
         cJSON_ArrayForEach(addr, addresses) {
-            if (i >= 10) break;
+            if (i >= MAX_RICS) break;
             cJSON *a0 = cJSON_GetArrayItem(addr, 0);
             cJSON *a1 = cJSON_GetArrayItem(addr, 1);
+            cJSON *a2 = cJSON_GetArrayItem(addr, 2); // optional comment
             if (a0 != NULL && a1 != NULL) {
-                _ADDRESSES[i][0] = a0->valueint;
-                _ADDRESSES[i][1] = a1->valueint;
-                ESP_LOGI(TAG_SPIFFS, "Address[%d]: %d, %d", i, a0->valueint, a1->valueint);
+                ADDRESSES[i][0] = a0->valueint;
+                ADDRESSES[i][1] = a1->valueint;
+                if (a2 != NULL && cJSON_IsString(a2)) {
+                    strncpy(ADDRESS_COMMENTS[i], a2->valuestring, RIC_COMMENT_MAX - 1);
+                    ADDRESS_COMMENTS[i][RIC_COMMENT_MAX - 1] = 0;
+                }
+                ESP_LOGI(TAG_SPIFFS, "RIC[%d]: %d, prio=%d, '%s'",
+                         i, a0->valueint, a1->valueint, ADDRESS_COMMENTS[i]);
                 i++;
             }
-        }
-        // Fill remaining slots with -1
-        for (; i < 10; i++) {
-            _ADDRESSES[i][0] = -1;
-            _ADDRESSES[i][1] = -1;
-        }
-    } else {
-        ESP_LOGE(TAG_SPIFFS, "ADDRESSES not found in config.json");
-        for (int i = 0; i < 10; i++) {
-            _ADDRESSES[i][0] = -1;
-            _ADDRESSES[i][1] = -1;
         }
     }
 
@@ -357,17 +359,20 @@ void vRadioTask(void *pvParameters) {
                     setTime(message);
                 }
 
-                for (int i = 0; i < 10; i++) {
+                for (int i = 0; i < MAX_RICS; i++) {
                     if (ADDRESSES[i][0] == address && ADDRESSES[i][0] != -1) {
-                        ESP_LOGI(TAG_RADIO, "Address matched slot %d (priority %d)", i, ADDRESSES[i][1]);
+                        ESP_LOGI(TAG_RADIO, "Address matched slot %d (priority %d, '%s')",
+                                 i, ADDRESSES[i][1], ADDRESS_COMMENTS[i]);
                         snprintf(fullMessage, sizeof(fullMessage), "%d: %s", address, message);
                         newMessage = true;
 
                         // Push message event to web tool (if connected)
+                        // Format: EVT:MSG,<ric>,<rssi>,<comment>,<text>
                         {
-                            char evtBuf[320];
+                            char evtBuf[384];
                             int evtLen = snprintf(evtBuf, sizeof(evtBuf),
-                                "EVT:MSG,%d,%d,%s\n", address, RSSI, message);
+                                "EVT:MSG,%d,%d,%s,%s\n",
+                                address, RSSI, ADDRESS_COMMENTS[i], message);
                             serialWrite(evtBuf, evtLen);
                         }
 
@@ -431,11 +436,12 @@ static void saveConfig() {
     cJSON_AddNumberToObject(root, "XTIME_ADDRESS", XTIME_ADDRESS);
 
     cJSON *addrs = cJSON_CreateArray();
-    for (int i = 0; i < 10; i++) {
-        cJSON *pair = cJSON_CreateArray();
-        cJSON_AddItemToArray(pair, cJSON_CreateNumber(ADDRESSES[i][0]));
-        cJSON_AddItemToArray(pair, cJSON_CreateNumber(ADDRESSES[i][1]));
-        cJSON_AddItemToArray(addrs, pair);
+    for (int i = 0; i < MAX_RICS; i++) {
+        cJSON *entry = cJSON_CreateArray();
+        cJSON_AddItemToArray(entry, cJSON_CreateNumber(ADDRESSES[i][0]));
+        cJSON_AddItemToArray(entry, cJSON_CreateNumber(ADDRESSES[i][1]));
+        cJSON_AddItemToArray(entry, cJSON_CreateString(ADDRESS_COMMENTS[i]));
+        cJSON_AddItemToArray(addrs, entry);
     }
     cJSON_AddItemToObject(root, "ADDRESSES", addrs);
 
@@ -460,11 +466,12 @@ static void serialSendConfig() {
     cJSON_AddNumberToObject(root, "OFFSET", OFFSET);
 
     cJSON *addrs = cJSON_CreateArray();
-    for (int i = 0; i < 10; i++) {
-        cJSON *pair = cJSON_CreateArray();
-        cJSON_AddItemToArray(pair, cJSON_CreateNumber(ADDRESSES[i][0]));
-        cJSON_AddItemToArray(pair, cJSON_CreateNumber(ADDRESSES[i][1]));
-        cJSON_AddItemToArray(addrs, pair);
+    for (int i = 0; i < MAX_RICS; i++) {
+        cJSON *entry = cJSON_CreateArray();
+        cJSON_AddItemToArray(entry, cJSON_CreateNumber(ADDRESSES[i][0]));
+        cJSON_AddItemToArray(entry, cJSON_CreateNumber(ADDRESSES[i][1]));
+        cJSON_AddItemToArray(entry, cJSON_CreateString(ADDRESS_COMMENTS[i]));
+        cJSON_AddItemToArray(addrs, entry);
     }
     cJSON_AddItemToObject(root, "ADDRESSES", addrs);
 
@@ -507,18 +514,26 @@ static void serialHandleCommand(const char *cmd) {
             cJSON *addr = NULL;
             int i = 0;
             cJSON_ArrayForEach(addr, addrs) {
-                if (i >= 10) break;
+                if (i >= MAX_RICS) break;
                 cJSON *a0 = cJSON_GetArrayItem(addr, 0);
                 cJSON *a1 = cJSON_GetArrayItem(addr, 1);
+                cJSON *a2 = cJSON_GetArrayItem(addr, 2); // optional comment
                 if (a0 != NULL && a1 != NULL) {
                     ADDRESSES[i][0] = a0->valueint;
                     ADDRESSES[i][1] = a1->valueint;
+                    if (a2 != NULL && cJSON_IsString(a2)) {
+                        strncpy(ADDRESS_COMMENTS[i], a2->valuestring, RIC_COMMENT_MAX - 1);
+                        ADDRESS_COMMENTS[i][RIC_COMMENT_MAX - 1] = 0;
+                    } else {
+                        ADDRESS_COMMENTS[i][0] = 0;
+                    }
                     i++;
                 }
             }
-            for (; i < 10; i++) {
+            for (; i < MAX_RICS; i++) {
                 ADDRESSES[i][0] = -1;
                 ADDRESSES[i][1] = -1;
+                ADDRESS_COMMENTS[i][0] = 0;
             }
         }
 
@@ -640,7 +655,7 @@ void app_main() {
     ESP_LOGI(TAG_MAIN, "Serial task started early");
 
     esp_vfs_spiffs_register(&spiffsConfig);
-    readConfig(CALLSIGN, &XTIME_ADDRESS, ADDRESSES);
+    readConfig();
     dumpMessages();
 
 #if defined(S3MINI) && defined(ST7567)
