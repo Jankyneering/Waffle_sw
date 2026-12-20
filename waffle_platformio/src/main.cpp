@@ -1072,6 +1072,8 @@ static int scanForKnownNetworks() {
     wifiState = WIFI_STATE_SCANNING;
 
     esp_wifi_set_mode(WIFI_MODE_STA);
+    // Re-assert low TX power before start (phy_init calibration spike)
+    esp_wifi_set_max_tx_power(32); // 8dBm
     esp_err_t err = esp_wifi_start();
     if (err != ESP_OK && err != ESP_ERR_WIFI_CONN) {
         ESP_LOGE(TAG_WIFI, "WiFi start failed: %d", err);
@@ -1215,13 +1217,45 @@ void vWifiTask(void *pvParameters) {
     }
     esp_netif_create_default_wifi_sta();
 
+    // Custom WiFi init config — reduced buffers to lower RAM usage and
+    // current draw ( prevents brownout on Lolin S3 Mini's small LDO)
     wifi_init_config_t initConfig = WIFI_INIT_CONFIG_DEFAULT();
+    initConfig.static_rx_buf_num = 4;       // default: 10
+    initConfig.dynamic_rx_buf_num = 8;      // default: 32
+    initConfig.static_tx_buf_num = 1;       // default: 2
+    initConfig.dynamic_tx_buf_num = 8;      // default: 32
+    initConfig.rx_mgmt_buf_num = 2;         // default: 5
+    initConfig.rx_mgmt_buf_type = 0;        // static (default: dynamic=1)
+    initConfig.rx_ba_win = 2;               // default: 6
+    initConfig.tcp_tx_win = 2920;           // default: 5760
+    initConfig.tcp_rx_win = 2920;           // default: 5760
+    initConfig.tcp_tx_buf_num = 2;          // default: 6
+    initConfig.tcp_rx_buf_num = 2;          // default: 6
+    initConfig.udp_mbox_num = 2;            // default: 6
+    initConfig.tcp_mbox_num = 2;            // default: 6
+
     ret = esp_wifi_init(&initConfig);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG_WIFI, "WiFi init failed: %d", ret);
         vTaskDelete(NULL);
         return;
     }
+
+    // Reduce TX power to prevent brownout during phy_init/calibration.
+    // Units are 0.25dBm: 32 = 8dBm (default max is 80 = 20dBm).
+    // 8dBm is sufficient for short-range AP communication and draws
+    // significantly less current than the 20dBm default.
+    ret = esp_wifi_set_max_tx_power(32); // 8dBm
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG_WIFI, "Failed to set TX power: %d", ret);
+    } else {
+        int8_t actualPower = 0;
+        esp_wifi_get_max_tx_power(&actualPower);
+        ESP_LOGI(TAG_WIFI, "TX power set to %d (%.2fdBm)", actualPower, actualPower * 0.25f);
+    }
+
+    // Enable modem power save (DTIM-based sleep between beacons)
+    esp_wifi_set_ps(WIFI_PS_MAX_MODEM);
 
     esp_event_handler_instance_register(WIFI_EVENT,
         ESP_EVENT_ANY_ID, &wifiEventHandler, NULL, NULL);
@@ -1239,8 +1273,10 @@ void vWifiTask(void *pvParameters) {
     loadDapnetLastFetch();
     ESP_LOGI(TAG_WIFI, "Last DAPNET fetch: %ld", (long)lastDapnetFetch);
 
-    // Initial delay before first check (let system stabilize)
-    vTaskDelay(pdMS_TO_TICKS(10000));
+    // Initial delay before first check (let system stabilize and caps charge).
+    // 30 seconds gives the LDO time to recover from display/radio init current.
+    ESP_LOGI(TAG_WIFI, "Waiting 30s before first WiFi cycle...");
+    vTaskDelay(pdMS_TO_TICKS(30000));
 
     for (;;) {
         if (!WIFI_ENABLED) {
@@ -1251,6 +1287,13 @@ void vWifiTask(void *pvParameters) {
         }
 
         ESP_LOGI(TAG_WIFI, "Starting WiFi check cycle...");
+
+        // Turn off backlight during WiFi operation to reduce current draw.
+        // The display backlight can draw 20-50mA which contributes to brownout.
+        bool backlightWasOn = uiHandler.getBacklightState();
+        if (backlightWasOn) {
+            uiHandler.backlight(0);
+        }
 
         // Scan for known networks
         int netIdx = scanForKnownNetworks();
@@ -1273,6 +1316,11 @@ void vWifiTask(void *pvParameters) {
             // No known networks found — stop WiFi to save power
             ESP_LOGI(TAG_WIFI, "No known networks in range");
             disconnectWiFi();
+        }
+
+        // Restore backlight after WiFi cycle
+        if (backlightWasOn) {
+            uiHandler.backlight(1);
         }
 
         // Sleep until next check interval
