@@ -88,8 +88,8 @@
 #define BCH_GENERATOR 0x769
 
 // === Direct mode state machine timeouts ===
-#define DIRECT_PREAMBLE_MIN_BITS  32   // Minimum alternating bits to confirm preamble
-#define DIRECT_SYNC_TIMEOUT_BITS  640  // Max bits to wait for sync after preamble
+#define DIRECT_PREAMBLE_MIN_BITS  32
+#define DIRECT_SYNC_TIMEOUT_BITS  64
 #define DIRECT_PREAMBLE_PATTERN1  0xAAAAAAAA
 #define DIRECT_PREAMBLE_PATTERN2  0x55555555
 
@@ -106,7 +106,8 @@ radioHandler::radioHandler(int pin_sck, int pin_miso, int pin_mosi, int pin_cs,
       _msgActive(false), _msgPriority(0), _bitBuffer(0), _bitCount(0),
       _bitWritePos(0), _bitReadPos(0), _bitsAvailable(0),
       _directState(DIRECT_STATE_HUNT_PREAMBLE),
-      _directShiftReg(0), _directBitCount(0), _directCodewordCount(0) {
+      _directShiftReg(0), _directBitCount(0), _directCodewordCount(0),
+      _directInvert(true), _directSyncCandidates(0) {
     memset(_msgBuffer, 0, sizeof(_msgBuffer));
     memset((void *)_bitBuf, 0, sizeof(_bitBuf));
     memset(_directCodewords, 0, sizeof(_directCodewords));
@@ -217,8 +218,8 @@ int radioHandler::configDirectMode() {
     // LNA: max gain with boost
     writeReg(SX1278_REG_LNA, 0x23);
 
-    // AGC auto, triggered by preamble detect; AFC off
-    writeReg(SX1278_REG_RXCONFIG, 0x0E);
+    // AGC auto with immediate receiver startup; AFC off
+    writeReg(SX1278_REG_RXCONFIG, 0x08);
     writeReg(SX1278_REG_RSSICONFIG, 0x02);
     writeReg(SX1278_REG_PREAMBLEDETECT, 0xAA);
 
@@ -352,6 +353,8 @@ int radioHandler::startRx() {
     _directShiftReg = 0;
     _directBitCount = 0;
     _directCodewordCount = 0;
+    _directInvert = true;
+    _directSyncCandidates = 0;
     _bitWritePos = 0;
     _bitReadPos = 0;
     _bitsAvailable = 0;
@@ -423,49 +426,62 @@ void radioHandler::processDirectBits() {
 
         switch (_directState) {
         case DIRECT_STATE_HUNT_PREAMBLE:
-            // Look for 32+ alternating bits (0xAAAAAAAA or 0x55555555)
             if (_directBitCount >= DIRECT_PREAMBLE_MIN_BITS) {
                 if (_directShiftReg == DIRECT_PREAMBLE_PATTERN1 ||
                     _directShiftReg == DIRECT_PREAMBLE_PATTERN2) {
+                    ESP_LOGI(_tag, "Preamble found: 0x%08lX", (unsigned long)_directShiftReg);
                     _directState = DIRECT_STATE_HUNT_SYNC;
                     _directBitCount = 0;
-                    // Keep the shift register — preamble continues
+                    _directSyncCandidates = 0;
                 } else if (_directBitCount > 64) {
-                    // Too many bits without finding preamble — reset
                     _directBitCount = 0;
                 }
             }
             break;
 
-        case DIRECT_STATE_HUNT_SYNC:
-            // Look for POCSAG batch sync word in the bitstream
-            if (_directBitCount >= 32 && _directShiftReg == POCSAG_BATCH_SYNC_INVERTED) {
-                ESP_LOGI(_tag, "Sync found! Reading codewords...");
+        case DIRECT_STATE_HUNT_SYNC: {
+            bool invertedSync = _directShiftReg == POCSAG_BATCH_SYNC_INVERTED;
+            bool normalSync = _directShiftReg == POCSAG_BATCH_SYNC;
+            bool alternating = _directShiftReg == DIRECT_PREAMBLE_PATTERN1 ||
+                               _directShiftReg == DIRECT_PREAMBLE_PATTERN2;
+
+            if (invertedSync || normalSync) {
+                _directInvert = invertedSync;
+                ESP_LOGI(_tag, "Sync found: 0x%08lX (%s), reading codewords...",
+                         (unsigned long)_directShiftReg, invertedSync ? "inverted" : "normal");
                 _directState = DIRECT_STATE_READ_CODEWORDS;
                 _directBitCount = 0;
                 _directShiftReg = 0;
                 _directCodewordCount = 0;
+                _directSyncCandidates = 0;
 
-                // Read RSSI now that we have signal
                 uint8_t rssiRaw = readReg(SX1278_REG_RSSIVALUE);
                 _lastRSSI = -(int)(rssiRaw / 2);
+            } else if (alternating) {
+                _directBitCount = 0;
+                _directSyncCandidates = 0;
             } else if (_directBitCount > DIRECT_SYNC_TIMEOUT_BITS) {
-                // Timeout — false preamble, go back to hunting
+                ESP_LOGW(_tag, "Sync timeout, last word: 0x%08lX", (unsigned long)_directShiftReg);
                 _directState = DIRECT_STATE_HUNT_PREAMBLE;
                 _directBitCount = 0;
                 _directShiftReg = 0;
+                _directSyncCandidates = 0;
+            } else if ((_directBitCount & 0x1F) == 0 && _directSyncCandidates < 2) {
+                ESP_LOGI(_tag, "Sync candidate at bit %d: 0x%08lX",
+                         _directBitCount, (unsigned long)_directShiftReg);
+                _directSyncCandidates++;
             }
             break;
+        }
 
         case DIRECT_STATE_READ_CODEWORDS:
             if (_directBitCount >= 32) {
-                _directCodewords[_directCodewordCount] = ~_directShiftReg;
+                _directCodewords[_directCodewordCount] = _directInvert ? ~_directShiftReg : _directShiftReg;
                 _directCodewordCount++;
                 _directBitCount = 0;
                 _directShiftReg = 0;
 
                 if (_directCodewordCount >= POCSAG_CODEWORDS_PER_BATCH) {
-                    // Full batch received — process all codewords
                     ESP_LOGI(_tag, "Batch complete: %d codewords, RSSI=%d",
                              _directCodewordCount, _lastRSSI);
                     for (int i = 0; i < POCSAG_CODEWORDS_PER_BATCH; i++) {
@@ -474,6 +490,7 @@ void radioHandler::processDirectBits() {
                     _directState = DIRECT_STATE_HUNT_SYNC;
                     _directCodewordCount = 0;
                     _directBitCount = 0;
+                    _directSyncCandidates = 0;
                 }
             }
             break;

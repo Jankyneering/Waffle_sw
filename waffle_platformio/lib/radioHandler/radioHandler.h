@@ -151,6 +151,8 @@ private:
     uint32_t _directShiftReg;
     int _directBitCount;
     int _directCodewordCount;
+    bool _directInvert;
+    uint8_t _directSyncCandidates;
     uint32_t _directCodewords[POCSAG_CODEWORDS_PER_BATCH];
 
     static void IRAM_ATTR dio1ClockIsr(void *arg);
