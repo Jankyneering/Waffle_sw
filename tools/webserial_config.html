@@ -133,6 +133,38 @@
         .tab-panel { display: none; }
         .tab-panel.active { display: block; }
 
+        /* Reboot overlay */
+        #rebootOverlay {
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(26, 26, 46, 0.95);
+            z-index: 2000;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            flex-direction: column;
+            gap: 20px;
+        }
+        #rebootOverlay.active { display: flex; }
+        .spinner {
+            width: 48px; height: 48px;
+            border: 4px solid #0f3460;
+            border-top-color: #ffd700;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        #rebootMessage {
+            color: #ffd700;
+            font-size: 1.2em;
+            text-align: center;
+        }
+        #rebootSubmessage {
+            color: #888;
+            font-size: 0.9em;
+            text-align: center;
+        }
+
         /* Screen mirroring */
         .screen-container {
             display: flex;
@@ -223,6 +255,13 @@
         </div>
 
         <div id="status"></div>
+
+        <!-- Reboot overlay -->
+        <div id="rebootOverlay">
+            <div class="spinner"></div>
+            <div id="rebootMessage">Waiting for device reboot...</div>
+            <div id="rebootSubmessage">The device is restarting. This usually takes 5-10 seconds.</div>
+        </div>
 
         <div id="configPanel" class="hidden">
             <!-- Tab navigation -->
@@ -331,6 +370,9 @@
         let filesPollActive = false;
         let seenMessages = new Set();
         let disconnecting = false;
+        let rebooting = false;
+        let rebootPortInfo = null;
+        let reconnectTimer = null;
 
         const $ = id => document.getElementById(id);
         const SCREEN_W = 128;
@@ -512,6 +554,14 @@
             if (disconnecting) return;
             disconnecting = true;
 
+            // Cancel any pending reconnect poll
+            if (reconnectTimer) {
+                clearInterval(reconnectTimer);
+                reconnectTimer = null;
+            }
+            rebooting = false;
+            $('rebootOverlay').classList.remove('active');
+
             // Cancel the pending read — this causes reader.read() to return
             // done:true or throw, which exits the startReading() loop.
             if (reader) {
@@ -529,6 +579,73 @@
             disconnecting = false;
             updateConnBadge(false);
             log('Disconnected');
+        }
+
+        // === Auto-reconnect after reboot ===
+        function startReconnectPoll() {
+            if (reconnectTimer) clearInterval(reconnectTimer);
+            let attempts = 0;
+            const maxAttempts = 15; // 30 seconds total (2s interval)
+
+            reconnectTimer = setInterval(async () => {
+                attempts++;
+                $('rebootSubmessage').textContent =
+                    `Waiting for device... (attempt ${attempts}/${maxAttempts})`;
+
+                if (attempts >= maxAttempts) {
+                    clearInterval(reconnectTimer);
+                    reconnectTimer = null;
+                    rebooting = false;
+                    $('rebootOverlay').classList.remove('active');
+                    showStatus('Reconnect failed. Please click Connect manually.', true);
+                    updateConnBadge(false);
+                    return;
+                }
+
+                await attemptReconnect();
+            }, 2000);
+        }
+
+        async function attemptReconnect() {
+            try {
+                const ports = await navigator.serial.getPorts();
+                if (ports.length === 0) return; // Device not back yet
+
+                // Find the matching port by vendor/product ID if we saved it
+                let targetPort = null;
+                if (rebootPortInfo) {
+                    targetPort = ports.find(p => {
+                        const info = p.getInfo();
+                        return info.usbVendorId === rebootPortInfo.usbVendorId &&
+                               info.usbProductId === rebootPortInfo.usbProductId;
+                    });
+                }
+                // Fallback: use the first available port
+                if (!targetPort) targetPort = ports[0];
+
+                // Try to open it
+                await targetPort.open({ baudRate: 115200 });
+                port = targetPort;
+                rebooting = false;
+                clearInterval(reconnectTimer);
+                reconnectTimer = null;
+
+                $('rebootOverlay').classList.remove('active');
+                updateConnBadge(true);
+                showStatus('Device reconnected!', false);
+                log('Auto-reconnected after reboot');
+                startReading();
+
+                // Re-load config, screen, messages
+                setTimeout(() => {
+                    sendCommand('CONFIG_GET');
+                    sendCommand('MSG_GET');
+                    sendCommand('SCREEN_CAPTURE');
+                    setTimeout(() => sendCommand('SCREEN_CAPTURE'), 2000);
+                }, 1500);
+            } catch (e) {
+                // Port not ready yet, will retry on next interval
+            }
         }
 
         async function startReading() {
@@ -552,6 +669,12 @@
                     try { localReader.releaseLock(); } catch (e) { /* already released */ }
                     if (reader === localReader) reader = null;
                 }
+            }
+            // Loop exited — handle unexpected disconnection
+            if (!disconnecting && !rebooting && port) {
+                updateConnBadge(false);
+                showStatus('Connection lost', true);
+                log('Connection lost unexpectedly');
             }
         }
 
@@ -654,8 +777,8 @@
         }
 
         async function sendCommand(cmd) {
-            if (!port || !port.writable || disconnecting) {
-                if (!disconnecting) showStatus('Not connected', true);
+            if (!port || !port.writable || disconnecting || rebooting) {
+                if (!disconnecting && !rebooting) showStatus('Not connected', true);
                 return;
             }
             let localWriter;
@@ -707,8 +830,21 @@
         $('btnClearMessages').addEventListener('click', () => {
             if (confirm('Clear all stored messages on device?')) sendCommand('MSG_CLEAR');
         });
-        $('btnReboot').addEventListener('click', () => {
-            if (confirm('Reboot device?')) sendCommand('REBOOT');
+        $('btnReboot').addEventListener('click', async () => {
+            if (!confirm('Reboot device? The connection will drop and auto-reconnect.')) return;
+            // Save port info for auto-reconnect
+            if (port) {
+                try { rebootPortInfo = port.getInfo(); } catch (e) { rebootPortInfo = null; }
+            }
+            // Send REBOOT first (before setting rebooting flag blocks sendCommand)
+            await sendCommand('REBOOT');
+            // Now set rebooting state and show overlay
+            rebooting = true;
+            $('rebootOverlay').classList.add('active');
+            $('rebootMessage').textContent = 'Waiting for device reboot...';
+            $('rebootSubmessage').textContent = 'The device is restarting. This usually takes 5-10 seconds.';
+            // Start polling for reconnection
+            startReconnectPoll();
         });
 
         // Screen mirroring
