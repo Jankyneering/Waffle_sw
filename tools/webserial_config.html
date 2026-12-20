@@ -529,6 +529,9 @@
             try {
                 port = await navigator.serial.requestPort();
                 await port.open({ baudRate: 115200 });
+                // Clear any stale reboot state from a previous session
+                rebooting = false;
+                $('rebootOverlay').classList.remove('active');
                 updateConnBadge(true);
                 showStatus('Connected to device', false);
                 log('Serial connection opened at 115200 baud');
@@ -578,6 +581,7 @@
         async function startReading() {
             while (port && port.readable && !disconnecting) {
                 let localReader;
+                let readFailed = false;
                 try {
                     localReader = port.readable.getReader();
                     reader = localReader;
@@ -590,12 +594,16 @@
                         }
                     }
                 } catch (e) {
-                    // Ignore errors during intentional disconnect
+                    readFailed = true;
                     if (!disconnecting) log('Read error: ' + e.message);
                 } finally {
-                    try { localReader.releaseLock(); } catch (e) { /* already released */ }
+                    try { if (localReader) localReader.releaseLock(); } catch (e) { /* already released */ }
                     if (reader === localReader) reader = null;
                 }
+                // Device lost — exit outer loop so cleanup code runs.
+                // Without this, port.readable stays truthy on an errored
+                // stream and we'd loop forever trying getReader().
+                if (readFailed) break;
             }
             // Loop exited — handle disconnection
             if (!disconnecting && port) {
