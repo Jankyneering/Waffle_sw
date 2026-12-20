@@ -16,9 +16,6 @@
 #define UI_MSG_LIST_SIZE 32
 #define UI_CALLSIGN_MAX 32
 
-// Forward declaration — defined in main.cpp
-struct RicEntry;
-
 typedef enum {
     UI_STATE_MAIN,            // Home: callsign, time, RSSI, unread indicator
     UI_STATE_MESSAGES,        // Scrollable message list

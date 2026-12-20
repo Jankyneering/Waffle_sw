@@ -266,6 +266,7 @@ void setTime(const char *msg) {
 
 // Load message summaries from SPIFFS into UIHandler
 static void loadMessageSummaries() {
+    FILE *f = fopen("/spiffs/messages.csv", "r");
     if (f == NULL) {
         uiHandler.setMessageCount(0);
         uiHandler.setUnreadCount(0);
