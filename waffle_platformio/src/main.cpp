@@ -36,7 +36,6 @@ void app_main(void);
 #define WDT_TIMEOUT_S 30
 
 static bool ledState = false;
-static volatile bool wifiActive = false;  // Set by WiFi task to pause LED during WiFi operation
 
 // Inter-task communication flags (volatile: written by radio task, read by UI task)
 static volatile bool newRSSI    = false;
@@ -1080,20 +1079,6 @@ static int scanForKnownNetworks() {
         return -1;
     }
 
-    // Set TX power AFTER esp_wifi_start() — it requires WiFi to be started.
-    // Units are 0.25dBm: 32 = 8dBm (default max is 80 = 20dBm).
-    // Note: this does NOT prevent the phy_init calibration current spike
-    // (that happens during esp_wifi_start() itself), but reduces ongoing
-    // TX current during scan/connect/fetch.
-    err = esp_wifi_set_max_tx_power(32); // 8dBm
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG_WIFI, "Failed to set TX power: %d", err);
-    } else {
-        int8_t actualPower = 0;
-        esp_wifi_get_max_tx_power(&actualPower);
-        ESP_LOGI(TAG_WIFI, "TX power set to %d (%.2fdBm)", actualPower, actualPower * 0.25f);
-    }
-
     vTaskDelay(pdMS_TO_TICKS(500));
 
     wifi_scan_config_t scanConfig = {};
@@ -1230,29 +1215,13 @@ void vWifiTask(void *pvParameters) {
     }
     esp_netif_create_default_wifi_sta();
 
-    // Custom WiFi init config — reduced buffers to lower RAM usage and
-    // current draw (prevents brownout on Lolin S3 Mini's small LDO).
-    // Note: TCP/UDP buffer fields were removed from wifi_init_config_t
-    // in ESP-IDF 5.x (moved to LWIP/netif config).
     wifi_init_config_t initConfig = WIFI_INIT_CONFIG_DEFAULT();
-    initConfig.static_rx_buf_num = 4;       // default: 10
-    initConfig.dynamic_rx_buf_num = 8;      // default: 32
-    initConfig.static_tx_buf_num = 1;       // default: 2
-    initConfig.dynamic_tx_buf_num = 8;      // default: 32
-    initConfig.rx_mgmt_buf_num = 2;         // default: 5
-    initConfig.rx_mgmt_buf_type = 0;        // static (default: dynamic=1)
-    initConfig.rx_ba_win = 2;               // default: 6
-    initConfig.cache_tx_buf_num = 0;        // default: 0 (already minimal)
-
     ret = esp_wifi_init(&initConfig);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG_WIFI, "WiFi init failed: %d", ret);
         vTaskDelete(NULL);
         return;
     }
-
-    // Enable modem power save (DTIM-based sleep between beacons)
-    esp_wifi_set_ps(WIFI_PS_MAX_MODEM);
 
     esp_event_handler_instance_register(WIFI_EVENT,
         ESP_EVENT_ANY_ID, &wifiEventHandler, NULL, NULL);
@@ -1270,10 +1239,8 @@ void vWifiTask(void *pvParameters) {
     loadDapnetLastFetch();
     ESP_LOGI(TAG_WIFI, "Last DAPNET fetch: %ld", (long)lastDapnetFetch);
 
-    // Initial delay before first check (let system stabilize and caps charge).
-    // 30 seconds gives the LDO time to recover from display/radio init current.
-    ESP_LOGI(TAG_WIFI, "Waiting 30s before first WiFi cycle...");
-    vTaskDelay(pdMS_TO_TICKS(30000));
+    // Initial delay before first check (let system stabilize)
+    vTaskDelay(pdMS_TO_TICKS(10000));
 
     for (;;) {
         if (!WIFI_ENABLED) {
@@ -1284,16 +1251,6 @@ void vWifiTask(void *pvParameters) {
         }
 
         ESP_LOGI(TAG_WIFI, "Starting WiFi check cycle...");
-
-        // Signal LED task to pause (save current during WiFi operation)
-        wifiActive = true;
-
-        // Turn off backlight during WiFi operation to reduce current draw.
-        // The display backlight can draw 20-50mA which contributes to brownout.
-        bool backlightWasOn = uiHandler.getBacklightState();
-        if (backlightWasOn) {
-            uiHandler.backlight(0);
-        }
 
         // Scan for known networks
         int netIdx = scanForKnownNetworks();
@@ -1317,14 +1274,6 @@ void vWifiTask(void *pvParameters) {
             ESP_LOGI(TAG_WIFI, "No known networks in range");
             disconnectWiFi();
         }
-
-        // Restore backlight after WiFi cycle
-        if (backlightWasOn) {
-            uiHandler.backlight(1);
-        }
-
-        // Re-enable LED
-        wifiActive = false;
 
         // Sleep until next check interval
         ESP_LOGI(TAG_WIFI, "Sleeping for %d minutes", WIFI_CHECK_INTERVAL_MIN);
@@ -1379,13 +1328,8 @@ void vRadioTask(void *pvParameters) {
 
 void vLedTask(void *pvParameters) {
     for (;;) {
-        if (!wifiActive) {
-            ledState = !ledState;
-            gpio_set_level(LED, ledState);
-        } else {
-            // WiFi active — keep LED off to save current
-            gpio_set_level(LED, 0);
-        }
+        ledState = !ledState;
+        gpio_set_level(LED, ledState);
         vTaskDelay(pdMS_TO_TICKS(500));
     }
 }
