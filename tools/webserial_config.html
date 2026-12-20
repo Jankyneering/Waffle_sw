@@ -173,6 +173,7 @@
         }
         .msg-entry:last-child { border-bottom: none; }
         .msg-ric { color: #ffd700; font-weight: bold; }
+        .msg-comment { color: #7ee2a8; font-size: 0.85em; }
         .msg-rssi { color: #888; font-size: 0.8em; }
         .msg-text { color: #e0e0e0; margin-top: 2px; }
         .msg-time { color: #666; font-size: 0.75em; }
@@ -244,10 +245,10 @@
 
             <!-- POCSAG Addresses -->
             <div class="card">
-                <h2>POCSAG Addresses (RICs)</h2>
+                <h2>POCSAG Addresses (RICs) — 32 channels</h2>
                 <table>
                     <thead>
-                        <tr><th>#</th><th>Address (RIC)</th><th>Priority</th></tr>
+                        <tr><th>#</th><th>Address (RIC)</th><th>Priority</th><th>Comment</th></tr>
                     </thead>
                     <tbody id="addressTable"></tbody>
                 </table>
@@ -354,7 +355,7 @@
         }
 
         // === Message Feed ===
-        function addMessageToFeed(ric, text, rssi) {
+        function addMessageToFeed(ric, text, rssi, comment) {
             const feed = $('messageFeed');
             if (feed.querySelector('span')) feed.innerHTML = '';
 
@@ -365,8 +366,9 @@
             const entry = document.createElement('div');
             entry.className = 'msg-entry';
             const time = new Date().toLocaleTimeString();
+            const commentHtml = comment ? ` <span class="msg-comment">[${escapeHtml(comment)}]</span>` : '';
             entry.innerHTML = `
-                <span class="msg-ric">RIC ${ric}</span>
+                <span class="msg-ric">RIC ${ric}</span>${commentHtml}
                 <span class="msg-rssi">${rssi !== '?' ? ' RSSI ' + rssi + 'dBm' : ''}</span>
                 <span class="msg-time"> ${time}</span>
                 <div class="msg-text">${escapeHtml(text)}</div>
@@ -390,15 +392,18 @@
         // Manual capture/poll buttons remain for on-demand refresh.
 
         // === Build address table ===
+        const MAX_RICS = 32;
+
         function buildAddressTable() {
             const tbody = $('addressTable');
             tbody.innerHTML = '';
-            for (let i = 0; i < 10; i++) {
+            for (let i = 0; i < MAX_RICS; i++) {
                 const tr = document.createElement('tr');
                 tr.innerHTML = `
                     <td>${i}</td>
                     <td><input type="number" id="addr_${i}_0" value="-1"></td>
                     <td><input type="number" id="addr_${i}_1" value="-1"></td>
+                    <td><input type="text" id="addr_${i}_2" maxlength="31" placeholder="Comment"></td>
                 `;
                 tbody.appendChild(tr);
             }
@@ -406,23 +411,26 @@
 
         function getAddressesFromTable() {
             const addrs = [];
-            for (let i = 0; i < 10; i++) {
+            for (let i = 0; i < MAX_RICS; i++) {
                 addrs.push([
                     parseInt($(`addr_${i}_0`).value) || -1,
-                    parseInt($(`addr_${i}_1`).value) || -1
+                    parseInt($(`addr_${i}_1`).value) || -1,
+                    $(`addr_${i}_2`).value || ''
                 ]);
             }
             return addrs;
         }
 
         function setAddressesToTable(addrs) {
-            for (let i = 0; i < 10; i++) {
+            for (let i = 0; i < MAX_RICS; i++) {
                 if (addrs && addrs[i]) {
                     $(`addr_${i}_0`).value = addrs[i][0];
                     $(`addr_${i}_1`).value = addrs[i][1];
+                    $(`addr_${i}_2`).value = addrs[i][2] || '';
                 } else {
                     $(`addr_${i}_0`).value = -1;
                     $(`addr_${i}_1`).value = -1;
+                    $(`addr_${i}_2`).value = '';
                 }
             }
         }
@@ -509,13 +517,20 @@
                 // Device pushed a screen update — capture immediately
                 sendCommand('SCREEN_CAPTURE');
             } else if (line.startsWith('EVT:MSG,')) {
-                // Device pushed a new message: EVT:MSG,<ric>,<rssi>,<text>
+                // Device pushed a new message: EVT:MSG,<ric>,<rssi>,<comment>,<text>
                 const parts = line.substring(8).split(',');
-                if (parts.length >= 3) {
+                if (parts.length >= 4) {
+                    const ric = parts[0];
+                    const rssi = parts[1];
+                    const comment = parts[2];
+                    const text = parts.slice(3).join(',');
+                    addMessageToFeed(ric, text, rssi, comment);
+                } else if (parts.length >= 3) {
+                    // Backward compat: old format without comment
                     const ric = parts[0];
                     const rssi = parts[1];
                     const text = parts.slice(2).join(',');
-                    addMessageToFeed(ric, text, rssi);
+                    addMessageToFeed(ric, text, rssi, '');
                 }
             } else if (line === 'SCREEN_BEGIN') {
                 screenCaptureActive = true;
@@ -543,7 +558,11 @@
                     log('Failed to parse config: ' + e.message);
                 }
             } else if (line === 'MSGS_BEGIN') {
+                // Fresh message dump from device — clear feed and dedup set
+                // so "Refresh Messages" always shows current CSV contents
                 messagePollActive = true;
+                seenMessages.clear();
+                $('messageFeed').innerHTML = '';
             } else if (line === 'MSGS_END') {
                 messagePollActive = false;
             } else if (messagePollActive) {
