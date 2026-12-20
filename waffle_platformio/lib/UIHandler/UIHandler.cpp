@@ -16,7 +16,7 @@
 
 #define SCREEN_WIDTH 128
 #define SCREEN_HEIGHT 64
-#define LINE_HEIGHT 10
+#define LINE_HEIGHT 15
 #define FONT_HEIGHT 13
 
 // Settings menu items
@@ -300,7 +300,7 @@ void UIHandler::drawRSSIbars(u8g2_t *u8g2, u8g2_uint_t x, u8g2_uint_t y, int rss
 }
 
 void UIHandler::createMenuBar(u8g2_t *u8g2, const char *title) {
-    u8g2_DrawLine(u8g2, 0, 12, 127, 12);
+    u8g2_DrawLine(u8g2, 0, 14, 127, 14);
     if (_newMessage || _unreadCount > 0) {
         u8g2_DrawBitmap(u8g2, 94, 2, 2, 7, envelope);
     }
@@ -419,9 +419,9 @@ void UIHandler::drawMenu() {
 
     u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
     for (int i = 0; i < MENU_COUNT; i++) {
-        int y = 26 + i * LINE_HEIGHT;
+        int y = 28 + i * LINE_HEIGHT;
         if (i == _menuSelected) {
-            u8g2_DrawBox(&u8g2, 0, y - 9, 128, LINE_HEIGHT);
+            u8g2_DrawBox(&u8g2, 0, y - 12, 128, LINE_HEIGHT);
             u8g2_SetDrawColor(&u8g2, 0);
             u8g2_DrawStr(&u8g2, 4, y, MENU_ITEMS[i]);
             u8g2_SetDrawColor(&u8g2, 1);
@@ -479,7 +479,7 @@ void UIHandler::drawMessages() {
     }
 
     // Adjust scroll to keep selection visible
-    const int visibleLines = 5;
+    const int visibleLines = 3;
     if (_msgSelected < _msgScrollOffset) _msgScrollOffset = _msgSelected;
     if (_msgSelected >= _msgScrollOffset + visibleLines) {
         _msgScrollOffset = _msgSelected - visibleLines + 1;
@@ -488,10 +488,10 @@ void UIHandler::drawMessages() {
     u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
     for (int i = 0; i < visibleLines && (_msgScrollOffset + i) < _msgCount; i++) {
         int idx = _msgScrollOffset + i;
-        int y = 24 + i * LINE_HEIGHT;
+        int y = 28 + i * LINE_HEIGHT;
 
         if (idx == _msgSelected) {
-            u8g2_DrawBox(&u8g2, 0, y - 9, 128, LINE_HEIGHT);
+            u8g2_DrawBox(&u8g2, 0, y - 12, 128, LINE_HEIGHT);
             u8g2_SetDrawColor(&u8g2, 0);
         }
 
@@ -562,7 +562,7 @@ void UIHandler::drawMessageDetail() {
 
     // Draw message text with simple line wrapping
     u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
-    int y = 24;
+    int y = 28;
     int line = 0;
     const char *p = _currentMessage;
     char lineBuf[24];
@@ -603,6 +603,7 @@ void UIHandler::btnMessageDetail(UIButton btn) {
     case UI_BTN_OK:
         _state = UI_STATE_MESSAGE_OPTIONS;
         _settingsSelected = 0; // reuse for options selection
+        _settingsScrollOffset = 0;
         break;
     default:
         break;
@@ -616,17 +617,33 @@ void UIHandler::btnMessageDetail(UIButton btn) {
 void UIHandler::drawMessageOptions() {
     createMenuBar(&u8g2, "Options");
 
+    // Scrollable — 3 visible items (4 options total, LINE_HEIGHT=15)
+    const int visibleLines = 3;
+    if (_settingsSelected < _settingsScrollOffset) _settingsScrollOffset = _settingsSelected;
+    if (_settingsSelected >= _settingsScrollOffset + visibleLines) {
+        _settingsScrollOffset = _settingsSelected - visibleLines + 1;
+    }
+
     u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
-    for (int i = 0; i < MSG_OPTIONS_COUNT; i++) {
-        int y = 26 + i * LINE_HEIGHT;
-        if (i == _settingsSelected) {
-            u8g2_DrawBox(&u8g2, 0, y - 9, 128, LINE_HEIGHT);
+    for (int i = 0; i < visibleLines && (_settingsScrollOffset + i) < MSG_OPTIONS_COUNT; i++) {
+        int idx = _settingsScrollOffset + i;
+        int y = 28 + i * LINE_HEIGHT;
+        if (idx == _settingsSelected) {
+            u8g2_DrawBox(&u8g2, 0, y - 12, 128, LINE_HEIGHT);
             u8g2_SetDrawColor(&u8g2, 0);
-            u8g2_DrawStr(&u8g2, 4, y, MSG_OPTIONS[i]);
+            u8g2_DrawStr(&u8g2, 4, y, MSG_OPTIONS[idx]);
             u8g2_SetDrawColor(&u8g2, 1);
         } else {
-            u8g2_DrawStr(&u8g2, 4, y, MSG_OPTIONS[i]);
+            u8g2_DrawStr(&u8g2, 4, y, MSG_OPTIONS[idx]);
         }
+    }
+
+    // Scroll indicators
+    if (_settingsScrollOffset > 0) {
+        u8g2_DrawStr(&u8g2, 120, 20, "^");
+    }
+    if (_settingsScrollOffset + visibleLines < MSG_OPTIONS_COUNT) {
+        u8g2_DrawStr(&u8g2, 120, 60, "v");
     }
 }
 
@@ -677,14 +694,14 @@ void UIHandler::drawMarkRead() {
     // Yes/No buttons
     int y = 48;
     if (_confirmYes) {
-        u8g2_DrawBox(&u8g2, 20, y - 9, 40, LINE_HEIGHT);
+        u8g2_DrawBox(&u8g2, 20, y - 12, 40, LINE_HEIGHT);
         u8g2_SetDrawColor(&u8g2, 0);
         u8g2_DrawStr(&u8g2, 30, y, "Yes");
         u8g2_SetDrawColor(&u8g2, 1);
         u8g2_DrawStr(&u8g2, 80, y, "No");
     } else {
         u8g2_DrawStr(&u8g2, 30, y, "Yes");
-        u8g2_DrawBox(&u8g2, 70, y - 9, 40, LINE_HEIGHT);
+        u8g2_DrawBox(&u8g2, 70, y - 12, 40, LINE_HEIGHT);
         u8g2_SetDrawColor(&u8g2, 0);
         u8g2_DrawStr(&u8g2, 80, y, "No");
         u8g2_SetDrawColor(&u8g2, 1);
@@ -720,14 +737,14 @@ void UIHandler::drawConfirmDelete() {
 
     int y = 48;
     if (_confirmYes) {
-        u8g2_DrawBox(&u8g2, 20, y - 9, 40, LINE_HEIGHT);
+        u8g2_DrawBox(&u8g2, 20, y - 12, 40, LINE_HEIGHT);
         u8g2_SetDrawColor(&u8g2, 0);
         u8g2_DrawStr(&u8g2, 30, y, "Yes");
         u8g2_SetDrawColor(&u8g2, 1);
         u8g2_DrawStr(&u8g2, 80, y, "No");
     } else {
         u8g2_DrawStr(&u8g2, 30, y, "Yes");
-        u8g2_DrawBox(&u8g2, 70, y - 9, 40, LINE_HEIGHT);
+        u8g2_DrawBox(&u8g2, 70, y - 12, 40, LINE_HEIGHT);
         u8g2_SetDrawColor(&u8g2, 0);
         u8g2_DrawStr(&u8g2, 80, y, "No");
         u8g2_SetDrawColor(&u8g2, 1);
@@ -759,8 +776,8 @@ void UIHandler::btnConfirmDelete(UIButton btn) {
 void UIHandler::drawSettings() {
     createMenuBar(&u8g2, "Settings");
 
-    // Scrollable list — 4 visible items max (screen fits ~4 lines after menu bar)
-    const int visibleLines = 4;
+    // Scrollable list — 3 visible items max (LINE_HEIGHT=15, screen is 64px)
+    const int visibleLines = 3;
     if (_settingsSelected < _settingsScrollOffset) _settingsScrollOffset = _settingsSelected;
     if (_settingsSelected >= _settingsScrollOffset + visibleLines) {
         _settingsScrollOffset = _settingsSelected - visibleLines + 1;
@@ -769,9 +786,9 @@ void UIHandler::drawSettings() {
     u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
     for (int i = 0; i < visibleLines && (_settingsScrollOffset + i) < SETTINGS_COUNT; i++) {
         int idx = _settingsScrollOffset + i;
-        int y = 26 + i * LINE_HEIGHT;
+        int y = 28 + i * LINE_HEIGHT;
         if (idx == _settingsSelected) {
-            u8g2_DrawBox(&u8g2, 0, y - 9, 128, LINE_HEIGHT);
+            u8g2_DrawBox(&u8g2, 0, y - 12, 128, LINE_HEIGHT);
             u8g2_SetDrawColor(&u8g2, 0);
             u8g2_DrawStr(&u8g2, 4, y, SETTINGS_ITEMS[idx]);
             u8g2_SetDrawColor(&u8g2, 1);
@@ -927,14 +944,14 @@ void UIHandler::drawConfirmErase() {
 
     int y = 54;
     if (_confirmYes) {
-        u8g2_DrawBox(&u8g2, 20, y - 9, 40, LINE_HEIGHT);
+        u8g2_DrawBox(&u8g2, 20, y - 12, 40, LINE_HEIGHT);
         u8g2_SetDrawColor(&u8g2, 0);
         u8g2_DrawStr(&u8g2, 30, y, "Yes");
         u8g2_SetDrawColor(&u8g2, 1);
         u8g2_DrawStr(&u8g2, 80, y, "No");
     } else {
         u8g2_DrawStr(&u8g2, 30, y, "Yes");
-        u8g2_DrawBox(&u8g2, 70, y - 9, 40, LINE_HEIGHT);
+        u8g2_DrawBox(&u8g2, 70, y - 12, 40, LINE_HEIGHT);
         u8g2_SetDrawColor(&u8g2, 0);
         u8g2_DrawStr(&u8g2, 80, y, "No");
         u8g2_SetDrawColor(&u8g2, 1);
@@ -970,14 +987,14 @@ void UIHandler::drawConfirmFactory() {
 
     int y = 54;
     if (_confirmYes) {
-        u8g2_DrawBox(&u8g2, 20, y - 9, 40, LINE_HEIGHT);
+        u8g2_DrawBox(&u8g2, 20, y - 12, 40, LINE_HEIGHT);
         u8g2_SetDrawColor(&u8g2, 0);
         u8g2_DrawStr(&u8g2, 30, y, "Yes");
         u8g2_SetDrawColor(&u8g2, 1);
         u8g2_DrawStr(&u8g2, 80, y, "No");
     } else {
         u8g2_DrawStr(&u8g2, 30, y, "Yes");
-        u8g2_DrawBox(&u8g2, 70, y - 9, 40, LINE_HEIGHT);
+        u8g2_DrawBox(&u8g2, 70, y - 12, 40, LINE_HEIGHT);
         u8g2_SetDrawColor(&u8g2, 0);
         u8g2_DrawStr(&u8g2, 80, y, "No");
         u8g2_SetDrawColor(&u8g2, 1);
@@ -1030,12 +1047,12 @@ void UIHandler::drawPopupMessage() {
 
     // Draw message text
     u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
-    int y = 24;
+    int y = 28;
     const char *p = _popupMessage;
     char lineBuf[24];
     int lineLen = 0;
 
-    while (*p && y < 50) {
+    while (*p && y < 58) {
         if (*p == '\n' || lineLen >= 21) {
             lineBuf[lineLen] = 0;
             u8g2_DrawStr(&u8g2, 0, y, lineBuf);
