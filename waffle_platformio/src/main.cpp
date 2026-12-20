@@ -7,9 +7,15 @@
 #include <esp_system.h>
 #include <esp_task_wdt.h>
 #include <esp_timer.h>
+#include <esp_wifi.h>
+#include <esp_event.h>
+#include <esp_http_client.h>
+#include <esp_netif.h>
+#include <nvs_flash.h>
 #include <fcntl.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <freertos/event_groups.h>
 #include <sdkconfig.h>
 #include <stdio.h>
 #include <string.h>
@@ -93,15 +99,35 @@ char DAPNET_USER[DAPNET_USER_MAX] = "";
 char DAPNET_PASS[DAPNET_PASS_MAX] = "";
 WiFiNetwork wifiNetworks[MAX_WIFI_NETWORKS];
 
+// WiFi runtime state (for status icon and task coordination)
+typedef enum {
+    WIFI_STATE_OFF = 0,      // WiFi disabled or idle between checks
+    WIFI_STATE_SCANNING,     // Scanning for known networks
+    WIFI_STATE_CONNECTING,   // Connecting to a known network
+    WIFI_STATE_FETCHING,     // Fetching DAPNET messages
+    WIFI_STATE_ERROR,        // Last attempt failed
+} WiFiState;
+
+static volatile WiFiState wifiState = WIFI_STATE_OFF;
+static time_t lastDapnetFetch = 0;  // Unix timestamp of last successful fetch
+static EventGroupHandle_t wifiEventGroup = NULL;
+static const int WIFI_CONNECTED_BIT = BIT0;
+static const int WIFI_FAIL_BIT = BIT1;
+
+#define DAPNET_API_URL "http://hampager.de/api/calls"
+#define DAPNET_LAST_FILE "/spiffs/dapnet_last.txt"
+
 static const UBaseType_t UITaskPriority    = 2;
 static const UBaseType_t RadioTaskPriority = 3;
 static const UBaseType_t LedTaskPriority   = 1;
 static const UBaseType_t SerialTaskPriority = 1;
+static const UBaseType_t WifiTaskPriority  = 1;
 
 static const char *TAG_MAIN   = "[MAIN      ]";
 static const char *TAG_UI     = "[UI_Handler]";
 static const char *TAG_LED    = "[LED       ]";
 static const char *TAG_RADIO  = "[RADIO     ]";
+static const char *TAG_WIFI   = "[WIFI      ]";
 
 // Forward declarations (functions defined later in file)
 static void serialWrite(const char *data, size_t len);
@@ -601,6 +627,14 @@ static void handleUIActions() {
         }
         break;
     }
+
+    case UI_ACTION_WIFI_TOGGLED: {
+        WIFI_ENABLED = uiHandler.getWifiEnabled();
+        uiHandler.setWifiEnabled(WIFI_ENABLED);
+        ESP_LOGI(TAG_MAIN, "WiFi toggled: enabled=%d", WIFI_ENABLED);
+        saveConfig();
+        break;
+    }
     }
 }
 
@@ -615,6 +649,8 @@ void vUITask(void *pvParameters) {
     // Load messages into UI
     loadMessageSummaries();
     loadRicSummaries();
+    uiHandler.setWifiEnabled(WIFI_ENABLED);
+    uiHandler.setWifiState((int)wifiState);
     uiHandler.redraw();
 
     uint32_t currentTimeS  = 0;
@@ -702,6 +738,19 @@ void vUITask(void *pvParameters) {
         if (currentTimeS - RSSIlastTimeS > RSSI_DECAY && !RSSIdecay) {
             uiHandler.setRSSI(-180);
             RSSIdecay = true;
+        }
+
+        // --- WiFi state sync (periodic, triggers redraw on change) ---
+        {
+            static int lastWifiState = -1;
+            static bool lastWifiEnabled = false;
+            if ((int)wifiState != lastWifiState || WIFI_ENABLED != lastWifiEnabled) {
+                lastWifiState = (int)wifiState;
+                lastWifiEnabled = WIFI_ENABLED;
+                uiHandler.setWifiState((int)wifiState);
+                uiHandler.setWifiEnabled(WIFI_ENABLED);
+                uiHandler.redraw();
+            }
         }
 
         // --- New message with notifications ---
@@ -814,6 +863,424 @@ static bool processIncomingMessage(int addr, int rssi) {
         }
     }
     return false; // no matching RIC
+}
+
+// ============================================================
+// WiFi / DAPNET Handover
+// ============================================================
+
+static void wifiEventHandler(void *arg, esp_event_base_t eventBase,
+                             int32_t eventId, void *eventData) {
+    if (eventBase == WIFI_EVENT && eventId == WIFI_EVENT_STA_DISCONNECTED) {
+        xEventGroupSetBits(wifiEventGroup, WIFI_FAIL_BIT);
+    } else if (eventBase == IP_EVENT && eventId == IP_EVENT_STA_GOT_IP) {
+        xEventGroupSetBits(wifiEventGroup, WIFI_CONNECTED_BIT);
+    }
+}
+
+static void loadDapnetLastFetch() {
+    FILE *f = fopen(DAPNET_LAST_FILE, "r");
+    if (f != NULL) {
+        char buf[32] = {0};
+        if (fgets(buf, sizeof(buf), f) != NULL) {
+            lastDapnetFetch = (time_t)atol(buf);
+        }
+        fclose(f);
+    }
+}
+
+static void saveDapnetLastFetch() {
+    FILE *f = fopen(DAPNET_LAST_FILE, "w");
+    if (f != NULL) {
+        fprintf(f, "%ld\n", (long)lastDapnetFetch);
+        fclose(f);
+    }
+}
+
+// HTTP event handler — collect response data into a static buffer
+#define DAPNET_RESP_MAX 8192
+static char dapnetRespBuf[DAPNET_RESP_MAX];
+static int dapnetRespLen = 0;
+
+static esp_err_t dapnetHttpEventHandler(esp_http_client_event_t *evt) {
+    if (evt->event_id == HTTP_EVENT_ON_DATA) {
+        int copyLen = evt->data_len;
+        if (dapnetRespLen + copyLen > DAPNET_RESP_MAX - 1) {
+            copyLen = DAPNET_RESP_MAX - 1 - dapnetRespLen;
+        }
+        if (copyLen > 0) {
+            memcpy(dapnetRespBuf + dapnetRespLen, evt->data, copyLen);
+            dapnetRespLen += copyLen;
+            dapnetRespBuf[dapnetRespLen] = 0;
+        }
+    }
+    return ESP_OK;
+}
+
+// Parse ISO 8601 timestamp ("2026-12-20T10:00:00Z") to Unix time
+static time_t parseIso8601(const char *str) {
+    struct tm tm = {};
+    int year, mon, day, hour, min, sec;
+    if (sscanf(str, "%d-%d-%dT%d:%d:%d", &year, &mon, &day, &hour, &min, &sec) == 6) {
+        tm.tm_year = year - 1900;
+        tm.tm_mon = mon - 1;
+        tm.tm_mday = day;
+        tm.tm_hour = hour;
+        tm.tm_min = min;
+        tm.tm_sec = sec;
+        return mktime(&tm);
+    }
+    return 0;
+}
+
+// Fetch DAPNET messages via HTTP API and process new ones.
+// Returns number of new messages processed, or -1 on error.
+static int fetchDapnetMessages() {
+    if (strlen(DAPNET_USER) == 0 || strlen(DAPNET_PASS) == 0) {
+        ESP_LOGW(TAG_WIFI, "DAPNET credentials not set");
+        return -1;
+    }
+
+    dapnetRespLen = 0;
+    dapnetRespBuf[0] = 0;
+
+    // Build Basic Auth header
+    char authStr[DAPNET_USER_MAX + DAPNET_PASS_MAX + 2];
+    snprintf(authStr, sizeof(authStr), "%s:%s", DAPNET_USER, DAPNET_PASS);
+
+    // Base64 encode for Basic Auth
+    // Simple base64 encoding (standard alphabet)
+    static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    char b64Auth[((DAPNET_USER_MAX + DAPNET_PASS_MAX + 2) * 4) / 3 + 8];
+    int b64Len = 0;
+    int authLen = strlen(authStr);
+    for (int i = 0; i < authLen; i += 3) {
+        uint32_t triple = (uint8_t)authStr[i] << 16;
+        if (i + 1 < authLen) triple |= (uint8_t)authStr[i + 1] << 8;
+        if (i + 2 < authLen) triple |= (uint8_t)authStr[i + 2];
+        b64Auth[b64Len++] = b64[(triple >> 18) & 0x3F];
+        b64Auth[b64Len++] = b64[(triple >> 12) & 0x3F];
+        b64Auth[b64Len++] = (i + 1 < authLen) ? b64[(triple >> 6) & 0x3F] : '=';
+        b64Auth[b64Len++] = (i + 2 < authLen) ? b64[triple & 0x3F] : '=';
+    }
+    b64Auth[b64Len] = 0;
+
+    char authHeader[192];
+    snprintf(authHeader, sizeof(authHeader), "Basic %s", b64Auth);
+
+    esp_http_client_config_t config = {};
+    config.url = DAPNET_API_URL;
+    config.event_handler = dapnetHttpEventHandler;
+    config.timeout_ms = 10000;
+    config.buffer_size = 1024;
+
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    if (client == NULL) {
+        ESP_LOGE(TAG_WIFI, "HTTP client init failed");
+        return -1;
+    }
+
+    esp_http_client_set_method(client, HTTP_METHOD_GET);
+    esp_http_client_set_header(client, "Authorization", authHeader);
+    esp_http_client_set_header(client, "Accept", "application/json");
+
+    ESP_LOGI(TAG_WIFI, "Fetching DAPNET calls...");
+    esp_err_t err = esp_http_client_perform(client);
+    int statusCode = esp_http_client_get_status_code(client);
+    esp_http_client_cleanup(client);
+
+    if (err != ESP_OK || statusCode != 200) {
+        ESP_LOGE(TAG_WIFI, "HTTP request failed: err=%d status=%d", err, statusCode);
+        return -1;
+    }
+
+    ESP_LOGI(TAG_WIFI, "Got %d bytes, parsing...", dapnetRespLen);
+
+    cJSON *root = cJSON_Parse(dapnetRespBuf);
+    if (root == NULL || !cJSON_IsArray(root)) {
+        ESP_LOGE(TAG_WIFI, "JSON parse failed");
+        if (root) cJSON_Delete(root);
+        return -1;
+    }
+
+    int newCount = 0;
+    time_t newestTimestamp = lastDapnetFetch;
+    int arraySize = cJSON_GetArraySize(root);
+
+    for (int i = 0; i < arraySize; i++) {
+        cJSON *call = cJSON_GetArrayItem(root, i);
+        if (call == NULL) continue;
+
+        // Get timestamp for dedup
+        cJSON *createdAt = cJSON_GetObjectItem(call, "created_at");
+        if (createdAt == NULL) createdAt = cJSON_GetObjectItem(call, "timestamp");
+        time_t callTime = 0;
+        if (createdAt != NULL && cJSON_IsString(createdAt)) {
+            callTime = parseIso8601(createdAt->valuestring);
+        }
+
+        // Skip already-fetched messages
+        if (callTime > 0 && callTime <= lastDapnetFetch) continue;
+        if (callTime > newestTimestamp) newestTimestamp = callTime;
+
+        // Get message text
+        cJSON *text = cJSON_GetObjectItem(call, "data");
+        if (text == NULL) text = cJSON_GetObjectItem(call, "text");
+        if (text == NULL || !cJSON_IsString(text)) continue;
+
+        // Get RICs from recipients
+        cJSON *recipients = cJSON_GetObjectItem(call, "recipients");
+        if (recipients == NULL) continue;
+        cJSON *pocsag = cJSON_GetObjectItem(recipients, "pocsag");
+        if (pocsag == NULL || !cJSON_IsArray(pocsag)) continue;
+
+        int ricCount = cJSON_GetArraySize(pocsag);
+        for (int j = 0; j < ricCount; j++) {
+            cJSON *ricObj = cJSON_GetArrayItem(pocsag, j);
+            if (ricObj == NULL) continue;
+            cJSON *ric = cJSON_GetObjectItem(ricObj, "ric");
+            if (ric == NULL || !cJSON_IsNumber(ric)) continue;
+
+            int ricAddr = ric->valueint;
+            // Check if this RIC matches any of our subscribed RICs
+            for (int k = 0; k < MAX_RICS; k++) {
+                if (rics[k].address == ricAddr && rics[k].address != -1 && rics[k].enabled) {
+                    ESP_LOGI(TAG_WIFI, "DAPNET msg for RIC %d: %.50s", ricAddr, text->valuestring);
+                    // Use -1 as RSSI to indicate DAPNET source (no RF RSSI)
+                    processIncomingMessage(ricAddr, -1);
+                    newCount++;
+                    break; // Only process once per RIC match
+                }
+            }
+        }
+    }
+
+    cJSON_Delete(root);
+
+    // Update last fetch timestamp
+    if (newestTimestamp > lastDapnetFetch) {
+        lastDapnetFetch = newestTimestamp;
+        saveDapnetLastFetch();
+    }
+
+    ESP_LOGI(TAG_WIFI, "DAPNET fetch complete: %d new messages", newCount);
+    return newCount;
+}
+
+// Scan for known WiFi networks. Returns index of first match, or -1.
+static int scanForKnownNetworks() {
+    wifiState = WIFI_STATE_SCANNING;
+
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    esp_err_t err = esp_wifi_start();
+    if (err != ESP_OK && err != ESP_ERR_WIFI_CONN) {
+        ESP_LOGE(TAG_WIFI, "WiFi start failed: %d", err);
+        wifiState = WIFI_STATE_ERROR;
+        return -1;
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(500));
+
+    wifi_scan_config_t scanConfig = {};
+    scanConfig.show_hidden = false;
+    scanConfig.scan_type = WIFI_SCAN_TYPE_ACTIVE;
+
+    err = esp_wifi_scan_start(&scanConfig, true);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG_WIFI, "WiFi scan failed: %d", err);
+        wifiState = WIFI_STATE_ERROR;
+        return -1;
+    }
+
+    uint16_t apCount = 0;
+    esp_wifi_scan_get_ap_num(&apCount);
+    if (apCount == 0) {
+        ESP_LOGI(TAG_WIFI, "No networks found");
+        return -1;
+    }
+
+    // Allocate scan results
+    wifi_ap_record_t *apRecords = (wifi_ap_record_t *)calloc(apCount, sizeof(wifi_ap_record_t));
+    if (apRecords == NULL) {
+        ESP_LOGE(TAG_WIFI, "Failed to allocate scan results");
+        return -1;
+    }
+
+    err = esp_wifi_scan_get_ap_records(&apCount, apRecords);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG_WIFI, "Failed to get scan records: %d", err);
+        free(apRecords);
+        return -1;
+    }
+
+    int matchIdx = -1;
+    for (int i = 0; i < apCount && matchIdx < 0; i++) {
+        for (int j = 0; j < MAX_WIFI_NETWORKS; j++) {
+            if (strlen(wifiNetworks[j].ssid) > 0 &&
+                strcmp((char *)apRecords[i].ssid, wifiNetworks[j].ssid) == 0) {
+                ESP_LOGI(TAG_WIFI, "Found known network: %s (slot %d)",
+                         wifiNetworks[j].ssid, j);
+                matchIdx = j;
+                break;
+            }
+        }
+    }
+
+    free(apRecords);
+    return matchIdx;
+}
+
+// Connect to a known network by index. Returns true on success.
+static bool connectToNetwork(int netIdx) {
+    wifiState = WIFI_STATE_CONNECTING;
+
+    wifi_config_t wifiConfig = {};
+    strncpy((char *)wifiConfig.sta.ssid, wifiNetworks[netIdx].ssid, WIFI_SSID_MAX - 1);
+    strncpy((char *)wifiConfig.sta.password, wifiNetworks[netIdx].password, WIFI_PASS_MAX - 1);
+
+    xEventGroupClearBits(wifiEventGroup, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT);
+
+    esp_wifi_disconnect();
+    esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &wifiConfig);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG_WIFI, "WiFi set config failed: %d", err);
+        wifiState = WIFI_STATE_ERROR;
+        return false;
+    }
+
+    ESP_LOGI(TAG_WIFI, "Connecting to %s...", wifiNetworks[netIdx].ssid);
+    err = esp_wifi_connect();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG_WIFI, "WiFi connect failed: %d", err);
+        wifiState = WIFI_STATE_ERROR;
+        return false;
+    }
+
+    // Wait for connection (max 15 seconds)
+    EventBits_t bits = xEventGroupWaitBits(wifiEventGroup,
+        WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
+        pdFALSE, pdFALSE, pdMS_TO_TICKS(15000));
+
+    if (bits & WIFI_CONNECTED_BIT) {
+        ESP_LOGI(TAG_WIFI, "Connected to %s", wifiNetworks[netIdx].ssid);
+        return true;
+    }
+
+    ESP_LOGW(TAG_WIFI, "Connection to %s failed or timed out", wifiNetworks[netIdx].ssid);
+    wifiState = WIFI_STATE_ERROR;
+    return false;
+}
+
+static void disconnectWiFi() {
+    esp_wifi_disconnect();
+    esp_wifi_stop();
+    wifiState = WIFI_STATE_OFF;
+}
+
+void vWifiTask(void *pvParameters) {
+    ESP_LOGI(TAG_WIFI, "WiFi task starting");
+
+    // Initialize NVS (required for WiFi)
+    esp_err_t ret = nvs_flash_init();
+    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        nvs_flash_erase();
+        ret = nvs_flash_init();
+    }
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG_WIFI, "NVS init failed: %d", ret);
+        vTaskDelete(NULL);
+        return;
+    }
+
+    // Initialize WiFi event group
+    wifiEventGroup = xEventGroupCreate();
+    if (wifiEventGroup == NULL) {
+        ESP_LOGE(TAG_WIFI, "Event group creation failed");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    // Initialize TCP/IP stack (defensive: may already be initialized)
+    ret = esp_netif_init();
+    if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG_WIFI, "netif init failed: %d", ret);
+        vTaskDelete(NULL);
+        return;
+    }
+    ret = esp_event_loop_create_default();
+    if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG_WIFI, "event loop create failed: %d", ret);
+        vTaskDelete(NULL);
+        return;
+    }
+    esp_netif_create_default_wifi_sta();
+
+    wifi_init_config_t initConfig = WIFI_INIT_CONFIG_DEFAULT();
+    ret = esp_wifi_init(&initConfig);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG_WIFI, "WiFi init failed: %d", ret);
+        vTaskDelete(NULL);
+        return;
+    }
+
+    esp_event_handler_instance_register(WIFI_EVENT,
+        ESP_EVENT_ANY_ID, &wifiEventHandler, NULL, NULL);
+    esp_event_handler_instance_register(IP_EVENT,
+        IP_EVENT_STA_GOT_IP, &wifiEventHandler, NULL, NULL);
+
+    ret = esp_wifi_set_mode(WIFI_MODE_STA);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG_WIFI, "WiFi set mode failed: %d", ret);
+        vTaskDelete(NULL);
+        return;
+    }
+
+    // Load last DAPNET fetch timestamp
+    loadDapnetLastFetch();
+    ESP_LOGI(TAG_WIFI, "Last DAPNET fetch: %ld", (long)lastDapnetFetch);
+
+    // Initial delay before first check (let system stabilize)
+    vTaskDelay(pdMS_TO_TICKS(10000));
+
+    for (;;) {
+        if (!WIFI_ENABLED) {
+            wifiState = WIFI_STATE_OFF;
+            // Check every 5 seconds if WiFi was enabled
+            vTaskDelay(pdMS_TO_TICKS(5000));
+            continue;
+        }
+
+        ESP_LOGI(TAG_WIFI, "Starting WiFi check cycle...");
+
+        // Scan for known networks
+        int netIdx = scanForKnownNetworks();
+        if (netIdx >= 0) {
+            // Found a known network — connect and fetch
+            if (connectToNetwork(netIdx)) {
+                wifiState = WIFI_STATE_FETCHING;
+                int count = fetchDapnetMessages();
+                if (count >= 0) {
+                    ESP_LOGI(TAG_WIFI, "Fetched %d new messages", count);
+                    wifiState = WIFI_STATE_OFF;
+                } else {
+                    wifiState = WIFI_STATE_ERROR;
+                }
+                disconnectWiFi();
+            } else {
+                disconnectWiFi();
+            }
+        } else {
+            // No known networks found — stop WiFi to save power
+            ESP_LOGI(TAG_WIFI, "No known networks in range");
+            disconnectWiFi();
+        }
+
+        // Sleep until next check interval
+        ESP_LOGI(TAG_WIFI, "Sleeping for %d minutes", WIFI_CHECK_INTERVAL_MIN);
+        for (int i = 0; i < WIFI_CHECK_INTERVAL_MIN * 60 && WIFI_ENABLED; i++) {
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+    }
 }
 
 void vRadioTask(void *pvParameters) {
@@ -1144,6 +1611,21 @@ static void serialHandleCommand(const char *cmd) {
         // Finalize WiFi config upload
         saveConfig();
         serialWrite("OK:WiFi saved\n", 14);
+    } else if (strncmp(cmd, "WIFI_STATUS", 11) == 0) {
+        // Report current WiFi state
+        char statusBuf[128];
+        const char *stateStr = "OFF";
+        switch (wifiState) {
+            case WIFI_STATE_SCANNING:   stateStr = "SCANNING"; break;
+            case WIFI_STATE_CONNECTING: stateStr = "CONNECTING"; break;
+            case WIFI_STATE_FETCHING:   stateStr = "FETCHING"; break;
+            case WIFI_STATE_ERROR:      stateStr = "ERROR"; break;
+            default:                    stateStr = "OFF"; break;
+        }
+        int len = snprintf(statusBuf, sizeof(statusBuf),
+            "WIFI_STATUS:enabled=%d state=%s last_fetch=%ld\n",
+            WIFI_ENABLED, stateStr, (long)lastDapnetFetch);
+        serialWrite(statusBuf, len);
     } else if (strncmp(cmd, "CONFIG_SET ", 11) == 0) {
         const char *json = cmd + 11;
         cJSON *root = cJSON_Parse(json);
@@ -1567,6 +2049,7 @@ void app_main() {
     esp_log_level_set(TAG_SPIFFS, ESP_LOG_INFO);
     esp_log_level_set(TAG_RADIO, ESP_LOG_INFO);
     esp_log_level_set(TAG_UI, ESP_LOG_WARN);
+    esp_log_level_set(TAG_WIFI, ESP_LOG_INFO);
 
     // --- Watchdog ---
     // Handle case where TWDT was already initialized (e.g. after esp_restart()
@@ -1590,6 +2073,7 @@ void app_main() {
     xTaskCreate(vLedTask, "LedTask", 2048, NULL, LedTaskPriority, NULL);
     xTaskCreate(vUITask, "UITask", 12288, NULL, UITaskPriority, NULL);
     xTaskCreate(vRadioTask, "RadioTask", 8192, NULL, RadioTaskPriority, NULL);
+    xTaskCreate(vWifiTask, "WifiTask", 6144, NULL, WifiTaskPriority, NULL);
 
     ESP_LOGI(TAG_MAIN, "All tasks started. app_main returning.");
     // app_main can return: FreeRTOS scheduler keeps running the tasks.

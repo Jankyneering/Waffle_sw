@@ -49,6 +49,7 @@ typedef enum {
 #define UI_ACTION_FACTORY_RESET 5
 #define UI_ACTION_CALLSIGN_CHANGED 6
 #define UI_ACTION_RIC_TOGGLED  7
+#define UI_ACTION_WIFI_TOGGLED 8
 
 // Message summary for list display
 typedef struct {
@@ -107,6 +108,11 @@ public:
     void setRicCount(int count);
     void setRicSummary(int index, int address, bool enabled, const char *comment);
     bool getRicEnabled(int index);
+
+    // WiFi state for status icon (called from main.cpp)
+    void setWifiState(int state);  // 0=off, 1=scanning, 2=connecting, 3=fetching, 4=error
+    void setWifiEnabled(bool enabled);
+    bool getWifiEnabled();
 
     // Callsign editing result
     const char *getEditedCallsign();
@@ -174,6 +180,10 @@ private:
     int _ricSelected = 0;
     int _ricScrollOffset = 0;
     UIRicSummary _rics[32];
+
+    // WiFi state
+    int _wifiState = 0;       // 0=off, 1=scanning, 2=connecting, 3=fetching, 4=error
+    bool _wifiEnabled = false;
 
     // Callsign editor
     char _editCallsign[UI_CALLSIGN_MAX];

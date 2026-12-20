@@ -22,11 +22,12 @@
 // Settings menu items
 static const char *SETTINGS_ITEMS[] = {
     "RICs",
+    "WiFi",
     "Erase messages",
     "Factory reset",
     "About",
 };
-#define SETTINGS_COUNT 4
+#define SETTINGS_COUNT 5
 
 // Message options menu items
 static const char *MSG_OPTIONS[] = {
@@ -274,6 +275,18 @@ bool UIHandler::getRicEnabled(int index) {
     return _rics[index].enabled;
 }
 
+void UIHandler::setWifiState(int state) {
+    _wifiState = state;
+}
+
+void UIHandler::setWifiEnabled(bool enabled) {
+    _wifiEnabled = enabled;
+}
+
+bool UIHandler::getWifiEnabled() {
+    return _wifiEnabled;
+}
+
 const char *UIHandler::getEditedCallsign() {
     return _editCallsign;
 }
@@ -318,6 +331,19 @@ void UIHandler::drawRSSIbars(u8g2_t *u8g2, u8g2_uint_t x, u8g2_uint_t y, int rss
 
 void UIHandler::createMenuBar(u8g2_t *u8g2, const char *title) {
     u8g2_DrawLine(u8g2, 0, 14, 127, 14);
+    // WiFi status icon (x=84, 8px wide)
+    if (_wifiEnabled) {
+        if (_wifiState == 4) {
+            // Error state
+            u8g2_DrawBitmap(u8g2, 84, 3, 1, 8, wifi_error);
+        } else if (_wifiState >= 1 && _wifiState <= 3) {
+            // Active: scanning/connecting/fetching — draw filled
+            u8g2_DrawBitmap(u8g2, 84, 3, 1, 8, wifi_icon);
+        } else {
+            // Enabled but idle — draw outline only
+            u8g2_DrawFrame(u8g2, 85, 4, 6, 6);
+        }
+    }
     // Envelope icon: driven solely by unread count (source of truth).
     // _newMessage was redundant — set on arrival but never cleared.
     if (_unreadCount > 0) {
@@ -834,13 +860,22 @@ void UIHandler::drawSettings() {
     for (int i = 0; i < visibleLines && (_settingsScrollOffset + i) < SETTINGS_COUNT; i++) {
         int idx = _settingsScrollOffset + i;
         int y = 28 + i * LINE_HEIGHT;
+
+        // Build display string (WiFi shows on/off state)
+        char itemBuf[32];
+        if (idx == 1) {
+            snprintf(itemBuf, sizeof(itemBuf), "WiFi: %s", _wifiEnabled ? "On" : "Off");
+        } else {
+            snprintf(itemBuf, sizeof(itemBuf), "%s", SETTINGS_ITEMS[idx]);
+        }
+
         if (idx == _settingsSelected) {
             u8g2_DrawBox(&u8g2, 0, y - 12, 110, LINE_HEIGHT);
             u8g2_SetDrawColor(&u8g2, 0);
-            u8g2_DrawStr(&u8g2, 4, y, SETTINGS_ITEMS[idx]);
+            u8g2_DrawStr(&u8g2, 4, y, itemBuf);
             u8g2_SetDrawColor(&u8g2, 1);
         } else {
-            u8g2_DrawStr(&u8g2, 4, y, SETTINGS_ITEMS[idx]);
+            u8g2_DrawStr(&u8g2, 4, y, itemBuf);
         }
     }
 
@@ -869,15 +904,19 @@ void UIHandler::btnSettings(UIButton btn) {
             _ricSelected = 0;
             _ricScrollOffset = 0;
             break;
-        case 1: // Erase messages
+        case 1: // WiFi toggle
+            _wifiEnabled = !_wifiEnabled;
+            _pendingAction = UI_ACTION_WIFI_TOGGLED;
+            break;
+        case 2: // Erase messages
             _state = UI_STATE_CONFIRM_ERASE;
             _confirmYes = false;
             break;
-        case 2: // Factory reset
+        case 3: // Factory reset
             _state = UI_STATE_CONFIRM_FACTORY;
             _confirmYes = false;
             break;
-        case 3: // About
+        case 4: // About
             _state = UI_STATE_ABOUT;
             break;
         }
