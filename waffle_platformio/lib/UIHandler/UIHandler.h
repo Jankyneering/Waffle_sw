@@ -85,7 +85,6 @@ public:
     int getRedrawFlag();
     void setRSSI(int rssi);
     void setXTIME(bool xtime);
-    void setNewMessage(bool newMessage);
     void displayMessage(const char *message);
 
     // Unified button handling — returns true if screen changed
@@ -147,7 +146,6 @@ private:
     bool _BACKLIGHT_STATE    = true;
     int _rssi                = -180;
     int _messageRSSI         = -999; // sentinel: no override
-    bool _newMessage         = false;
 
     // State machine
     UIState _state = UI_STATE_IDLE;

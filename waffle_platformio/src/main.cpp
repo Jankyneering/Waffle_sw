@@ -635,7 +635,6 @@ void vUITask(void *pvParameters) {
         // --- New message with notifications ---
         if (newMessage) {
             uiHandler.displayMessage(fullMessage);
-            uiHandler.setNewMessage(true);
 
             // Trigger enabled notification methods
             uint8_t mask = notifyMask;

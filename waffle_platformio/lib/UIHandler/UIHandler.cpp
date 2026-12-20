@@ -220,11 +220,6 @@ void UIHandler::displayMessage(const char *message) {
     _redrawFlag++;
 }
 
-void UIHandler::setNewMessage(bool newMessage) {
-    _newMessage = newMessage;
-    _redrawFlag++;
-}
-
 void UIHandler::showMessagePopup(const char *message) {
     strncpy(_popupMessage, message, UI_MESSAGE_MAX - 1);
     _popupMessage[UI_MESSAGE_MAX - 1] = '\0';
@@ -323,7 +318,9 @@ void UIHandler::drawRSSIbars(u8g2_t *u8g2, u8g2_uint_t x, u8g2_uint_t y, int rss
 
 void UIHandler::createMenuBar(u8g2_t *u8g2, const char *title) {
     u8g2_DrawLine(u8g2, 0, 14, 127, 14);
-    if (_newMessage || _unreadCount > 0) {
+    // Envelope icon: driven solely by unread count (source of truth).
+    // _newMessage was redundant — set on arrival but never cleared.
+    if (_unreadCount > 0) {
         u8g2_DrawBitmap(u8g2, 94, 2, 2, 7, envelope);
     }
     // Use message RSSI override when viewing a stored message, else live RSSI
