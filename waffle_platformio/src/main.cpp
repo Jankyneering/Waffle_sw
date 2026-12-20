@@ -75,6 +75,24 @@ char CALLSIGN[32] = "N0CALL";
 int XTIME_ADDRESS = 208;
 RicEntry rics[MAX_RICS];
 
+// === WiFi / DAPNET Handover Configuration ===
+#define MAX_WIFI_NETWORKS 32
+#define WIFI_SSID_MAX 32
+#define WIFI_PASS_MAX 64
+#define DAPNET_USER_MAX 32
+#define DAPNET_PASS_MAX 64
+
+typedef struct {
+    char ssid[WIFI_SSID_MAX];
+    char password[WIFI_PASS_MAX];
+} WiFiNetwork;
+
+bool WIFI_ENABLED = false;
+int WIFI_CHECK_INTERVAL_MIN = 5;  // minutes between DAPNET fetch attempts
+char DAPNET_USER[DAPNET_USER_MAX] = "";
+char DAPNET_PASS[DAPNET_PASS_MAX] = "";
+WiFiNetwork wifiNetworks[MAX_WIFI_NETWORKS];
+
 static const UBaseType_t UITaskPriority    = 2;
 static const UBaseType_t RadioTaskPriority = 3;
 static const UBaseType_t LedTaskPriority   = 1;
@@ -131,6 +149,16 @@ void readConfig() {
         rics[i].notifyBuzzer = false;
         rics[i].notifyFlash = false;
         rics[i].comment[0] = 0;
+    }
+
+    // WiFi defaults
+    WIFI_ENABLED = false;
+    WIFI_CHECK_INTERVAL_MIN = 5;
+    DAPNET_USER[0] = 0;
+    DAPNET_PASS[0] = 0;
+    for (int i = 0; i < MAX_WIFI_NETWORKS; i++) {
+        wifiNetworks[i].ssid[0] = 0;
+        wifiNetworks[i].password[0] = 0;
     }
 
     FILE *f = fopen("/spiffs/config.json", "r");
@@ -230,6 +258,50 @@ void readConfig() {
                     i++;
                 }
             }
+        }
+    }
+
+    // === WiFi / DAPNET settings ===
+    cJSON *wifiEnabled = cJSON_GetObjectItem(root, "WIFI_ENABLED");
+    if (wifiEnabled != NULL && cJSON_IsBool(wifiEnabled)) {
+        WIFI_ENABLED = cJSON_IsTrue(wifiEnabled);
+    }
+
+    cJSON *wifiInterval = cJSON_GetObjectItem(root, "WIFI_CHECK_INTERVAL_MIN");
+    if (wifiInterval != NULL && cJSON_IsNumber(wifiInterval)) {
+        WIFI_CHECK_INTERVAL_MIN = wifiInterval->valueint;
+        if (WIFI_CHECK_INTERVAL_MIN < 1) WIFI_CHECK_INTERVAL_MIN = 1;
+    }
+
+    cJSON *dapnetUser = cJSON_GetObjectItem(root, "DAPNET_USER");
+    if (dapnetUser != NULL && cJSON_IsString(dapnetUser)) {
+        strncpy(DAPNET_USER, dapnetUser->valuestring, DAPNET_USER_MAX - 1);
+        DAPNET_USER[DAPNET_USER_MAX - 1] = 0;
+    }
+
+    cJSON *dapnetPass = cJSON_GetObjectItem(root, "DAPNET_PASS");
+    if (dapnetPass != NULL && cJSON_IsString(dapnetPass)) {
+        strncpy(DAPNET_PASS, dapnetPass->valuestring, DAPNET_PASS_MAX - 1);
+        DAPNET_PASS[DAPNET_PASS_MAX - 1] = 0;
+    }
+
+    cJSON *wifiNets = cJSON_GetObjectItem(root, "WIFI_NETWORKS");
+    if (wifiNets != NULL && cJSON_IsArray(wifiNets)) {
+        cJSON *net = NULL;
+        int i = 0;
+        cJSON_ArrayForEach(net, wifiNets) {
+            if (i >= MAX_WIFI_NETWORKS) break;
+            cJSON *ssid = cJSON_GetObjectItem(net, "ssid");
+            cJSON *pass = cJSON_GetObjectItem(net, "pass");
+            if (ssid != NULL && cJSON_IsString(ssid)) {
+                strncpy(wifiNetworks[i].ssid, ssid->valuestring, WIFI_SSID_MAX - 1);
+                wifiNetworks[i].ssid[WIFI_SSID_MAX - 1] = 0;
+            }
+            if (pass != NULL && cJSON_IsString(pass)) {
+                strncpy(wifiNetworks[i].password, pass->valuestring, WIFI_PASS_MAX - 1);
+                wifiNetworks[i].password[WIFI_PASS_MAX - 1] = 0;
+            }
+            i++;
         }
     }
 
@@ -853,6 +925,22 @@ static void saveConfig() {
         cJSON_AddItemToArray(addrs, entry);
     }
     cJSON_AddItemToObject(root, "ADDRESSES", addrs);
+
+    // WiFi / DAPNET settings
+    cJSON_AddBoolToObject(root, "WIFI_ENABLED", WIFI_ENABLED);
+    cJSON_AddNumberToObject(root, "WIFI_CHECK_INTERVAL_MIN", WIFI_CHECK_INTERVAL_MIN);
+    cJSON_AddStringToObject(root, "DAPNET_USER", DAPNET_USER);
+    cJSON_AddStringToObject(root, "DAPNET_PASS", DAPNET_PASS);
+
+    cJSON *wifiNets = cJSON_CreateArray();
+    for (int i = 0; i < MAX_WIFI_NETWORKS; i++) {
+        cJSON *net = cJSON_CreateObject();
+        cJSON_AddStringToObject(net, "ssid", wifiNetworks[i].ssid);
+        cJSON_AddStringToObject(net, "pass", wifiNetworks[i].password);
+        cJSON_AddItemToArray(wifiNets, net);
+    }
+    cJSON_AddItemToObject(root, "WIFI_NETWORKS", wifiNets);
+
     ESP_LOGI(TAG_SPIFFS, "saveConfig: JSON built, printing...");
 
     char *jsonStr = cJSON_PrintUnformatted(root);
@@ -890,6 +978,21 @@ static void serialSendConfig() {
         cJSON_AddItemToArray(addrs, entry);
     }
     cJSON_AddItemToObject(root, "ADDRESSES", addrs);
+
+    // WiFi / DAPNET settings
+    cJSON_AddBoolToObject(root, "WIFI_ENABLED", WIFI_ENABLED);
+    cJSON_AddNumberToObject(root, "WIFI_CHECK_INTERVAL_MIN", WIFI_CHECK_INTERVAL_MIN);
+    cJSON_AddStringToObject(root, "DAPNET_USER", DAPNET_USER);
+    cJSON_AddStringToObject(root, "DAPNET_PASS", DAPNET_PASS);
+
+    cJSON *wifiNets = cJSON_CreateArray();
+    for (int i = 0; i < MAX_WIFI_NETWORKS; i++) {
+        cJSON *net = cJSON_CreateObject();
+        cJSON_AddStringToObject(net, "ssid", wifiNetworks[i].ssid);
+        cJSON_AddStringToObject(net, "pass", wifiNetworks[i].password);
+        cJSON_AddItemToArray(wifiNets, net);
+    }
+    cJSON_AddItemToObject(root, "WIFI_NETWORKS", wifiNets);
 
     char *jsonStr = cJSON_PrintUnformatted(root);
     if (jsonStr != NULL) {
@@ -978,6 +1081,69 @@ static void serialHandleCommand(const char *cmd) {
         saveConfig();
         loadRicSummaries();
         serialWrite("OK:Config saved\n", 16);
+    } else if (strncmp(cmd, "WIFI_BEGIN ", 11) == 0) {
+        // Start WiFi config upload: WIFI_BEGIN {enabled,interval,user,pass}
+        const char *json = cmd + 11;
+        cJSON *root = cJSON_Parse(json);
+        if (root == NULL) {
+            serialWrite("ERR:Invalid JSON\n", 16);
+            return;
+        }
+        cJSON *en = cJSON_GetObjectItem(root, "enabled");
+        if (en != NULL) WIFI_ENABLED = cJSON_IsTrue(en);
+        cJSON *interval = cJSON_GetObjectItem(root, "interval");
+        if (interval != NULL && cJSON_IsNumber(interval)) {
+            WIFI_CHECK_INTERVAL_MIN = interval->valueint;
+            if (WIFI_CHECK_INTERVAL_MIN < 1) WIFI_CHECK_INTERVAL_MIN = 1;
+        }
+        cJSON *user = cJSON_GetObjectItem(root, "user");
+        if (user != NULL && cJSON_IsString(user)) {
+            strncpy(DAPNET_USER, user->valuestring, DAPNET_USER_MAX - 1);
+            DAPNET_USER[DAPNET_USER_MAX - 1] = 0;
+        }
+        cJSON *pass = cJSON_GetObjectItem(root, "pass");
+        if (pass != NULL && cJSON_IsString(pass)) {
+            strncpy(DAPNET_PASS, pass->valuestring, DAPNET_PASS_MAX - 1);
+            DAPNET_PASS[DAPNET_PASS_MAX - 1] = 0;
+        }
+        cJSON_Delete(root);
+        // Clear all WiFi networks
+        for (int i = 0; i < MAX_WIFI_NETWORKS; i++) {
+            wifiNetworks[i].ssid[0] = 0;
+            wifiNetworks[i].password[0] = 0;
+        }
+        serialWrite("OK:WIFI_BEGIN\n", 14);
+    } else if (strncmp(cmd, "WIFI_SET ", 9) == 0) {
+        // Set a single WiFi network: WIFI_SET <index> {"ssid":"...","pass":"..."}
+        const char *p = cmd + 9;
+        int index = atoi(p);
+        const char *space = strchr(p, ' ');
+        if (space == NULL || index < 0 || index >= MAX_WIFI_NETWORKS) {
+            serialWrite("ERR:Bad WIFI_SET\n", 16);
+            return;
+        }
+        const char *json = space + 1;
+        cJSON *root = cJSON_Parse(json);
+        if (root == NULL) {
+            serialWrite("ERR:Invalid JSON\n", 16);
+            return;
+        }
+        cJSON *ssid = cJSON_GetObjectItem(root, "ssid");
+        cJSON *pass = cJSON_GetObjectItem(root, "pass");
+        if (ssid != NULL && cJSON_IsString(ssid)) {
+            strncpy(wifiNetworks[index].ssid, ssid->valuestring, WIFI_SSID_MAX - 1);
+            wifiNetworks[index].ssid[WIFI_SSID_MAX - 1] = 0;
+        }
+        if (pass != NULL && cJSON_IsString(pass)) {
+            strncpy(wifiNetworks[index].password, pass->valuestring, WIFI_PASS_MAX - 1);
+            wifiNetworks[index].password[WIFI_PASS_MAX - 1] = 0;
+        }
+        cJSON_Delete(root);
+        serialWrite("OK:WIFI\n", 8);
+    } else if (strncmp(cmd, "WIFI_END", 8) == 0) {
+        // Finalize WiFi config upload
+        saveConfig();
+        serialWrite("OK:WiFi saved\n", 14);
     } else if (strncmp(cmd, "CONFIG_SET ", 11) == 0) {
         const char *json = cmd + 11;
         cJSON *root = cJSON_Parse(json);

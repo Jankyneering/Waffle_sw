@@ -328,6 +328,43 @@
                     </div>
                 </div>
 
+                <!-- WiFi / DAPNET Handover -->
+                <div class="card">
+                    <h2>📡 WiFi / DAPNET Handover</h2>
+                    <div class="row" style="align-items:center;">
+                        <div>
+                            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                                <input type="checkbox" id="wifiEnabled"> Enable WiFi handover
+                            </label>
+                        </div>
+                        <div>
+                            <label>Check interval (min)</label>
+                            <input type="number" id="wifiInterval" value="5" min="1" max="1440" style="width:80px;">
+                        </div>
+                    </div>
+                    <div class="row" style="margin-top:8px;">
+                        <div>
+                            <label>DAPNET Username (callsign)</label>
+                            <input type="text" id="dapnetUser" maxlength="31" placeholder="on4pfd" autocomplete="off">
+                        </div>
+                        <div>
+                            <label>DAPNET Password</label>
+                            <input type="password" id="dapnetPass" maxlength="63" placeholder="••••••••" autocomplete="new-password">
+                        </div>
+                    </div>
+                    <h3 style="margin-top:16px;font-size:0.9em;">Known WiFi Networks (up to 32)</h3>
+                    <table>
+                        <thead>
+                            <tr><th>#</th><th>SSID</th><th>Password</th></tr>
+                        </thead>
+                        <tbody id="wifiTable"></tbody>
+                    </table>
+                    <label style="margin-top:8px;font-size:0.8em;color:#666;">
+                        When enabled, the pager periodically scans for these networks. If one is found,
+                        it connects, fetches missed DAPNET messages via the API, then disconnects.
+                    </label>
+                </div>
+
                 <!-- POCSAG Addresses -->
                 <div class="card">
                     <h2>POCSAG Addresses (RICs)</h2>
@@ -548,7 +585,8 @@
         // === Message Feed ===
         function addMessageToFeed(ric, text, rssi, comment, isRead) {
             const feed = $('messageFeed');
-            if (feed.querySelector('span')) feed.innerHTML = '';
+            const placeholder = feed.querySelector(':scope > span');
+            if (placeholder) feed.innerHTML = '';
 
             const key = ric + '|' + text;
             if (seenMessages.has(key)) return;
@@ -585,6 +623,44 @@
 
         // === Build address table ===
         const MAX_RICS = 32;
+        const MAX_WIFI_NETWORKS = 32;
+
+        function buildWiFiTable() {
+            const tbody = $('wifiTable');
+            tbody.innerHTML = '';
+            for (let i = 0; i < MAX_WIFI_NETWORKS; i++) {
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td>${i}</td>
+                    <td><input type="text" id="wifi_${i}_ssid" maxlength="31" placeholder="SSID" autocomplete="off"></td>
+                    <td><input type="password" id="wifi_${i}_pass" maxlength="63" placeholder="Password" autocomplete="new-password"></td>
+                `;
+                tbody.appendChild(tr);
+            }
+        }
+
+        function getWiFiNetworksFromTable() {
+            const nets = [];
+            for (let i = 0; i < MAX_WIFI_NETWORKS; i++) {
+                nets.push({
+                    ssid: $(`wifi_${i}_ssid`).value || '',
+                    pass: $(`wifi_${i}_pass`).value || ''
+                });
+            }
+            return nets;
+        }
+
+        function setWiFiNetworksToTable(nets) {
+            for (let i = 0; i < MAX_WIFI_NETWORKS; i++) {
+                if (nets && nets[i]) {
+                    $(`wifi_${i}_ssid`).value = nets[i].ssid || '';
+                    $(`wifi_${i}_pass`).value = nets[i].pass || '';
+                } else {
+                    $(`wifi_${i}_ssid`).value = '';
+                    $(`wifi_${i}_pass`).value = '';
+                }
+            }
+        }
 
         function buildAddressTable() {
             const tbody = $('addressTable');
@@ -813,6 +889,11 @@
                     $('callsign').value = config.CALLSIGN || '';
                     $('xtimeAddress').value = config.XTIME_ADDRESS || 208;
                     setAddressesToTable(config.ADDRESSES);
+                    $('wifiEnabled').checked = !!config.WIFI_ENABLED;
+                    $('wifiInterval').value = config.WIFI_CHECK_INTERVAL_MIN || 5;
+                    $('dapnetUser').value = config.DAPNET_USER || '';
+                    $('dapnetPass').value = config.DAPNET_PASS || '';
+                    setWiFiNetworksToTable(config.WIFI_NETWORKS || []);
                     log('Config received from device');
                     showStatus('Configuration loaded', false);
                 } catch (e) {
@@ -932,7 +1013,8 @@
             progress.style.display = 'block';
 
             const addrs = getAddressesFromTable();
-            const total = MAX_RICS + 2; // BEGIN + 32 RICs + END
+            const wifiNets = getWiFiNetworksFromTable();
+            const total = MAX_RICS + MAX_WIFI_NETWORKS + 4; // CONFIG_BEGIN + 32 RICs + CONFIG_END + WIFI_BEGIN + 32 WIFI_SETs + WIFI_END
 
             try {
                 // Step 1: CONFIG_BEGIN with header
@@ -953,10 +1035,36 @@
                     await sleep(80); // small delay to avoid overwhelming serial
                 }
 
-                // Step 3: CONFIG_END to save
-                bar.style.width = '100%';
-                text.textContent = 'Saving config...';
+                // Step 3: CONFIG_END to save RICs
+                text.textContent = 'Saving RIC config...';
                 sendCommand('CONFIG_END');
+                await sleep(300);
+
+                // Step 4: WIFI_BEGIN with header
+                let pct = Math.round((MAX_RICS + 1) / total * 100);
+                bar.style.width = pct + '%';
+                text.textContent = 'Writing WiFi settings...';
+                sendCommand('WIFI_BEGIN ' + JSON.stringify({
+                    enabled: $('wifiEnabled').checked,
+                    interval: parseInt($('wifiInterval').value) || 5,
+                    user: $('dapnetUser').value,
+                    pass: $('dapnetPass').value
+                }));
+                await sleep(200);
+
+                // Step 5: Send each WiFi network individually
+                for (let i = 0; i < MAX_WIFI_NETWORKS; i++) {
+                    pct = Math.round((MAX_RICS + 2 + i) / total * 100);
+                    bar.style.width = pct + '%';
+                    text.textContent = `Writing WiFi network ${i + 1}/${MAX_WIFI_NETWORKS}...`;
+                    sendCommand(`WIFI_SET ${i} ${JSON.stringify(wifiNets[i])}`);
+                    await sleep(80);
+                }
+
+                // Step 6: WIFI_END to save
+                bar.style.width = '100%';
+                text.textContent = 'Saving WiFi config...';
+                sendCommand('WIFI_END');
                 await sleep(300);
 
                 text.textContent = 'Config written successfully!';
@@ -1045,6 +1153,7 @@
         }
 
         buildAddressTable();
+        buildWiFiTable();
         clearScreen();
     </script>
 </body>
