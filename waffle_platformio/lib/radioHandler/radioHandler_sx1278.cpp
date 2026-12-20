@@ -29,51 +29,48 @@
 #include <freertos/task.h>
 
 // === SX1278 Register Addresses (FSK mode) ===
-#define SX1278_REG_FIFO          0x00
-#define SX1278_REG_OPMODE        0x01
-#define SX1278_REG_DATAMODUL     0x02
-#define SX1278_REG_BITRATEMSB    0x03
-#define SX1278_REG_BITRATELSB    0x04
-#define SX1278_REG_FDEVMSB       0x05
-#define SX1278_REG_FDEVLSB       0x06
-#define SX1278_REG_FRFMSB        0x07
-#define SX1278_REG_FRFMID        0x08
-#define SX1278_REG_FRFLSB        0x09
-#define SX1278_REG_LNA           0x0D
-#define SX1278_REG_RXCONFIG      0x0E
-#define SX1278_REG_RSSICONFIG    0x0F
-#define SX1278_REG_RSSIVALUE     0x12
-#define SX1278_REG_RXBW          0x13
-#define SX1278_REG_PREAMBLEMSB   0x25
-#define SX1278_REG_PREAMBLELSB   0x26
-#define SX1278_REG_SYNCCONFIG    0x27
-#define SX1278_REG_SYNCVALUE1    0x28
-#define SX1278_REG_PACKETCONFIG1 0x30
-#define SX1278_REG_PACKETCONFIG2 0x31
-#define SX1278_REG_PAYLOADLENGTH 0x32
-#define SX1278_REG_FIFOTHRESH    0x35
-#define SX1278_REG_IRQFLAGS1     0x3E
-#define SX1278_REG_IRQFLAGS2     0x3F
-#define SX1278_REG_DIOMAPPING1   0x40
-#define SX1278_REG_DIOMAPPING2   0x41
-#define SX1278_REG_VERSION       0x42
+#define SX1278_REG_FIFO            0x00
+#define SX1278_REG_OPMODE          0x01
+#define SX1278_REG_BITRATEMSB      0x02
+#define SX1278_REG_BITRATELSB      0x03
+#define SX1278_REG_FDEVMSB         0x04
+#define SX1278_REG_FDEVLSB         0x05
+#define SX1278_REG_FRFMSB          0x06
+#define SX1278_REG_FRFMID          0x07
+#define SX1278_REG_FRFLSB          0x08
+#define SX1278_REG_PARAMP          0x0A
+#define SX1278_REG_LNA             0x0C
+#define SX1278_REG_RXCONFIG        0x0D
+#define SX1278_REG_RSSICONFIG      0x0E
+#define SX1278_REG_RSSIVALUE       0x11
+#define SX1278_REG_RXBW            0x12
+#define SX1278_REG_PREAMBLEDETECT  0x1F
+#define SX1278_REG_PREAMBLEMSB     0x25
+#define SX1278_REG_PREAMBLELSB     0x26
+#define SX1278_REG_SYNCCONFIG      0x27
+#define SX1278_REG_SYNCVALUE1      0x28
+#define SX1278_REG_PACKETCONFIG1   0x30
+#define SX1278_REG_PACKETCONFIG2   0x31
+#define SX1278_REG_PAYLOADLENGTH   0x32
+#define SX1278_REG_FIFOTHRESH      0x35
+#define SX1278_REG_IRQFLAGS1       0x3E
+#define SX1278_REG_IRQFLAGS2       0x3F
+#define SX1278_REG_DIOMAPPING1     0x40
+#define SX1278_REG_DIOMAPPING2     0x41
+#define SX1278_REG_VERSION         0x42
 
 // === SX1278 RegOpMode bits ===
 #define SX1278_MODE_SLEEP     0x00
 #define SX1278_MODE_STDBY     0x01
 #define SX1278_MODE_FS        0x02
-#define SX1278_MODE_RX        0x04
-#define SX1278_LONG_RANGE_OFF 0x00 // FSK/OOK mode
-
-// === SX1278 RegDataModul bits ===
-#define SX1278_DATAMODE_PACKET       0x00
-#define SX1278_DATAMODE_CONT_WITH_BS 0x40
-#define SX1278_MODULATION_FSK        0x00
-#define SX1278_SHAPING_NONE          0x00
+#define SX1278_MODE_RX        0x05
+#define SX1278_LONG_RANGE_OFF 0x00
+#define SX1278_LOW_FREQ_ON    0x08
+#define SX1278_OPMODE_FSK_LF  (SX1278_LONG_RANGE_OFF | SX1278_LOW_FREQ_ON)
 
 // === SX1278 RegSyncConfig bits ===
 #define SX1278_SYNC_ON      0x10
-#define SX1278_SYNC_SIZE_4  0x18 // (4-1) << 3 = 3 << 3 = 0x18
+#define SX1278_SYNC_SIZE_4  0x03
 
 // === SX1278 RegPacketConfig1 bits ===
 #define SX1278_PACKET_FIXED_LEN  0x00
@@ -82,22 +79,21 @@
 #define SX1278_ADDR_FILT_OFF     0x00
 
 // === SX1278 RegPacketConfig2 bits ===
-#define SX1278_PACKET_MODE_FSK   0x00
+#define SX1278_PACKET_MODE_FSK   0x40
 
 // === SX1278 RegDioMapping1: DIO0 = PayloadReady (00 in bits 7-6) ===
 #define SX1278_DIO0_PAYLOADREADY  0x00
-#define SX1278_DIO0_SYNCADDRESS   0xC0 // bits 7-6 = 11
 
 // === SX1278 RegIrqFlags2 bits ===
 #define SX1278_IRQ2_PAYLOADREADY  0x04
-#define SX1278_IRQ2_SYNCADDRESS   0x01
-#define SX1278_IRQ2_FIFOOVERRUN   0x02
+#define SX1278_IRQ2_FIFOOVERRUN   0x08
 
 // === SX1278 RegIrqFlags1 bits ===
-#define SX1278_IRQ1_MODEREADY     0x80
-#define SX1278_IRQ1_RXREADY       0x40
-#define SX1278_IRQ1_RSSI          0x08
+#define SX1278_IRQ1_MODEREADY      0x80
+#define SX1278_IRQ1_RXREADY        0x40
+#define SX1278_IRQ1_RSSI           0x08
 #define SX1278_IRQ1_PREAMBLEDETECT 0x02
+#define SX1278_IRQ1_SYNCADDRESS    0x01
 
 // === RF parameters ===
 #define SX1278_FXOSC      32000000UL
@@ -113,8 +109,8 @@
 #define POCSAG_FDEV_REG     74
 
 // RX bandwidth: ~15.6 kHz (wide enough for 1200bd + 4.5kHz deviation)
-// RegRxBw = 0x15 (mantissa/exp encoding per datasheet Table 25)
-#define POCSAG_RXBW_REG     0x15
+// RegRxBw = 0x05 (mantissa 16, exponent 5)
+#define POCSAG_RXBW_REG     0x05
 
 // === BCH(32,21) generator polynomial ===
 #define BCH_GENERATOR 0x769
@@ -258,12 +254,11 @@ int radioHandler::configFSK() {
     ESP_LOGI(_tag, "Configuring FSK packet mode for POCSAG...");
 
     // Sleep mode first
-    writeReg(SX1278_REG_OPMODE, SX1278_LONG_RANGE_OFF | SX1278_MODE_SLEEP);
+    writeReg(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_SLEEP);
     vTaskDelay(pdMS_TO_TICKS(10));
 
-    // FSK mode, packet mode, no shaping
-    writeReg(SX1278_REG_DATAMODUL,
-             SX1278_DATAMODE_PACKET | SX1278_MODULATION_FSK | SX1278_SHAPING_NONE);
+    // No modulation shaping, default PA ramp
+    writeReg(SX1278_REG_PARAMP, 0x09);
 
     // Bit rate: 1200 bps
     writeReg(SX1278_REG_BITRATEMSB, (uint8_t)(POCSAG_BITRATE_REG >> 8));
@@ -279,14 +274,16 @@ int radioHandler::configFSK() {
     // LNA: max gain, boost on
     writeReg(SX1278_REG_LNA, 0x23);
 
-    // RX config: restart RX on collision, AFC auto, AGC auto
+    // AGC auto, triggered by preamble detect; AFC off
     writeReg(SX1278_REG_RXCONFIG, 0x0E);
+    writeReg(SX1278_REG_RSSICONFIG, 0x02);
+    writeReg(SX1278_REG_PREAMBLEDETECT, 0xAA);
 
-    // Preamble length: 576 bits (POCSAG minimum) = 0x0240
-    writeReg(SX1278_REG_PREAMBLEMSB, 0x02);
-    writeReg(SX1278_REG_PREAMBLELSB, 0x40);
+    // Preamble length: 576 bits = 72 bytes
+    writeReg(SX1278_REG_PREAMBLEMSB, 0x00);
+    writeReg(SX1278_REG_PREAMBLELSB, 0x48);
 
-    // Sync word: enabled, 4 bytes
+    // Sync word: enabled, 4 bytes, automatic RX restart off
     writeReg(SX1278_REG_SYNCCONFIG, SX1278_SYNC_ON | SX1278_SYNC_SIZE_4);
     setSyncWord(POCSAG_BATCH_SYNC);
 
@@ -294,14 +291,14 @@ int radioHandler::configFSK() {
     writeReg(SX1278_REG_PACKETCONFIG1,
              SX1278_PACKET_FIXED_LEN | SX1278_CRC_OFF | SX1278_ADDR_FILT_OFF);
 
-    // Packet config 2: FSK packet mode, no AES, RX payload ready on DIO0
+    // Packet config 2: packet mode
     writeReg(SX1278_REG_PACKETCONFIG2, SX1278_PACKET_MODE_FSK);
 
     // Payload length: 64 bytes (16 codewords = 1 POCSAG batch after sync)
     writeReg(SX1278_REG_PAYLOADLENGTH, POCSAG_BATCH_BYTES);
 
     // FIFO threshold: interrupt when at least 1 byte in FIFO
-    writeReg(SX1278_REG_FIFOTHRESH, 0x01);
+    writeReg(SX1278_REG_FIFOTHRESH, 0x00);
 
     // DIO mapping: DIO0 = PayloadReady (bits 7-6 = 00)
     writeReg(SX1278_REG_DIOMAPPING1, SX1278_DIO0_PAYLOADREADY);
@@ -312,7 +309,7 @@ int radioHandler::configFSK() {
     readReg(SX1278_REG_IRQFLAGS2);
 
     // Standby
-    writeReg(SX1278_REG_OPMODE, SX1278_LONG_RANGE_OFF | SX1278_MODE_STDBY);
+    writeReg(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_STDBY);
     vTaskDelay(pdMS_TO_TICKS(5));
 
     ESP_LOGI(_tag, "FSK config done");
@@ -391,9 +388,9 @@ int radioHandler::begin(float frequencyMHz, const char *tag, esp_log_level_t lev
         // Diagnostic: read several registers to help identify the issue
         ESP_LOGI(_tag, "Diagnostic register dump:");
         ESP_LOGI(_tag, "  REG_OPMODE(0x01)      = 0x%02X", readReg(0x01));
-        ESP_LOGI(_tag, "  REG_FRFMSB(0x07)      = 0x%02X", readReg(0x07));
-        ESP_LOGI(_tag, "  REG_FRFMID(0x08)      = 0x%02X", readReg(0x08));
-        ESP_LOGI(_tag, "  REG_FRFLSB(0x09)      = 0x%02X", readReg(0x09));
+        ESP_LOGI(_tag, "  REG_FRFMSB(0x06)      = 0x%02X", readReg(0x06));
+        ESP_LOGI(_tag, "  REG_FRFMID(0x07)      = 0x%02X", readReg(0x07));
+        ESP_LOGI(_tag, "  REG_FRFLSB(0x08)      = 0x%02X", readReg(0x08));
         ESP_LOGI(_tag, "  REG_VERSION(0x42)     = 0x%02X", readReg(0x42));
         ESP_LOGI(_tag, "  Check: SCK=%d MISO=%d MOSI=%d CS=%d RST=%d",
                  _pin_sck, _pin_miso, _pin_mosi, _pin_cs, _pin_rst);
@@ -405,6 +402,16 @@ int radioHandler::begin(float frequencyMHz, const char *tag, esp_log_level_t lev
     configFSK();
     setFrequency(frequencyMHz);
 
+    ESP_LOGI(_tag, "FSK readback: bitrate=%02X%02X fdev=%02X%02X frf=%02X%02X%02X",
+             readReg(SX1278_REG_BITRATEMSB), readReg(SX1278_REG_BITRATELSB),
+             readReg(SX1278_REG_FDEVMSB), readReg(SX1278_REG_FDEVLSB),
+             readReg(SX1278_REG_FRFMSB), readReg(SX1278_REG_FRFMID),
+             readReg(SX1278_REG_FRFLSB));
+    ESP_LOGI(_tag, "FSK readback: lna=%02X rxconfig=%02X rxbw=%02X preamble=%02X sync=%02X packet2=%02X",
+             readReg(SX1278_REG_LNA), readReg(SX1278_REG_RXCONFIG),
+             readReg(SX1278_REG_RXBW), readReg(SX1278_REG_PREAMBLEDETECT),
+             readReg(SX1278_REG_SYNCCONFIG), readReg(SX1278_REG_PACKETCONFIG2));
+
     if (_pin_dio0 >= 0) {
         gpio_isr_handler_add((gpio_num_t)_pin_dio0, dio0IsrHandler, this);
     }
@@ -414,15 +421,19 @@ int radioHandler::begin(float frequencyMHz, const char *tag, esp_log_level_t lev
 }
 
 int radioHandler::startRx() {
+    // Restart from standby so each batch starts with an empty FIFO
+    writeReg(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_STDBY);
+    vTaskDelay(pdMS_TO_TICKS(5));
+
     // Clear IRQ flags
     readReg(SX1278_REG_IRQFLAGS1);
     readReg(SX1278_REG_IRQFLAGS2);
 
     // Enter RX mode (FSK, continuous reception)
-    writeReg(SX1278_REG_OPMODE, SX1278_LONG_RANGE_OFF | SX1278_MODE_RX);
+    writeReg(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_RX);
 
     _rxActive = true;
-    ESP_LOGI(_tag, "RX started");
+    ESP_LOGI(_tag, "RX started (opmode=0x%02X)", readReg(SX1278_REG_OPMODE));
     return 0;
 }
 
@@ -597,8 +608,6 @@ void radioHandler::processRadio() {
 
     if (irqFlags2 & SX1278_IRQ2_PAYLOADREADY) {
         // Read RSSI
-        writeReg(SX1278_REG_RSSICONFIG, 0x01); // Start RSSI measurement
-        vTaskDelay(pdMS_TO_TICKS(1));
         uint8_t rssiRaw = readReg(SX1278_REG_RSSIVALUE);
         _lastRSSI = -(int)(rssiRaw / 2);
 

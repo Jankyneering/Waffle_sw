@@ -19,8 +19,9 @@
  *  - 7-bit ASCII message unpacking across codeword boundaries
  *
  * SX1278 register configuration for direct mode:
- *  - RegDataModul (0x02) = 0x40: continuous mode with bit synchronizer
- *  - RegDioMapping1 (0x40) = 0x00: DIO1=ClkOut, DIO2=Data
+ *  - RegPacketConfig2 (0x31) = 0x00: continuous mode
+ *  - RegOokPeak (0x14) bit 5 = 1: bit synchronizer enabled
+ *  - RegDioMapping1 (0x40) = 0x00: DIO1=DCLK, DIO2=Data
  *  - No packet handler, no FIFO, no sync word hardware detection
  */
 
@@ -35,40 +36,43 @@
 #include <freertos/task.h>
 
 // === SX1278 Register Addresses (FSK mode) ===
-#define SX1278_REG_FIFO          0x00
-#define SX1278_REG_OPMODE        0x01
-#define SX1278_REG_DATAMODUL     0x02
-#define SX1278_REG_BITRATEMSB    0x03
-#define SX1278_REG_BITRATELSB    0x04
-#define SX1278_REG_FDEVMSB       0x05
-#define SX1278_REG_FDEVLSB       0x06
-#define SX1278_REG_FRFMSB        0x07
-#define SX1278_REG_FRFMID        0x08
-#define SX1278_REG_FRFLSB        0x09
-#define SX1278_REG_LNA           0x0D
-#define SX1278_REG_RXCONFIG      0x0E
-#define SX1278_REG_RSSICONFIG    0x0F
-#define SX1278_REG_RSSIVALUE     0x12
-#define SX1278_REG_RXBW          0x13
-#define SX1278_REG_IRQFLAGS1     0x3E
-#define SX1278_REG_IRQFLAGS2     0x3F
-#define SX1278_REG_DIOMAPPING1   0x40
-#define SX1278_REG_DIOMAPPING2   0x41
-#define SX1278_REG_VERSION       0x42
+#define SX1278_REG_FIFO            0x00
+#define SX1278_REG_OPMODE          0x01
+#define SX1278_REG_BITRATEMSB      0x02
+#define SX1278_REG_BITRATELSB      0x03
+#define SX1278_REG_FDEVMSB         0x04
+#define SX1278_REG_FDEVLSB         0x05
+#define SX1278_REG_FRFMSB          0x06
+#define SX1278_REG_FRFMID          0x07
+#define SX1278_REG_FRFLSB          0x08
+#define SX1278_REG_PARAMP          0x0A
+#define SX1278_REG_LNA             0x0C
+#define SX1278_REG_RXCONFIG        0x0D
+#define SX1278_REG_RSSICONFIG      0x0E
+#define SX1278_REG_RSSIVALUE       0x11
+#define SX1278_REG_RXBW            0x12
+#define SX1278_REG_OOKPEAK         0x14
+#define SX1278_REG_PREAMBLEDETECT  0x1F
+#define SX1278_REG_SYNCCONFIG      0x27
+#define SX1278_REG_PACKETCONFIG2   0x31
+#define SX1278_REG_IRQFLAGS1       0x3E
+#define SX1278_REG_IRQFLAGS2       0x3F
+#define SX1278_REG_DIOMAPPING1     0x40
+#define SX1278_REG_DIOMAPPING2     0x41
+#define SX1278_REG_VERSION         0x42
 
 // === SX1278 RegOpMode ===
 #define SX1278_MODE_SLEEP     0x00
 #define SX1278_MODE_STDBY     0x01
-#define SX1278_MODE_RX        0x04
+#define SX1278_MODE_RX        0x05
 #define SX1278_LONG_RANGE_OFF 0x00
+#define SX1278_LOW_FREQ_ON    0x08
+#define SX1278_OPMODE_FSK_LF  (SX1278_LONG_RANGE_OFF | SX1278_LOW_FREQ_ON)
 
-// === SX1278 RegDataModul ===
-// Bits 7-6: DataMode (01 = continuous with bit synchronizer)
-// Bits 5-4: ModulationType (00 = FSK)
-// Bits 3-2: ModulationShaping (00 = none)
-#define SX1278_DATAMODE_CONT_BS  0x40
-#define SX1278_MODULATION_FSK    0x00
-#define SX1278_SHAPING_NONE      0x00
+// === SX1278 direct-mode bits ===
+#define SX1278_DATA_MODE_CONTINUOUS  0x00
+#define SX1278_BIT_SYNC_ON           0x20
+#define SX1278_SYNC_OFF              0x00
 
 // === RF parameters ===
 #define SX1278_FXOSC      32000000UL
@@ -78,7 +82,7 @@
 #define POCSAG_FDEV       4500  // Hz
 #define POCSAG_BITRATE_REG  26667  // 32000000 / 1200
 #define POCSAG_FDEV_REG     74     // 4500 / 61.035
-#define POCSAG_RXBW_REG     0x15   // ~15.6 kHz
+#define POCSAG_RXBW_REG     0x05   // ~15.6 kHz (mantissa 16, exponent 5)
 
 // === BCH(32,21) generator polynomial ===
 #define BCH_GENERATOR 0x769
@@ -193,13 +197,11 @@ int radioHandler::configDirectMode() {
     ESP_LOGI(_tag, "Configuring SX1278 direct (continuous) mode...");
 
     // Sleep first
-    writeReg(SX1278_REG_OPMODE, SX1278_LONG_RANGE_OFF | SX1278_MODE_SLEEP);
+    writeReg(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_SLEEP);
     vTaskDelay(pdMS_TO_TICKS(10));
 
-    // Continuous mode WITH bit synchronizer, FSK, no shaping
-    // DIO1 = recovered clock, DIO2 = demodulated data
-    writeReg(SX1278_REG_DATAMODUL,
-             SX1278_DATAMODE_CONT_BS | SX1278_MODULATION_FSK | SX1278_SHAPING_NONE);
+    // No modulation shaping, default PA ramp
+    writeReg(SX1278_REG_PARAMP, 0x09);
 
     // Bit rate: 1200 bps
     writeReg(SX1278_REG_BITRATEMSB, (uint8_t)(POCSAG_BITRATE_REG >> 8));
@@ -215,8 +217,15 @@ int radioHandler::configDirectMode() {
     // LNA: max gain with boost
     writeReg(SX1278_REG_LNA, 0x23);
 
-    // RX config: AGC auto
+    // AGC auto, triggered by preamble detect; AFC off
     writeReg(SX1278_REG_RXCONFIG, 0x0E);
+    writeReg(SX1278_REG_RSSICONFIG, 0x02);
+    writeReg(SX1278_REG_PREAMBLEDETECT, 0xAA);
+
+    // Continuous mode with bit synchronizer; software sync detection
+    writeReg(SX1278_REG_OOKPEAK, readReg(SX1278_REG_OOKPEAK) | SX1278_BIT_SYNC_ON);
+    writeReg(SX1278_REG_PACKETCONFIG2, SX1278_DATA_MODE_CONTINUOUS);
+    writeReg(SX1278_REG_SYNCCONFIG, SX1278_SYNC_OFF);
 
     // DIO mapping for continuous mode:
     // DIO1 (bits 5-4) = 00 → ClkOut (recovered bit clock)
@@ -231,7 +240,7 @@ int radioHandler::configDirectMode() {
     readReg(SX1278_REG_IRQFLAGS2);
 
     // Standby
-    writeReg(SX1278_REG_OPMODE, SX1278_LONG_RANGE_OFF | SX1278_MODE_STDBY);
+    writeReg(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_STDBY);
     vTaskDelay(pdMS_TO_TICKS(5));
 
     ESP_LOGI(_tag, "Direct mode config done");
@@ -317,6 +326,17 @@ int radioHandler::begin(float frequencyMHz, const char *tag, esp_log_level_t lev
     configDirectMode();
     setFrequency(frequencyMHz);
 
+    ESP_LOGI(_tag, "FSK readback: bitrate=%02X%02X fdev=%02X%02X frf=%02X%02X%02X",
+             readReg(SX1278_REG_BITRATEMSB), readReg(SX1278_REG_BITRATELSB),
+             readReg(SX1278_REG_FDEVMSB), readReg(SX1278_REG_FDEVLSB),
+             readReg(SX1278_REG_FRFMSB), readReg(SX1278_REG_FRFMID),
+             readReg(SX1278_REG_FRFLSB));
+    ESP_LOGI(_tag, "FSK readback: lna=%02X rxconfig=%02X rxbw=%02X preamble=%02X sync=%02X packet2=%02X ook=%02X",
+             readReg(SX1278_REG_LNA), readReg(SX1278_REG_RXCONFIG),
+             readReg(SX1278_REG_RXBW), readReg(SX1278_REG_PREAMBLEDETECT),
+             readReg(SX1278_REG_SYNCCONFIG), readReg(SX1278_REG_PACKETCONFIG2),
+             readReg(SX1278_REG_OOKPEAK));
+
     // Install clock interrupt
     if (_pin_dio1_clk >= 0) {
         gpio_isr_handler_add((gpio_num_t)_pin_dio1_clk, dio1ClockIsr, this);
@@ -341,10 +361,10 @@ int radioHandler::startRx() {
     readReg(SX1278_REG_IRQFLAGS2);
 
     // Enter RX mode (continuous)
-    writeReg(SX1278_REG_OPMODE, SX1278_LONG_RANGE_OFF | SX1278_MODE_RX);
+    writeReg(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_RX);
 
     _rxActive = true;
-    ESP_LOGI(_tag, "RX started (direct mode)");
+    ESP_LOGI(_tag, "RX started (direct mode, opmode=0x%02X)", readReg(SX1278_REG_OPMODE));
     return 0;
 }
 
@@ -427,8 +447,6 @@ void radioHandler::processDirectBits() {
                 _directCodewordCount = 0;
 
                 // Read RSSI now that we have signal
-                writeReg(SX1278_REG_RSSICONFIG, 0x01);
-                vTaskDelay(pdMS_TO_TICKS(1));
                 uint8_t rssiRaw = readReg(SX1278_REG_RSSIVALUE);
                 _lastRSSI = -(int)(rssiRaw / 2);
             } else if (_directBitCount > DIRECT_SYNC_TIMEOUT_BITS) {

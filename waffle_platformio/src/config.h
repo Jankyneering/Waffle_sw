@@ -109,7 +109,7 @@
 #endif
 
 #define LED GPIO_NUM_5
-#define UP GPIO_NUM_13
+#define UP GPIO_NUM_1
 #define OK GPIO_NUM_15
 #define DOWN GPIO_NUM_2
 #define BUZZER GPIO_NUM_4
