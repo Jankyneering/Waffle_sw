@@ -331,6 +331,7 @@ static void loadMessageSummaries() {
         }
     }
     fclose(f);
+    ESP_LOGI(TAG_SPIFFS, "loadMessageSummaries: count=%d unread=%d", count, unread);
     uiHandler.setMessageCount(count);
     uiHandler.setUnreadCount(unread);
 }
@@ -435,9 +436,8 @@ static void handleUIActions() {
     }
 
     case UI_ACTION_RIC_TOGGLED: {
-        // Find the RIC by matching address from UI's list to our rics[] array
-        // UI stores only enabled RICs (address != -1), so we need to map
-        // the UI index back to the rics[] index.
+        // Map UI index (only counts RICs with address != -1) to rics[] index,
+        // then toggle directly on rics[]. No round-trip through UIHandler.
         int uiIdx = msgIndex;
         int ricIdx = -1;
         int count = 0;
@@ -447,11 +447,14 @@ static void handleUIActions() {
                 count++;
             }
         }
-        if (ricIdx >= 0) {
-            rics[ricIdx].enabled = uiHandler.getRicEnabled(uiIdx);
+        if (ricIdx >= 0 && ricIdx < MAX_RICS) {
+            rics[ricIdx].enabled = !rics[ricIdx].enabled;
+            ESP_LOGI(TAG_MAIN, "RIC toggle: rics[%d] addr=%d enabled=%d",
+                     ricIdx, rics[ricIdx].address, rics[ricIdx].enabled);
             saveConfig();
-            ESP_LOGI(TAG_MAIN, "RIC[%d] %d enabled=%d", ricIdx,
-                     rics[ricIdx].address, rics[ricIdx].enabled);
+            loadRicSummaries(); // refresh UI copy
+        } else {
+            ESP_LOGW(TAG_MAIN, "RIC toggle: invalid index uiIdx=%d ricIdx=%d", uiIdx, ricIdx);
         }
         break;
     }
@@ -512,11 +515,6 @@ void vUITask(void *pvParameters) {
 
         // --- Handle pending UI actions (from serial BTN commands too) ---
         handleUIActions();
-
-        // --- Refresh RIC data while in RIC editor (config may have changed via web) ---
-        if (uiHandler.getState() == UI_STATE_SET_RICS) {
-            loadRicSummaries();
-        }
 
         // --- Idle timeout: return to idle screen after inactivity ---
         if (lastButtonPressS > 0 &&
@@ -1201,7 +1199,7 @@ void app_main() {
 
     // --- Tasks (serial already started at top of app_main) ---
     xTaskCreate(vLedTask, "LedTask", 2048, NULL, LedTaskPriority, NULL);
-    xTaskCreate(vUITask, "UITask", 8192, NULL, UITaskPriority, NULL);
+    xTaskCreate(vUITask, "UITask", 12288, NULL, UITaskPriority, NULL);
     xTaskCreate(vRadioTask, "RadioTask", 8192, NULL, RadioTaskPriority, NULL);
 
     ESP_LOGI(TAG_MAIN, "All tasks started. app_main returning.");

@@ -481,6 +481,8 @@ void UIHandler::btnMenu(UIButton btn) {
 // ============================================================
 
 void UIHandler::drawMessages() {
+    ESP_LOGW(TAG_UI, "drawMessages: _msgCount=%d _msgSelected=%d _msgScrollOffset=%d",
+             _msgCount, _msgSelected, _msgScrollOffset);
     createMenuBar(&u8g2, "Messages");
 
     if (_msgCount == 0) {
@@ -941,9 +943,10 @@ void UIHandler::btnSetRics(UIButton btn) {
         if (_ricSelected < _ricCount - 1) _ricSelected++;
         break;
     case UI_BTN_OK:
-        // Toggle enabled state
+        // Report which RIC was pressed — main.cpp does the actual toggle
+        // on rics[] directly, then loadRicSummaries() refreshes our copy.
+        // This avoids a fragile round-trip through UIHandler's local state.
         if (_ricSelected >= 0 && _ricSelected < _ricCount && _ricSelected < 32) {
-            _rics[_ricSelected].enabled = !_rics[_ricSelected].enabled;
             _pendingAction = UI_ACTION_RIC_TOGGLED;
             _pendingMsgIndex = _ricSelected;
         }
