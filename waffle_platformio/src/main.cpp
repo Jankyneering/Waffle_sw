@@ -308,10 +308,15 @@ static void loadMessageSummaries() {
                 addr = legacyAddr;
                 rssi = legacyRssi;
                 strncpy(msgText, legacyMsg, sizeof(msgText) - 1);
-                // Trim leading spaces/quotes from legacy message
+                // Trim leading AND trailing spaces/quotes from legacy message
                 char *p = msgText;
                 while (*p == ' ' || *p == '"') p++;
                 memmove(msgText, p, strlen(p) + 1);
+                // Trim trailing spaces/quotes
+                size_t len = strlen(msgText);
+                while (len > 0 && (msgText[len-1] == ' ' || msgText[len-1] == '"' || msgText[len-1] == '\n' || msgText[len-1] == '\r')) {
+                    msgText[--len] = 0;
+                }
                 fields = 3; // mark as successfully parsed
             }
         }
@@ -345,15 +350,41 @@ static void loadMessageText(int index) {
     int count = 0;
     while (fgets(line, sizeof(line), f)) {
         if (count == index) {
-            // Parse and skip the read,address,rssi prefix
+            // Detect format: new has 3+ commas (read,addr,rssi,msg),
+            // legacy has 2 commas (addr,msg,rssi)
             const char *p = line;
             int commas = 0;
             while (*p && commas < 3) {
                 if (*p == ',') commas++;
                 p++;
             }
-            if (commas == 3) {
-                uiHandler.displayMessage(p);
+
+            char msgText[256] = {0};
+            if (commas >= 3) {
+                // New format: skip read,addr,rssi prefix
+                strncpy(msgText, p, sizeof(msgText) - 1);
+            } else {
+                // Legacy format: addr,msg,rssi — extract msg (between 1st and 2nd comma)
+                const char *firstComma = strchr(line, ',');
+                const char *secondComma = firstComma ? strchr(firstComma + 1, ',') : NULL;
+                if (firstComma && secondComma) {
+                    int len = secondComma - firstComma - 1;
+                    if (len > 0 && len < (int)sizeof(msgText)) {
+                        strncpy(msgText, firstComma + 1, len);
+                        msgText[len] = 0;
+                    }
+                }
+                // Trim spaces and quotes
+                char *t = msgText;
+                while (*t == ' ' || *t == '"') t++;
+                memmove(msgText, t, strlen(t) + 1);
+                size_t tlen = strlen(msgText);
+                while (tlen > 0 && (msgText[tlen-1] == ' ' || msgText[tlen-1] == '"' || msgText[tlen-1] == '\n' || msgText[tlen-1] == '\r')) {
+                    msgText[--tlen] = 0;
+                }
+            }
+            if (msgText[0] != 0) {
+                uiHandler.displayMessage(msgText);
             }
             break;
         }
@@ -436,6 +467,7 @@ static void handleUIActions() {
     }
 
     case UI_ACTION_RIC_TOGGLED: {
+        ESP_LOGI(TAG_MAIN, "RIC_TOGGLED: msgIndex=%d", msgIndex);
         // Map UI index (only counts RICs with address != -1) to rics[] index,
         // then toggle directly on rics[]. No round-trip through UIHandler.
         int uiIdx = msgIndex;
@@ -447,12 +479,16 @@ static void handleUIActions() {
                 count++;
             }
         }
+        ESP_LOGI(TAG_MAIN, "RIC_TOGGLED: mapped uiIdx=%d -> ricIdx=%d", uiIdx, ricIdx);
         if (ricIdx >= 0 && ricIdx < MAX_RICS) {
             rics[ricIdx].enabled = !rics[ricIdx].enabled;
             ESP_LOGI(TAG_MAIN, "RIC toggle: rics[%d] addr=%d enabled=%d",
                      ricIdx, rics[ricIdx].address, rics[ricIdx].enabled);
+            ESP_LOGI(TAG_MAIN, "RIC_TOGGLED: calling saveConfig()...");
             saveConfig();
+            ESP_LOGI(TAG_MAIN, "RIC_TOGGLED: saveConfig() done, calling loadRicSummaries()...");
             loadRicSummaries(); // refresh UI copy
+            ESP_LOGI(TAG_MAIN, "RIC_TOGGLED: done");
         } else {
             ESP_LOGW(TAG_MAIN, "RIC toggle: invalid index uiIdx=%d ricIdx=%d", uiIdx, ricIdx);
         }
@@ -751,6 +787,7 @@ static void serialWrite(const char *data, size_t len) {
 }
 
 static void saveConfig() {
+    ESP_LOGI(TAG_SPIFFS, "saveConfig: start");
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "CALLSIGN", CALLSIGN);
     cJSON_AddNumberToObject(root, "XTIME_ADDRESS", XTIME_ADDRESS);
@@ -768,9 +805,11 @@ static void saveConfig() {
         cJSON_AddItemToArray(addrs, entry);
     }
     cJSON_AddItemToObject(root, "ADDRESSES", addrs);
+    ESP_LOGI(TAG_SPIFFS, "saveConfig: JSON built, printing...");
 
     char *jsonStr = cJSON_PrintUnformatted(root);
     if (jsonStr != NULL) {
+        ESP_LOGI(TAG_SPIFFS, "saveConfig: JSON printed (%d bytes), writing...", (int)strlen(jsonStr));
         FILE *f = fopen("/spiffs/config.json", "w");
         if (f != NULL) {
             fputs(jsonStr, f);
@@ -780,6 +819,7 @@ static void saveConfig() {
         free(jsonStr);
     }
     cJSON_Delete(root);
+    ESP_LOGI(TAG_SPIFFS, "saveConfig: done");
 }
 
 static void serialSendConfig() {

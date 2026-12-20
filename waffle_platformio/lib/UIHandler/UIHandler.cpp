@@ -907,10 +907,12 @@ void UIHandler::drawSetRics() {
             u8g2_DrawFrame(&u8g2, 2, y - 7, 6, 6);
         }
 
-        // Comment or address
+        // Comment, or RIC ID, or "_" for empty slots
         char label[22];
         if (_rics[idx].comment[0] != 0) {
             snprintf(label, sizeof(label), "%.18s", _rics[idx].comment);
+        } else if (_rics[idx].address == -1) {
+            snprintf(label, sizeof(label), "_");
         } else {
             snprintf(label, sizeof(label), "%d", _rics[idx].address);
         }
