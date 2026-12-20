@@ -87,7 +87,7 @@
             padding: 12px;
             font-family: 'Courier New', monospace;
             font-size: 0.8em;
-            max-height: 200px;
+            max-height: 400px;
             overflow-y: auto;
             white-space: pre-wrap;
             word-break: break-all;
@@ -425,8 +425,9 @@
                 </div>
 
                 <div class="card">
-                    <h2>Console</h2>
+                    <h2>Console <button id="btnClearLog" style="float:right; font-size:0.7em; padding:2px 10px;">Clear</button></h2>
                     <div id="log"></div>
+                    <div style="color:#666; font-size:0.75em; margin-top:6px;">Log persists across disconnects and page reloads (saved in browser).</div>
                 </div>
             </div>
         </div>
@@ -512,11 +513,47 @@
             return `<span style="${styles.join(';')}">${text}</span>`;
         }
 
+        const LOG_STORAGE_KEY = 'waffle_console_log';
+        const LOG_MAX_LINES = 1000;
+        let logLineCount = 0;
+
         function log(msg) {
             const el = $('log');
             const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 10;
             el.insertAdjacentHTML('beforeend', ansiToHtml(msg) + '\n');
             if (atBottom) el.scrollTop = el.scrollHeight;
+
+            // Persist plain text (with ANSI codes) so the log survives
+            // disconnects, brownouts, and page reloads.
+            try {
+                let lines = JSON.parse(localStorage.getItem(LOG_STORAGE_KEY) || '[]');
+                lines.push(msg);
+                if (lines.length > LOG_MAX_LINES) lines = lines.slice(-LOG_MAX_LINES);
+                localStorage.setItem(LOG_STORAGE_KEY, JSON.stringify(lines));
+                logLineCount = lines.length;
+            } catch (e) { /* storage full or unavailable — non-fatal */ }
+        }
+
+        function restoreLog() {
+            try {
+                const lines = JSON.parse(localStorage.getItem(LOG_STORAGE_KEY) || '[]');
+                const el = $('log');
+                el.innerHTML = '';
+                for (const line of lines) {
+                    el.insertAdjacentHTML('beforeend', ansiToHtml(line) + '\n');
+                }
+                logLineCount = lines.length;
+                el.scrollTop = el.scrollHeight;
+                if (lines.length > 0) {
+                    el.insertAdjacentHTML('beforeend', ansiToHtml('--- log restored from previous session ---') + '\n');
+                }
+            } catch (e) { /* ignore corrupt storage */ }
+        }
+
+        function clearLog() {
+            localStorage.removeItem(LOG_STORAGE_KEY);
+            logLineCount = 0;
+            $('log').innerHTML = '';
         }
 
         function showStatus(msg, isError) {
@@ -829,8 +866,20 @@
                     $('btnRebootClose').style.display = '';
                     log('Device disconnected (rebooting)');
                 } else {
-                    showStatus('Connection lost', true);
-                    log('Connection lost unexpectedly');
+                    // Unexpected drop — usually a brownout, watchdog reset,
+                    // or cable pull. The USB device re-enumerates, so the
+                    // user must click Connect and re-select the port.
+                    showStatus('Connection lost — device may have reset (brownout/watchdog?). Click Connect to reconnect.', true);
+                    log('!!! Connection lost unexpectedly — device likely reset (brownout or watchdog).');
+                    log('!!! Scroll up in this console for the log leading up to the reset.');
+                    log('!!! Click Connect to reconnect (re-select the serial port).');
+                    // Surface the Debug tab so the user sees the log immediately
+                    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+                    document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+                    const dbgBtn = document.querySelector('.tab-btn[data-tab="console"]');
+                    const dbgPanel = $('tab-console');
+                    if (dbgBtn) dbgBtn.classList.add('active');
+                    if (dbgPanel) dbgPanel.classList.add('active');
                 }
             } else if (!disconnecting && !port) {
                 log('Read loop exited but port was already null');
@@ -1152,6 +1201,8 @@
         buildAddressTable();
         buildWiFiTable();
         clearScreen();
+        restoreLog();
+        $('btnClearLog').addEventListener('click', clearLog);
     </script>
 </body>
 </html>
