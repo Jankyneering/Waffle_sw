@@ -43,18 +43,24 @@ static bool ledState = false;
 
 // Inter-task communication flags (volatile: written by radio task, read by UI task)
 static volatile bool newRSSI    = false;
-static volatile bool newMessage = false;
 static volatile bool gotXTIME   = false;
 static volatile int RSSI        = -180;
-static volatile uint8_t notifyMask = 0;
 
 #define NOTIFY_VIBRATE 0x01
 #define NOTIFY_BUZZER  0x02
 #define NOTIFY_FLASH   0x04
 
+#define MESSAGE_NOTIFICATION_QUEUE_LENGTH 8
+typedef struct {
+    char text[512];
+    int messageIndex;
+    uint8_t mask;
+} MessageNotification;
+
+static QueueHandle_t messageNotificationQueue = NULL;
+
 // Static buffers (no heap allocation, no leaks)
 static char message[256];
-static char fullMessage[512];
 static int address = 0;
 
 // Button pending flags (written by ISR, cleared by UI task)
@@ -141,7 +147,7 @@ static const char *TAG_WIFI   = "[WIFI      ]";
 // Forward declarations (functions defined later in file)
 static void serialWrite(const char *data, size_t len);
 static void saveConfig();
-static void loadMessageSummaries();
+static int loadMessageSummaries(int *listedCount = nullptr);
 static void loadRicSummaries();
 static const char *TAG_SPIFFS = "[SPIFFS    ]";
 
@@ -503,19 +509,23 @@ static void loadRicSummaries() {
 }
 
 // Load message summaries from SPIFFS into UIHandler
-static void loadMessageSummaries() {
+static int loadMessageSummaries(int *listedCount) {
     FILE *f = fopen("/spiffs/messages.csv", "r");
     if (f == NULL) {
         uiHandler.setMessageCount(0);
         uiHandler.setUnreadCount(0);
-        return;
+        return 0;
     }
 
     char line[256];
     int count = 0;
+    int lineCount = 0;
     int unread = 0;
 
-    while (count < UI_MSG_LIST_SIZE && fgets(line, sizeof(line), f)) {
+    while (lineCount <= UI_MSG_LIST_SIZE && fgets(line, sizeof(line), f)) {
+        lineCount++;
+        if (count >= UI_MSG_LIST_SIZE) continue;
+
         int readFlag = 0, addr = 0, rssi = 0;
         char msgText[200] = {0};
 
@@ -564,6 +574,8 @@ static void loadMessageSummaries() {
     ESP_LOGI(TAG_SPIFFS, "loadMessageSummaries: count=%d unread=%d", count, unread);
     uiHandler.setMessageCount(count);
     uiHandler.setUnreadCount(unread);
+    if (listedCount != nullptr) *listedCount = count;
+    return lineCount;
 }
 
 // Load full text of a specific message into the UI detail view
@@ -874,12 +886,15 @@ void vUITask(void *pvParameters) {
         }
 
         // --- New message with notifications ---
-        if (newMessage) {
-            uiHandler.displayMessage(fullMessage);
+        MessageNotification notification;
+        UIState uiState = uiHandler.getState();
+        if (messageNotificationQueue != NULL &&
+            uiState != UI_STATE_POPUP_MESSAGE && uiState != UI_STATE_MARK_READ &&
+            xQueueReceive(messageNotificationQueue, &notification, 0) == pdTRUE) {
+            uiHandler.displayMessage(notification.text);
 
             // Trigger enabled notification methods
-            uint8_t mask = notifyMask;
-            notifyMask = 0;
+            uint8_t mask = notification.mask;
 
             if (mask & NOTIFY_BUZZER) {
                 gpio_set_level(BUZZER, 1);
@@ -901,8 +916,7 @@ void vUITask(void *pvParameters) {
             }
 
             // Switch UI to message detail view (stays until button press)
-            uiHandler.showMessagePopup(fullMessage);
-            newMessage = false;
+            uiHandler.showMessagePopup(notification.text, notification.messageIndex);
         }
 
         // --- XTIME received ---
@@ -947,8 +961,6 @@ static bool processIncomingMessage(int addr, int rssi, const char *incomingMessa
                 return true; // matched but disabled
             }
 
-            snprintf(fullMessage, sizeof(fullMessage), "%d: %.500s", address, incomingMessage);
-
             // Store message with read=0 (unread)
             {
                 FILE *f = fopen("/spiffs/messages.csv", "a");
@@ -967,17 +979,24 @@ static bool processIncomingMessage(int addr, int rssi, const char *incomingMessa
                 serialWrite(evtBuf, evtLen);
             }
 
+            int listedCount = 0;
+            int totalCount = loadMessageSummaries(&listedCount);
+
             // Trigger notifications if enabled for this RIC
             if (rics[i].notify) {
-                newMessage = true;
-                notifyMask = 0;
-                if (rics[i].notifyVibrate) notifyMask |= NOTIFY_VIBRATE;
-                if (rics[i].notifyBuzzer)  notifyMask |= NOTIFY_BUZZER;
-                if (rics[i].notifyFlash)   notifyMask |= NOTIFY_FLASH;
-            }
+                MessageNotification notification;
+                snprintf(notification.text, sizeof(notification.text), "%d: %.500s", address, incomingMessage);
+                notification.messageIndex = totalCount <= UI_MSG_LIST_SIZE ? listedCount - 1 : -1;
+                notification.mask = 0;
+                if (rics[i].notifyVibrate) notification.mask |= NOTIFY_VIBRATE;
+                if (rics[i].notifyBuzzer)  notification.mask |= NOTIFY_BUZZER;
+                if (rics[i].notifyFlash)   notification.mask |= NOTIFY_FLASH;
 
-            // Refresh message list so the new message appears
-            loadMessageSummaries();
+                if (messageNotificationQueue == NULL ||
+                    xQueueSend(messageNotificationQueue, &notification, 0) != pdTRUE) {
+                    ESP_LOGW(TAG_RADIO, "Notification queue unavailable or full; message stored without popup");
+                }
+            }
             return true;
         }
     }
@@ -2170,6 +2189,10 @@ void vSerialTask(void *pvParameters) {
 void app_main() {
     // Create serial mutex before any task can write to stdout
     serialMutex = xSemaphoreCreateMutex();
+    messageNotificationQueue = xQueueCreate(MESSAGE_NOTIFICATION_QUEUE_LENGTH, sizeof(MessageNotification));
+    if (messageNotificationQueue == NULL) {
+        ESP_LOGE(TAG_MAIN, "Failed to create message notification queue");
+    }
 
     // --- Start serial task FIRST so we always have debug connectivity,
     // even if display/radio/SPIFFS init blocks or fails ---

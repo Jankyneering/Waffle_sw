@@ -6,7 +6,7 @@
  *
  * Architecture:
  *  - SX1262 in GFSK mode, 1200 baud, 4.5 kHz deviation, NRZ
- *  - Hardware sync-word detection on POCSAG batch sync (0x7CD215D8)
+ *  - Hardware sync-word detection on the demodulated, inverted POCSAG sync
  *  - Fixed-length packet = 64 bytes (16 codewords = 1 batch after sync)
  *  - DIO1 interrupt -> semaphore -> task-context processing
  *  - BCH(32,21) error detection with 1-bit correction
@@ -281,7 +281,7 @@ int radioHandler::configGFSK() {
     };
     writeCommand(SX126X_CMD_SET_PACKET_PARAMS, pktParams, 9);
 
-    setSyncWord(POCSAG_BATCH_SYNC);
+    setSyncWord(POCSAG_BATCH_SYNC_INVERTED);
 
     uint8_t bufBase[2] = {0x00, 0x00};
     writeCommand(SX126X_CMD_SET_BUFFER_BASE_ADDRESS, bufBase, 2);
@@ -624,7 +624,7 @@ void radioHandler::processRadio() {
                               ((uint32_t)fifoData[i * 4 + 1] << 16) |
                               ((uint32_t)fifoData[i * 4 + 2] << 8) |
                               ((uint32_t)fifoData[i * 4 + 3]);
-                processCodeword(cw, i);
+                processCodeword(~cw, i);
             }
         }
 

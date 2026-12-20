@@ -6,7 +6,7 @@
  *
  * Architecture:
  *  - SX1278 in FSK packet mode, 1200 baud, 4.5 kHz deviation, NRZ
- *  - Hardware sync-word detection on POCSAG batch sync (0x7CD215D8)
+ *  - Hardware sync-word detection on the demodulated, inverted POCSAG sync
  *  - Fixed-length packet = 64 bytes (16 codewords = 1 batch after sync)
  *    The SX1278 FIFO is exactly 64 bytes — one full POCSAG batch fits.
  *  - DIO0 (PayloadReady) interrupt -> semaphore -> task-context processing
@@ -285,7 +285,7 @@ int radioHandler::configFSK() {
 
     // Sync word: enabled, 4 bytes, automatic RX restart off
     writeReg(SX1278_REG_SYNCCONFIG, SX1278_SYNC_ON | SX1278_SYNC_SIZE_4);
-    setSyncWord(POCSAG_BATCH_SYNC);
+    setSyncWord(POCSAG_BATCH_SYNC_INVERTED);
 
     // Packet config 1: fixed length, no CRC, no address filtering
     writeReg(SX1278_REG_PACKETCONFIG1,
@@ -623,7 +623,7 @@ void radioHandler::processRadio() {
                           ((uint32_t)fifoData[i * 4 + 1] << 16) |
                           ((uint32_t)fifoData[i * 4 + 2] << 8) |
                           ((uint32_t)fifoData[i * 4 + 3]);
-            processCodeword(cw, i);
+            processCodeword(~cw, i);
         }
 
         // Clear IRQ flags and re-enter RX for the next batch

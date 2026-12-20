@@ -92,7 +92,7 @@ public:
     bool handleButton(UIButton btn);
 
     // New message notification popup
-    void showMessagePopup(const char *message);
+    void showMessagePopup(const char *message, int messageIndex);
 
     // Message list data (called from main.cpp)
     void setMessageCount(int count);
@@ -172,6 +172,7 @@ private:
 
     // Popup message (notification)
     char _popupMessage[UI_MESSAGE_MAX];
+    int _popupMsgIndex = -1;
 
     // Settings
     int _settingsSelected = 0;

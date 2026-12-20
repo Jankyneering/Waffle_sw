@@ -439,7 +439,7 @@ void radioHandler::processDirectBits() {
 
         case DIRECT_STATE_HUNT_SYNC:
             // Look for POCSAG batch sync word in the bitstream
-            if (_directBitCount >= 32 && _directShiftReg == POCSAG_BATCH_SYNC) {
+            if (_directBitCount >= 32 && _directShiftReg == POCSAG_BATCH_SYNC_INVERTED) {
                 ESP_LOGI(_tag, "Sync found! Reading codewords...");
                 _directState = DIRECT_STATE_READ_CODEWORDS;
                 _directBitCount = 0;
@@ -459,7 +459,7 @@ void radioHandler::processDirectBits() {
 
         case DIRECT_STATE_READ_CODEWORDS:
             if (_directBitCount >= 32) {
-                _directCodewords[_directCodewordCount] = _directShiftReg;
+                _directCodewords[_directCodewordCount] = ~_directShiftReg;
                 _directCodewordCount++;
                 _directBitCount = 0;
                 _directShiftReg = 0;

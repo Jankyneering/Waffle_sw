@@ -221,9 +221,10 @@ void UIHandler::displayMessage(const char *message) {
     _redrawFlag++;
 }
 
-void UIHandler::showMessagePopup(const char *message) {
+void UIHandler::showMessagePopup(const char *message, int messageIndex) {
     strncpy(_popupMessage, message, UI_MESSAGE_MAX - 1);
     _popupMessage[UI_MESSAGE_MAX - 1] = '\0';
+    _popupMsgIndex = messageIndex;
     _prevState = _state;
     _state = UI_STATE_POPUP_MESSAGE;
     _msgDetailScroll = 0;
@@ -1169,12 +1170,15 @@ void UIHandler::drawPopupMessage() {
 }
 
 void UIHandler::btnPopupMessage(UIButton btn) {
-    // Any button press → go to mark as read confirmation
+    // Any button press dismisses the popup
     if (btn != UI_BTN_NONE) {
-        _state = UI_STATE_MARK_READ;
-        _confirmYes = true;
-        // Find the latest message index
-        _msgSelected = _msgCount > 0 ? _msgCount - 1 : 0;
+        if (_popupMsgIndex >= 0 && _popupMsgIndex < _msgCount) {
+            _msgSelected = _popupMsgIndex;
+            _state = UI_STATE_MARK_READ;
+            _confirmYes = true;
+        } else {
+            _state = UI_STATE_IDLE;
+        }
     }
 }
 
