@@ -36,6 +36,7 @@ void app_main(void);
 #define WDT_TIMEOUT_S 30
 
 static bool ledState = false;
+static volatile bool wifiActive = false;  // Set by WiFi task to pause LED during WiFi operation
 
 // Inter-task communication flags (volatile: written by radio task, read by UI task)
 static volatile bool newRSSI    = false;
@@ -1072,13 +1073,25 @@ static int scanForKnownNetworks() {
     wifiState = WIFI_STATE_SCANNING;
 
     esp_wifi_set_mode(WIFI_MODE_STA);
-    // Re-assert low TX power before start (phy_init calibration spike)
-    esp_wifi_set_max_tx_power(32); // 8dBm
     esp_err_t err = esp_wifi_start();
     if (err != ESP_OK && err != ESP_ERR_WIFI_CONN) {
         ESP_LOGE(TAG_WIFI, "WiFi start failed: %d", err);
         wifiState = WIFI_STATE_ERROR;
         return -1;
+    }
+
+    // Set TX power AFTER esp_wifi_start() — it requires WiFi to be started.
+    // Units are 0.25dBm: 32 = 8dBm (default max is 80 = 20dBm).
+    // Note: this does NOT prevent the phy_init calibration current spike
+    // (that happens during esp_wifi_start() itself), but reduces ongoing
+    // TX current during scan/connect/fetch.
+    err = esp_wifi_set_max_tx_power(32); // 8dBm
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG_WIFI, "Failed to set TX power: %d", err);
+    } else {
+        int8_t actualPower = 0;
+        esp_wifi_get_max_tx_power(&actualPower);
+        ESP_LOGI(TAG_WIFI, "TX power set to %d (%.2fdBm)", actualPower, actualPower * 0.25f);
     }
 
     vTaskDelay(pdMS_TO_TICKS(500));
@@ -1238,19 +1251,6 @@ void vWifiTask(void *pvParameters) {
         return;
     }
 
-    // Reduce TX power to prevent brownout during phy_init/calibration.
-    // Units are 0.25dBm: 32 = 8dBm (default max is 80 = 20dBm).
-    // 8dBm is sufficient for short-range AP communication and draws
-    // significantly less current than the 20dBm default.
-    ret = esp_wifi_set_max_tx_power(32); // 8dBm
-    if (ret != ESP_OK) {
-        ESP_LOGW(TAG_WIFI, "Failed to set TX power: %d", ret);
-    } else {
-        int8_t actualPower = 0;
-        esp_wifi_get_max_tx_power(&actualPower);
-        ESP_LOGI(TAG_WIFI, "TX power set to %d (%.2fdBm)", actualPower, actualPower * 0.25f);
-    }
-
     // Enable modem power save (DTIM-based sleep between beacons)
     esp_wifi_set_ps(WIFI_PS_MAX_MODEM);
 
@@ -1284,6 +1284,9 @@ void vWifiTask(void *pvParameters) {
         }
 
         ESP_LOGI(TAG_WIFI, "Starting WiFi check cycle...");
+
+        // Signal LED task to pause (save current during WiFi operation)
+        wifiActive = true;
 
         // Turn off backlight during WiFi operation to reduce current draw.
         // The display backlight can draw 20-50mA which contributes to brownout.
@@ -1319,6 +1322,9 @@ void vWifiTask(void *pvParameters) {
         if (backlightWasOn) {
             uiHandler.backlight(1);
         }
+
+        // Re-enable LED
+        wifiActive = false;
 
         // Sleep until next check interval
         ESP_LOGI(TAG_WIFI, "Sleeping for %d minutes", WIFI_CHECK_INTERVAL_MIN);
@@ -1373,8 +1379,13 @@ void vRadioTask(void *pvParameters) {
 
 void vLedTask(void *pvParameters) {
     for (;;) {
-        ledState = !ledState;
-        gpio_set_level(LED, ledState);
+        if (!wifiActive) {
+            ledState = !ledState;
+            gpio_set_level(LED, ledState);
+        } else {
+            // WiFi active — keep LED off to save current
+            gpio_set_level(LED, 0);
+        }
         vTaskDelay(pdMS_TO_TICKS(500));
     }
 }
