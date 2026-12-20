@@ -634,7 +634,9 @@ void radioHandler::flushMessage() {
             ESP_LOGW(_tag, "Message queue full, dropping msg");
         }
 
-        if (_verboseMode == RADIO_VERBOSE_MESSAGE) {
+        if (_verboseMode == RADIO_VERBOSE_RIC) {
+            ESP_LOGI(_tag, "MSG RIC=%lu len=%u", (unsigned long)_currentAddress, _msgLen);
+        } else if (_verboseMode == RADIO_VERBOSE_MESSAGE) {
             ESP_LOGI(_tag, "MSG RIC=%lu len=%u: %s",
                      (unsigned long)_currentAddress, _msgLen, _msgBuffer);
         }

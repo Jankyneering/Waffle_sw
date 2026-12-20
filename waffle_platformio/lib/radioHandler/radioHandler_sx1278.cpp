@@ -423,7 +423,7 @@ int radioHandler::begin(float frequencyMHz, const char *tag, esp_log_level_t lev
 }
 
 int radioHandler::startRx() {
-    // Restart from standby so each batch starts with an empty FIFO
+    // Restart from standby to clear the FIFO before reception
     writeReg(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_STDBY);
     vTaskDelay(pdMS_TO_TICKS(5));
 
@@ -591,7 +591,9 @@ void radioHandler::flushMessage() {
             ESP_LOGW(_tag, "Message queue full, dropping msg");
         }
 
-        if (_verboseMode == RADIO_VERBOSE_MESSAGE) {
+        if (_verboseMode == RADIO_VERBOSE_RIC) {
+            ESP_LOGI(_tag, "MSG RIC=%lu len=%u", (unsigned long)_currentAddress, _msgLen);
+        } else if (_verboseMode == RADIO_VERBOSE_MESSAGE) {
             ESP_LOGI(_tag, "MSG RIC=%lu len=%u: %s",
                      (unsigned long)_currentAddress, _msgLen, _msgBuffer);
         }
@@ -614,6 +616,18 @@ void radioHandler::processRadio() {
     // Read IRQ flags to confirm PayloadReady
     uint8_t irqFlags2 = readReg(SX1278_REG_IRQFLAGS2);
 
+    if (irqFlags2 & SX1278_IRQ2_FIFOOVERRUN) {
+        ESP_LOGW(_tag, "FIFO overrun, dropping partial message and restarting RX");
+        _msgActive = false;
+        _msgLen = 0;
+        _bitBuffer = 0;
+        _bitCount = 0;
+        readReg(SX1278_REG_IRQFLAGS1);
+        readReg(SX1278_REG_IRQFLAGS2);
+        startRx();
+        return;
+    }
+
     if (irqFlags2 & SX1278_IRQ2_PAYLOADREADY) {
         // Read RSSI
         uint8_t rssiRaw = readReg(SX1278_REG_RSSIVALUE);
@@ -634,10 +648,8 @@ void radioHandler::processRadio() {
             processCodeword(~cw, i);
         }
 
-        // Clear IRQ flags and re-enter RX for the next batch
         readReg(SX1278_REG_IRQFLAGS1);
         readReg(SX1278_REG_IRQFLAGS2);
-        startRx();
     } else {
         // Spurious interrupt or other flag - clear and continue
         readReg(SX1278_REG_IRQFLAGS1);
