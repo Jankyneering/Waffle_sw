@@ -52,6 +52,7 @@ typedef enum {
 #define UI_ACTION_RIC_TOGGLED  7
 #define UI_ACTION_WIFI_TOGGLED 8
 #define UI_ACTION_MSG_ORDER_TOGGLED 9
+#define UI_ACTION_DEBUG_VERBOSE_CHANGED 10
 
 // Message summary for list display
 typedef struct {
@@ -105,6 +106,8 @@ public:
     void setUnreadCount(int count);
     void setMsgNewestFirst(bool newestFirst);
     bool getMsgNewestFirst();
+    void setDebugVerbose(int mode);
+    int getDebugVerbose();
 
     // RSSI override for message detail view (shows stored msg RSSI instead of live)
     void setMessageRSSI(int rssi);
@@ -196,6 +199,7 @@ private:
     // Settings
     int _settingsSelected = 0;
     int _settingsScrollOffset = 0;
+    int _debugVerbose = 1;
     int _ricCount = 0;
     int _ricSelected = 0;
     int _ricScrollOffset = 0;

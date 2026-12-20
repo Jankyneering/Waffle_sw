@@ -29,12 +29,13 @@ static const char *SETTINGS_ITEMS[] = {
     "RICs",
     "WiFi",
     "Message order",
+    "Debug log",
     "Erase messages",
     "Factory reset",
     "About",
     "Back",
 };
-#define SETTINGS_COUNT 7
+#define SETTINGS_COUNT 8
 
 // Message options menu items
 static const char *MSG_OPTIONS[] = {
@@ -297,6 +298,15 @@ void UIHandler::setMsgNewestFirst(bool newestFirst) {
 
 bool UIHandler::getMsgNewestFirst() {
     return _msgNewestFirst;
+}
+
+void UIHandler::setDebugVerbose(int mode) {
+    _debugVerbose = mode >= 0 && mode <= 2 ? mode : 1;
+    _redrawFlag++;
+}
+
+int UIHandler::getDebugVerbose() {
+    return _debugVerbose;
 }
 
 void UIHandler::setRicCount(int count) {
@@ -1024,6 +1034,9 @@ void UIHandler::drawSettings() {
             snprintf(itemBuf, sizeof(itemBuf), "WiFi: %s", _wifiEnabled ? "On" : "Off");
         } else if (idx == 2) {
             snprintf(itemBuf, sizeof(itemBuf), "Order: %s", _msgNewestFirst ? "Newest" : "Oldest");
+        } else if (idx == 3) {
+            const char *mode = _debugVerbose == 0 ? "Off" : (_debugVerbose == 1 ? "RIC" : "Message");
+            snprintf(itemBuf, sizeof(itemBuf), "Debug: %s", mode);
         } else {
             snprintf(itemBuf, sizeof(itemBuf), "%s", SETTINGS_ITEMS[idx]);
         }
@@ -1070,19 +1083,23 @@ void UIHandler::btnSettings(UIButton btn) {
             setMsgNewestFirst(!_msgNewestFirst);
             _pendingAction = UI_ACTION_MSG_ORDER_TOGGLED;
             break;
-        case 3: // Erase messages
+        case 3:
+            setDebugVerbose((_debugVerbose + 1) % 3);
+            _pendingAction = UI_ACTION_DEBUG_VERBOSE_CHANGED;
+            break;
+        case 4: // Erase messages
             _state = UI_STATE_CONFIRM_ERASE;
             _confirmYes = false;
             break;
-        case 4: // Factory reset
+        case 5: // Factory reset
             _state = UI_STATE_CONFIRM_FACTORY;
             _confirmYes = false;
             break;
-        case 5: // About
+        case 6: // About
             _aboutReturnState = UI_STATE_SETTINGS;
             _state = UI_STATE_ABOUT;
             break;
-        case 6: // Back
+        case 7: // Back
             _state = UI_STATE_MENU;
             break;
         }

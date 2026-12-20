@@ -360,6 +360,14 @@
                                 <option value="oldest">Oldest first</option>
                             </select>
                         </div>
+                        <div>
+                            <label>Debug log</label>
+                            <select id="debugVerbose">
+                                <option value="0">Off</option>
+                                <option value="1" selected>RIC only</option>
+                                <option value="2">RIC + message</option>
+                            </select>
+                        </div>
                     </div>
                     <label style="font-size:0.8em;color:#666;">
                         Effective frequency = frequency + offset. Use a range supported by your radio
@@ -1045,6 +1053,7 @@
                     $('frequencyOffset').value = config.OFFSET ?? 0.00350;
                     messageNewestFirst = config.MSG_NEWEST_FIRST !== false;
                     $('messageOrder').value = messageNewestFirst ? 'newest' : 'oldest';
+                    $('debugVerbose').value = String([0, 1, 2].includes(config.DEBUG_VERBOSE) ? config.DEBUG_VERBOSE : 1);
                     setAddressesToTable(config.ADDRESSES);
                     $('wifiEnabled').checked = !!config.WIFI_ENABLED;
                     $('wifiInterval').value = config.WIFI_CHECK_INTERVAL_MIN || 5;
@@ -1201,6 +1210,7 @@
                     CALLSIGN: $('callsign').value,
                     XTIME_ADDRESS: parseInt($('xtimeAddress').value) || 208,
                     MSG_NEWEST_FIRST: messageNewestFirst,
+                    DEBUG_VERBOSE: parseInt($('debugVerbose').value, 10),
                     FREQUENCY: frequency,
                     OFFSET: frequencyOffset
                 }));

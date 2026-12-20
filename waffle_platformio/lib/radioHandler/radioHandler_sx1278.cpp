@@ -536,9 +536,13 @@ void radioHandler::processCodeword(uint32_t cw, int codewordIndex) {
         _bitCount   = 0;
         memset(_msgBuffer, 0, sizeof(_msgBuffer));
 
-        ESP_LOGI(_tag, "Addr RIC=%lu func=%d frame=%d cw=0x%08X",
-                 (unsigned long)_currentAddress, (int)((decoded >> 11) & 3),
-                 (int)frame, (unsigned)cw);
+        if (_verboseMode == RADIO_VERBOSE_RIC) {
+            ESP_LOGI(_tag, "RIC %lu", (unsigned long)_currentAddress);
+        } else if (_verboseMode == RADIO_VERBOSE_MESSAGE) {
+            ESP_LOGI(_tag, "Addr RIC=%lu func=%d frame=%d cw=0x%08X",
+                     (unsigned long)_currentAddress, (int)((decoded >> 11) & 3),
+                     (int)frame, (unsigned)cw);
+        }
     } else {
         if (!_msgActive) return;
 
@@ -587,8 +591,10 @@ void radioHandler::flushMessage() {
             ESP_LOGW(_tag, "Message queue full, dropping msg");
         }
 
-        ESP_LOGI(_tag, "MSG RIC=%lu len=%u: %s",
-                 (unsigned long)_currentAddress, _msgLen, _msgBuffer);
+        if (_verboseMode == RADIO_VERBOSE_MESSAGE) {
+            ESP_LOGI(_tag, "MSG RIC=%lu len=%u: %s",
+                     (unsigned long)_currentAddress, _msgLen, _msgBuffer);
+        }
     }
 
     _msgActive = false;

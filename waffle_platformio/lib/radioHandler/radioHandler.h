@@ -36,6 +36,12 @@
 #define POCSAG_CODEWORDS_PER_BATCH 16
 #define POCSAG_BATCH_BYTES         (POCSAG_CODEWORDS_PER_BATCH * 4) // 64
 
+typedef enum {
+    RADIO_VERBOSE_OFF = 0,
+    RADIO_VERBOSE_RIC = 1,
+    RADIO_VERBOSE_MESSAGE = 2,
+} RadioVerboseMode;
+
 // Direct mode: bit buffer size (must be power of 2)
 #define DIRECT_BITBUF_SIZE  512  // bits (64 bytes)
 #define DIRECT_BITBUF_MASK  (DIRECT_BITBUF_SIZE - 1)
@@ -79,6 +85,13 @@ public:
     // Last measured RSSI in dBm.
     int getRSSI();
 
+    void setVerboseMode(int mode) {
+        if (mode < RADIO_VERBOSE_OFF || mode > RADIO_VERBOSE_MESSAGE) {
+            mode = RADIO_VERBOSE_RIC;
+        }
+        _verboseMode = mode;
+    }
+
 private:
     // --- Hardware pins (shared) ---
     int _pin_sck, _pin_miso, _pin_mosi, _pin_cs, _pin_rst;
@@ -110,6 +123,7 @@ private:
     uint16_t _msgLen;
     bool _msgActive;
     int _msgPriority;
+    int _verboseMode = RADIO_VERBOSE_RIC;
     uint64_t _bitBuffer;
     int _bitCount;
 

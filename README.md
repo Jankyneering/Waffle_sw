@@ -158,6 +158,7 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
   "XTIME_ADDRESS": 208,
   "TIMEZONE_OFFSET_H": 0,
   "MSG_NEWEST_FIRST": true,
+  "DEBUG_VERBOSE": 1,
   "FREQUENCY": 439.98750,
   "OFFSET": 0.00350,
   "ADDRESSES" : [
@@ -172,6 +173,7 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
 - `XTIME_ADDRESS` : The address of the XTIME POCSAG messages. DAPNET uses RIC 200/216 for UTC and RIC 208/224 for local German time; the default is 208.
 - `TIMEZONE_OFFSET_H` : Fixed UTC offset in hours (-12 to +14) for local time display and WiFi NTP synchronization. Daylight saving time is not automatic.
 - `MSG_NEWEST_FIRST` : Stored-message order. `true` shows newest messages first (default); `false` shows oldest first. Also editable in the device Settings menu and web UI.
+- `DEBUG_VERBOSE` : Received-RIC debug logging: `0` disables per-RIC/message logs, `1` logs every decoded RIC without message text (default), and `2` includes detailed address and full-message logs. Also editable in the device Settings menu and web UI; changes apply immediately.
 - `FREQUENCY` : Radio base frequency in MHz. `OFFSET` is the device-specific correction in MHz; the receiver uses their sum. Reboot after changing either value. Both are editable in the web UI under Device Settings.
 - `ADDRESSES` : Up to **32** RIC entries. Each entry is `[address, priority, "comment"]`:
   - `address` : The POCSAG RIC address (-1 to ignore)

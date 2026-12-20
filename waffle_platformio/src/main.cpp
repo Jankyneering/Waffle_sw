@@ -94,6 +94,7 @@ char CALLSIGN[32] = "N0CALL";
 int XTIME_ADDRESS = 208;
 int TIMEZONE_OFFSET_H = 0;
 bool MSG_NEWEST_FIRST = true;
+int DEBUG_VERBOSE = RADIO_VERBOSE_RIC;
 double FREQUENCY_MHZ = FREQUENCY;
 double OFFSET_MHZ = OFFSET;
 RicEntry rics[MAX_RICS];
@@ -231,11 +232,22 @@ static void parseRadioConfig(cJSON *root) {
     }
 }
 
+static int sanitizeVerboseMode(int mode) {
+    return mode >= RADIO_VERBOSE_OFF && mode <= RADIO_VERBOSE_MESSAGE
+               ? mode
+               : RADIO_VERBOSE_RIC;
+}
+
 static void parseMessageConfig(cJSON *root) {
     cJSON *newestFirst = cJSON_GetObjectItem(root, "MSG_NEWEST_FIRST");
     if (newestFirst != NULL && cJSON_IsBool(newestFirst)) {
         MSG_NEWEST_FIRST = cJSON_IsTrue(newestFirst);
     }
+    cJSON *verbose = cJSON_GetObjectItem(root, "DEBUG_VERBOSE");
+    if (verbose != NULL && cJSON_IsNumber(verbose)) {
+        DEBUG_VERBOSE = sanitizeVerboseMode(verbose->valueint);
+    }
+    sxradio.setVerboseMode(DEBUG_VERBOSE);
 }
 
 static void applyTimezone() {
@@ -272,6 +284,7 @@ void readConfig() {
     WIFI_CHECK_INTERVAL_MIN = 5;
     TIMEZONE_OFFSET_H = 0;
     MSG_NEWEST_FIRST = true;
+    DEBUG_VERBOSE = RADIO_VERBOSE_RIC;
     DAPNET_USER[0] = 0;
     DAPNET_PASS[0] = 0;
     for (int i = 0; i < MAX_WIFI_NETWORKS; i++) {
@@ -750,6 +763,13 @@ static void handleUIActions() {
         loadMessageSummaries();
         break;
     }
+
+    case UI_ACTION_DEBUG_VERBOSE_CHANGED: {
+        DEBUG_VERBOSE = sanitizeVerboseMode(uiHandler.getDebugVerbose());
+        sxradio.setVerboseMode(DEBUG_VERBOSE);
+        saveConfig();
+        break;
+    }
     }
 }
 
@@ -763,6 +783,7 @@ void vUITask(void *pvParameters) {
 
     // Load messages into UI
     uiHandler.setMsgNewestFirst(MSG_NEWEST_FIRST);
+    uiHandler.setDebugVerbose(DEBUG_VERBOSE);
     loadMessageSummaries();
     loadRicSummaries();
     uiHandler.setWifiEnabled(WIFI_ENABLED);
@@ -932,7 +953,9 @@ static bool processIncomingMessage(int addr, int rssi, const char *incomingMessa
     if (timestamp <= 0 && clockValid) timestamp = time(NULL);
     if (timestamp < 0) timestamp = 0;
 
-    ESP_LOGI(TAG_RADIO, "Msg from %d (RSSI %d): %s", address, RSSI, incomingMessage);
+    if (DEBUG_VERBOSE == RADIO_VERBOSE_MESSAGE) {
+        ESP_LOGI(TAG_RADIO, "Msg from %d (RSSI %d): %s", address, RSSI, incomingMessage);
+    }
 
     if (address == XTIME_ADDRESS) {
         setTime(incomingMessage);
@@ -1207,7 +1230,11 @@ static int fetchDapnetMessages() {
             // Check if this RIC matches any of our subscribed RICs
             for (int k = 0; k < MAX_RICS; k++) {
                 if (rics[k].address == ricAddr && rics[k].address != -1 && rics[k].enabled) {
-                    ESP_LOGI(TAG_WIFI, "DAPNET msg for RIC %d: %.50s", ricAddr, text->valuestring);
+                    if (DEBUG_VERBOSE == RADIO_VERBOSE_RIC) {
+                        ESP_LOGI(TAG_WIFI, "DAPNET msg for RIC %d", ricAddr);
+                    } else if (DEBUG_VERBOSE == RADIO_VERBOSE_MESSAGE) {
+                        ESP_LOGI(TAG_WIFI, "DAPNET msg for RIC %d: %.50s", ricAddr, text->valuestring);
+                    }
                     // Use -1 as RSSI to indicate DAPNET source (no RF RSSI)
                     processIncomingMessage(ricAddr, -1, text->valuestring, callTime);
                     newCount++;
@@ -1488,6 +1515,7 @@ void vRadioTask(void *pvParameters) {
         vTaskDelete(NULL);
         return;
     }
+    sxradio.setVerboseMode(DEBUG_VERBOSE);
 
     if (sxradio.startRx() != 0) {
         ESP_LOGE(TAG_RADIO, "Radio startRx failed! Radio task halting.");
@@ -1569,6 +1597,7 @@ static void saveConfig() {
     cJSON_AddNumberToObject(root, "XTIME_ADDRESS", XTIME_ADDRESS);
     cJSON_AddNumberToObject(root, "TIMEZONE_OFFSET_H", TIMEZONE_OFFSET_H);
     cJSON_AddBoolToObject(root, "MSG_NEWEST_FIRST", MSG_NEWEST_FIRST);
+    cJSON_AddNumberToObject(root, "DEBUG_VERBOSE", DEBUG_VERBOSE);
     cJSON_AddNumberToObject(root, "FREQUENCY", FREQUENCY_MHZ);
     cJSON_AddNumberToObject(root, "OFFSET", OFFSET_MHZ);
 
@@ -1624,6 +1653,7 @@ static void serialSendConfig() {
     cJSON_AddNumberToObject(root, "XTIME_ADDRESS", XTIME_ADDRESS);
     cJSON_AddNumberToObject(root, "TIMEZONE_OFFSET_H", TIMEZONE_OFFSET_H);
     cJSON_AddBoolToObject(root, "MSG_NEWEST_FIRST", MSG_NEWEST_FIRST);
+    cJSON_AddNumberToObject(root, "DEBUG_VERBOSE", DEBUG_VERBOSE);
     cJSON_AddNumberToObject(root, "FREQUENCY", FREQUENCY_MHZ);
     cJSON_AddNumberToObject(root, "OFFSET", OFFSET_MHZ);
 
@@ -1750,6 +1780,7 @@ static void serialHandleCommand(const char *cmd) {
         // Finalize RIC-by-RIC upload: save to SPIFFS
         saveConfig();
         uiHandler.setMsgNewestFirst(MSG_NEWEST_FIRST);
+        uiHandler.setDebugVerbose(DEBUG_VERBOSE);
         loadMessageSummaries();
         loadRicSummaries();
         serialWrite("OK:Config saved\n", 16);
@@ -1928,6 +1959,7 @@ static void serialHandleCommand(const char *cmd) {
         cJSON_Delete(root);
         saveConfig();
         uiHandler.setMsgNewestFirst(MSG_NEWEST_FIRST);
+        uiHandler.setDebugVerbose(DEBUG_VERBOSE);
         loadMessageSummaries();
         serialWrite("OK:Config saved\n", 16);
     } else if (strncmp(cmd, "MSG_GET", 7) == 0) {
@@ -2122,7 +2154,11 @@ static void serialHandleCommand(const char *cmd) {
         strncpy(message, simText, sizeof(message) - 1);
         message[sizeof(message) - 1] = 0;
 
-        ESP_LOGI(TAG_MAIN, "SIM_MSG: ric=%d rssi=%d text='%.40s'", simRic, simRssi, message);
+        if (DEBUG_VERBOSE == RADIO_VERBOSE_RIC) {
+            ESP_LOGI(TAG_MAIN, "SIM_MSG: ric=%d rssi=%d", simRic, simRssi);
+        } else if (DEBUG_VERBOSE == RADIO_VERBOSE_MESSAGE) {
+            ESP_LOGI(TAG_MAIN, "SIM_MSG: ric=%d rssi=%d text='%.40s'", simRic, simRssi, message);
+        }
 
         bool matched = processIncomingMessage(simRic, simRssi, message);
         if (matched) {
