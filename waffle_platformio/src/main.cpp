@@ -732,7 +732,10 @@ static void IRAM_ATTR gpio_isr_handler(void *arg) {
 // Serial command interface (for WebSerial configuration tool)
 // ============================================================
 
-#define SERIAL_CMD_MAX 512
+// Increased from 512 — full config JSON with 32 RICs in object format
+// is ~1800 bytes. Buffer is static (BSS) to avoid task stack overflow.
+#define SERIAL_CMD_MAX 4096
+static char cmdBuf[SERIAL_CMD_MAX];
 
 // Serial output helper: writes to stdout (routes to USB-JTAG on S3 Mini,
 // UART0/CP2102 on TTGO). Thread-safe via mutex when available.
@@ -1085,7 +1088,6 @@ void vSerialTask(void *pvParameters) {
 
     ESP_LOGI(TAG_MAIN, "Serial command interface ready (stdin/stdout)");
 
-    char cmdBuf[SERIAL_CMD_MAX];
     int cmdLen = 0;
     uint8_t rxBuf[64];
 
@@ -1097,11 +1099,19 @@ void vSerialTask(void *pvParameters) {
                 if (c == '\n' || c == '\r') {
                     if (cmdLen > 0) {
                         cmdBuf[cmdLen] = 0;
+                        ESP_LOGI(TAG_MAIN, "Serial cmd (%d bytes): %.40s", cmdLen, cmdBuf);
                         serialHandleCommand(cmdBuf);
                         cmdLen = 0;
                     }
                 } else if (cmdLen < SERIAL_CMD_MAX - 1) {
                     cmdBuf[cmdLen++] = c;
+                } else {
+                    // Buffer full — command will be truncated
+                    static bool overflowWarned = false;
+                    if (!overflowWarned) {
+                        ESP_LOGW(TAG_MAIN, "Serial cmd buffer overflow! Command truncated.");
+                        overflowWarned = true;
+                    }
                 }
             }
         }
