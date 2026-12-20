@@ -101,6 +101,7 @@ public:
     void setMessageCount(int count);
     void setMessageSummary(int index, bool isRead, int address, int rssi,
                            const char *comment, const char *preview, long timestamp = 0);
+    void setLastMessagePreview(const char *preview);
     void setUnreadCount(int count);
     void setMsgNewestFirst(bool newestFirst);
     bool getMsgNewestFirst();
@@ -128,6 +129,7 @@ public:
 
     // Get current state (for main.cpp to know when popup is active)
     UIState getState();
+    bool isMessageDetailAutoScrollEnabled();
 
     // Return to idle screen (called on idle timeout)
     void goIdle();
@@ -178,7 +180,11 @@ private:
     int _msgDetailScroll = 0;
     int _msgDetailTotalLines = 0;
     bool _msgDetailBackSelected = false;
+    bool _msgDetailAutoScrollPaused = false;
+    int64_t _msgDetailLastScrollMs = 0;
     bool _msgNewestFirst = true;
+    bool _hasLastMessage = false;
+    char _lastMessagePreview[64] = {};
 
     // Popup message (notification)
     char _popupMessage[UI_MESSAGE_MAX];

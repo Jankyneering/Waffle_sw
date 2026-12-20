@@ -21,8 +21,8 @@
 #define LINE_HEIGHT 15
 #define FONT_HEIGHT 13
 #define MESSAGE_TEXT_COLS 21
-#define POPUP_VISIBLE_LINES 3
-#define POPUP_SCROLL_INTERVAL_MS 3000
+#define MESSAGE_VISIBLE_LINES 3
+#define MESSAGE_SCROLL_INTERVAL_MS 3000
 
 // Settings menu items
 static const char *SETTINGS_ITEMS[] = {
@@ -226,7 +226,21 @@ void UIHandler::displayMessage(const char *message, long timestamp) {
     strncpy(_currentMessage, message, UI_MESSAGE_MAX - 1);
     _currentMessage[UI_MESSAGE_MAX - 1] = '\0';
     _currentMessageTimestamp = timestamp;
+    _msgDetailScroll = 0;
     _msgDetailBackSelected = false;
+    _msgDetailAutoScrollPaused = false;
+    _msgDetailLastScrollMs = esp_timer_get_time() / 1000;
+    _redrawFlag++;
+}
+
+void UIHandler::setLastMessagePreview(const char *preview) {
+    _hasLastMessage = preview != nullptr;
+    if (_hasLastMessage) {
+        strncpy(_lastMessagePreview, preview, sizeof(_lastMessagePreview) - 1);
+        _lastMessagePreview[sizeof(_lastMessagePreview) - 1] = 0;
+    } else {
+        _lastMessagePreview[0] = 0;
+    }
     _redrawFlag++;
 }
 
@@ -338,6 +352,10 @@ int UIHandler::getPendingAction(int *msgIndex) {
 
 UIState UIHandler::getState() {
     return _state;
+}
+
+bool UIHandler::isMessageDetailAutoScrollEnabled() {
+    return _state == UI_STATE_MESSAGE_DETAIL && !_msgDetailAutoScrollPaused;
 }
 
 void UIHandler::goIdle() {
@@ -470,10 +488,10 @@ void UIHandler::drawIdle() {
     u8g2_DrawStr(&u8g2, 0, 26, status);
 
     // Last message preview
-    if (_msgCount > 0 && _messages[_msgCount - 1].valid) {
+    if (_hasLastMessage) {
         u8g2_DrawStr(&u8g2, 0, 40, "Last:");
         char preview[24];
-        strncpy(preview, _messages[_msgCount - 1].preview, 22);
+        strncpy(preview, _lastMessagePreview, 22);
         preview[22] = 0;
         u8g2_DrawStr(&u8g2, 0, 52, preview);
     }
@@ -730,7 +748,7 @@ void UIHandler::drawMessageDetail() {
     int textLines = messageDetailLine(-1, lineBuf, sizeof(lineBuf));
     _msgDetailTotalLines = textLines + 2;
 
-    const int visibleLines = 3;
+    const int visibleLines = MESSAGE_VISIBLE_LINES;
     int maxScroll = _msgDetailTotalLines > visibleLines
                         ? _msgDetailTotalLines - visibleLines
                         : 0;
@@ -777,6 +795,10 @@ void UIHandler::drawMessageDetail() {
 }
 
 void UIHandler::btnMessageDetail(UIButton btn) {
+    if (btn == UI_BTN_UP || btn == UI_BTN_DOWN) {
+        _msgDetailAutoScrollPaused = true;
+        _msgDetailLastScrollMs = esp_timer_get_time() / 1000;
+    }
     switch (btn) {
     case UI_BTN_UP:
         if (_msgDetailBackSelected) {
@@ -789,7 +811,9 @@ void UIHandler::btnMessageDetail(UIButton btn) {
         }
         break;
     case UI_BTN_DOWN: {
-        int maxScroll = _msgDetailTotalLines > 3 ? _msgDetailTotalLines - 3 : 0;
+        int maxScroll = _msgDetailTotalLines > MESSAGE_VISIBLE_LINES
+                            ? _msgDetailTotalLines - MESSAGE_VISIBLE_LINES
+                            : 0;
         if (_msgDetailBackSelected) break;
         if (_msgDetailScroll < maxScroll) {
             _msgDetailScroll++;
@@ -1309,13 +1333,13 @@ void UIHandler::drawPopupMessage() {
     u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
     char lineBuf[MESSAGE_TEXT_COLS + 1];
     _popupTotalLines = messageTextLine(_popupMessage, -1, nullptr, 0);
-    int maxScroll = _popupTotalLines > POPUP_VISIBLE_LINES
-                        ? _popupTotalLines - POPUP_VISIBLE_LINES
+    int maxScroll = _popupTotalLines > MESSAGE_VISIBLE_LINES
+                        ? _popupTotalLines - MESSAGE_VISIBLE_LINES
                         : 0;
     if (_popupScrollOffset > maxScroll) _popupScrollOffset = maxScroll;
     if (_popupScrollOffset < 0) _popupScrollOffset = 0;
 
-    for (int row = 0; row < POPUP_VISIBLE_LINES; row++) {
+    for (int row = 0; row < MESSAGE_VISIBLE_LINES; row++) {
         int lineIndex = _popupScrollOffset + row;
         if (lineIndex >= _popupTotalLines) break;
         messageTextLine(_popupMessage, lineIndex, lineBuf, sizeof(lineBuf));
@@ -1349,14 +1373,25 @@ void UIHandler::btnPopupMessage(UIButton btn) {
 
 int UIHandler::getRedrawFlag() {
     if (_state == UI_STATE_POPUP_MESSAGE) {
-        int maxScroll = _popupTotalLines > POPUP_VISIBLE_LINES
-                            ? _popupTotalLines - POPUP_VISIBLE_LINES
+        int maxScroll = _popupTotalLines > MESSAGE_VISIBLE_LINES
+                            ? _popupTotalLines - MESSAGE_VISIBLE_LINES
                             : 0;
         int64_t nowMs = esp_timer_get_time() / 1000;
         if (_popupScrollOffset < maxScroll &&
-            nowMs - _popupLastScrollMs >= POPUP_SCROLL_INTERVAL_MS) {
+            nowMs - _popupLastScrollMs >= MESSAGE_SCROLL_INTERVAL_MS) {
             _popupScrollOffset++;
             _popupLastScrollMs = nowMs;
+            _redrawFlag++;
+        }
+    } else if (_state == UI_STATE_MESSAGE_DETAIL && !_msgDetailAutoScrollPaused) {
+        int maxScroll = _msgDetailTotalLines > MESSAGE_VISIBLE_LINES
+                            ? _msgDetailTotalLines - MESSAGE_VISIBLE_LINES
+                            : 0;
+        int64_t nowMs = esp_timer_get_time() / 1000;
+        if (!_msgDetailBackSelected && _msgDetailScroll < maxScroll &&
+            nowMs - _msgDetailLastScrollMs >= MESSAGE_SCROLL_INTERVAL_MS) {
+            _msgDetailScroll++;
+            _msgDetailLastScrollMs = nowMs;
             _redrawFlag++;
         }
     }

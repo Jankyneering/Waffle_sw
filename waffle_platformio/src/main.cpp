@@ -530,6 +530,7 @@ static int loadMessageSummaries(int *listedCount) {
     if (f == NULL) {
         uiHandler.setMessageCount(0);
         uiHandler.setUnreadCount(0);
+        uiHandler.setLastMessagePreview(nullptr);
         if (listedCount != nullptr) *listedCount = 0;
         return 0;
     }
@@ -547,6 +548,7 @@ static int loadMessageSummaries(int *listedCount) {
         fclose(f);
         uiHandler.setMessageCount(0);
         uiHandler.setUnreadCount(0);
+        uiHandler.setLastMessagePreview(nullptr);
         if (listedCount != nullptr) *listedCount = 0;
         return 0;
     }
@@ -566,6 +568,9 @@ static int loadMessageSummaries(int *listedCount) {
         if (!parseStoredMessage(line, &parsed)) {
             rawIndex++;
             continue;
+        }
+        if (validIndex == totalCount - 1) {
+            uiHandler.setLastMessagePreview(parsed.text);
         }
 
         if (validIndex >= start && validIndex < end) {
@@ -810,7 +815,8 @@ void vUITask(void *pvParameters) {
         if (lastButtonPressS > 0 &&
             currentTimeS - lastButtonPressS > IDLE_TIMEOUT_S &&
             uiHandler.getState() != UI_STATE_IDLE &&
-            uiHandler.getState() != UI_STATE_POPUP_MESSAGE) {
+            uiHandler.getState() != UI_STATE_POPUP_MESSAGE &&
+            !uiHandler.isMessageDetailAutoScrollEnabled()) {
             ESP_LOGI(TAG_MAIN, "Idle timeout, returning to idle screen");
             uiHandler.goIdle();
             lastButtonPressS = 0; // prevent repeated triggers
