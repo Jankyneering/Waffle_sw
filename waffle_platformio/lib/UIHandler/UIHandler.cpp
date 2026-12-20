@@ -199,6 +199,16 @@ void UIHandler::setRSSI(int rssi) {
     _redrawFlag++;
 }
 
+void UIHandler::setMessageRSSI(int rssi) {
+    _messageRSSI = rssi;
+    _redrawFlag++;
+}
+
+void UIHandler::clearMessageRSSI() {
+    _messageRSSI = -999;
+    _redrawFlag++;
+}
+
 void UIHandler::setXTIME(bool xtime) {
     _gotXTIME = xtime;
     _redrawFlag++;
@@ -287,6 +297,7 @@ UIState UIHandler::getState() {
 
 void UIHandler::goIdle() {
     if (_state != UI_STATE_IDLE && _state != UI_STATE_POPUP_MESSAGE) {
+        clearMessageRSSI();
         _state = UI_STATE_IDLE;
         _redrawFlag++;
     }
@@ -315,7 +326,9 @@ void UIHandler::createMenuBar(u8g2_t *u8g2, const char *title) {
     if (_newMessage || _unreadCount > 0) {
         u8g2_DrawBitmap(u8g2, 94, 2, 2, 7, envelope);
     }
-    drawRSSIbars(u8g2, 110, 1, _rssi);
+    // Use message RSSI override when viewing a stored message, else live RSSI
+    int displayRSSI = (_messageRSSI != -999) ? _messageRSSI : _rssi;
+    drawRSSIbars(u8g2, 110, 1, displayRSSI);
 
     if (_gotXTIME) {
         struct timeval tv;
@@ -550,6 +563,8 @@ void UIHandler::btnMessages(UIButton btn) {
             _msgDetailScroll = 0;
             _pendingAction = UI_ACTION_NONE;
             _pendingMsgIndex = _msgSelected;
+            // Show this message's RSSI in the top bar
+            setMessageRSSI(_messages[_msgSelected].rssi);
             // Signal main.cpp to load the full message
             _pendingAction = 100; // Special: load message text
         }
@@ -607,6 +622,7 @@ void UIHandler::btnMessageDetail(UIButton btn) {
         if (_msgDetailScroll > 0) {
             _msgDetailScroll--;
         } else {
+            clearMessageRSSI();
             _state = UI_STATE_MESSAGES;
         }
         break;
@@ -672,11 +688,13 @@ void UIHandler::btnMessageOptions(UIButton btn) {
     case UI_BTN_OK:
         switch (_settingsSelected) {
         case 0: // Mark as read
+            clearMessageRSSI();
             _pendingAction = UI_ACTION_MARK_READ;
             _pendingMsgIndex = _msgSelected;
             _state = UI_STATE_MESSAGES;
             break;
         case 1: // Mark as unread
+            clearMessageRSSI();
             _pendingAction = UI_ACTION_MARK_UNREAD;
             _pendingMsgIndex = _msgSelected;
             _state = UI_STATE_MESSAGES;
@@ -771,6 +789,7 @@ void UIHandler::btnConfirmDelete(UIButton btn) {
         _confirmYes = !_confirmYes;
         break;
     case UI_BTN_OK:
+        clearMessageRSSI();
         if (_confirmYes) {
             _pendingAction = UI_ACTION_DELETE_MSG;
             _pendingMsgIndex = _msgSelected;

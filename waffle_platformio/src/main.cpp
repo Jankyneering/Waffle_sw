@@ -417,10 +417,40 @@ static void handleUIActions() {
         FILE *f = fopen("/spiffs/messages.csv", "r");
         if (f != NULL) {
             int count = 0;
-            while (count < 64 && fgets(msgLines[count], sizeof(msgLines[count]), f)) count++;
+            while (count < MSG_LINES_MAX && fgets(msgLines[count], sizeof(msgLines[count]), f)) count++;
             fclose(f);
             if (msgIndex >= 0 && msgIndex < count) {
-                msgLines[msgIndex][0] = readState ? '1' : '0';
+                // Detect format: new format starts with read flag (0/1) followed by
+                // two more comma-separated integers. Legacy is addr,msg,rssi.
+                // For legacy, convert to new format when updating read state.
+                char *line = msgLines[msgIndex];
+                int f1, f2, f3;
+                char rest[256] = {0};
+                int fields = sscanf(line, "%d,%d,%d,%255[^\n]", &f1, &f2, &f3, rest);
+
+                if (fields >= 3) {
+                    // New format: read,addr,rssi,msg — just update read flag
+                    line[0] = readState ? '1' : '0';
+                } else {
+                    // Legacy format: addr,msg,rssi — convert to new format
+                    int legacyAddr = 0, legacyRssi = 0;
+                    char legacyMsg[256] = {0};
+                    if (sscanf(line, "%d,%255[^,],%d", &legacyAddr, legacyMsg, &legacyRssi) >= 2) {
+                        // Trim quotes/spaces from legacy message
+                        char *p = legacyMsg;
+                        while (*p == ' ' || *p == '"') p++;
+                        memmove(legacyMsg, p, strlen(p) + 1);
+                        size_t len = strlen(legacyMsg);
+                        while (len > 0 && (legacyMsg[len-1] == ' ' || legacyMsg[len-1] == '"' ||
+                               legacyMsg[len-1] == '\n' || legacyMsg[len-1] == '\r')) {
+                            legacyMsg[--len] = 0;
+                        }
+                        // Write back in new format: read,addr,rssi,msg
+                        snprintf(line, MSG_LINE_LEN, "%d,%d,%d,%s\n",
+                                 readState, legacyAddr, legacyRssi, legacyMsg);
+                    }
+                }
+
                 FILE *out = fopen("/spiffs/messages.csv", "w");
                 if (out != NULL) {
                     for (int i = 0; i < count; i++) fputs(msgLines[i], out);
@@ -1087,8 +1117,33 @@ static void serialHandleCommand(const char *cmd) {
         fclose(f);
 
         if (targetIdx >= 0 && targetIdx < count) {
-            // Update read flag (first char of line)
-            msgLines[targetIdx][0] = readState ? '1' : '0';
+            // Detect format and update read flag accordingly
+            char *line = msgLines[targetIdx];
+            int f1, f2, f3;
+            char rest[256] = {0};
+            int fields = sscanf(line, "%d,%d,%d,%255[^\n]", &f1, &f2, &f3, rest);
+
+            if (fields >= 3) {
+                // New format: just update first char
+                line[0] = readState ? '1' : '0';
+            } else {
+                // Legacy format: convert to new format
+                int legacyAddr = 0, legacyRssi = 0;
+                char legacyMsg[256] = {0};
+                if (sscanf(line, "%d,%255[^,],%d", &legacyAddr, legacyMsg, &legacyRssi) >= 2) {
+                    char *p = legacyMsg;
+                    while (*p == ' ' || *p == '"') p++;
+                    memmove(legacyMsg, p, strlen(p) + 1);
+                    size_t len = strlen(legacyMsg);
+                    while (len > 0 && (legacyMsg[len-1] == ' ' || legacyMsg[len-1] == '"' ||
+                           legacyMsg[len-1] == '\n' || legacyMsg[len-1] == '\r')) {
+                        legacyMsg[--len] = 0;
+                    }
+                    snprintf(line, MSG_LINE_LEN, "%d,%d,%d,%s\n",
+                             readState, legacyAddr, legacyRssi, legacyMsg);
+                }
+            }
+
             FILE *out = fopen("/spiffs/messages.csv", "w");
             if (out != NULL) {
                 for (int i = 0; i < count; i++) {

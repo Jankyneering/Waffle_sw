@@ -100,6 +100,10 @@ public:
                            const char *comment, const char *preview);
     void setUnreadCount(int count);
 
+    // RSSI override for message detail view (shows stored msg RSSI instead of live)
+    void setMessageRSSI(int rssi);
+    void clearMessageRSSI();
+
     // RIC data for settings (called from main.cpp)
     void setRicCount(int count);
     void setRicSummary(int index, int address, bool enabled, const char *comment);
@@ -142,6 +146,7 @@ private:
     bool _gotXTIME           = false;
     bool _BACKLIGHT_STATE    = true;
     int _rssi                = -180;
+    int _messageRSSI         = -999; // sentinel: no override
     bool _newMessage         = false;
 
     // State machine
