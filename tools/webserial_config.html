@@ -481,19 +481,16 @@
                     result += wrapAnsi(before, currentColor, currentBold);
                 }
 
-                // Parse the escape code
+                // Parse the escape code — process EACH code individually.
+                // '0' resets, others set attributes. This handles \x1b[0;32m
+                // (reset+green) and \x1b[1;31m (bold+red) correctly.
                 const codes = match[1].split(';').filter(c => c !== '');
-                if (codes.length === 0 || codes[0] === '0') {
-                    // Reset
-                    currentColor = null;
-                    currentBold = false;
-                } else {
-                    for (const code of codes) {
-                        if (code === '1') currentBold = true;
-                        else if (code === '22') currentBold = false;
-                        else if (ANSI_COLORS[code]) currentColor = ANSI_COLORS[code];
-                        else if (code === '39') currentColor = null;
-                    }
+                for (const code of codes) {
+                    if (code === '0') { currentColor = null; currentBold = false; }
+                    else if (code === '1') currentBold = true;
+                    else if (code === '22') currentBold = false;
+                    else if (code === '39') currentColor = null;
+                    else if (ANSI_COLORS[code]) currentColor = ANSI_COLORS[code];
                 }
                 lastIndex = regex.lastIndex;
             }
