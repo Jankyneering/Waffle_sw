@@ -841,14 +841,54 @@
             if (port) {
                 try { rebootPortInfo = port.getInfo(); } catch (e) { rebootPortInfo = null; }
             }
-            // Send REBOOT first (before setting rebooting flag blocks sendCommand)
-            await sendCommand('REBOOT');
-            // Now set rebooting state and show overlay
+
             rebooting = true;
             $('rebootOverlay').classList.add('active');
+            $('rebootMessage').textContent = 'Rebooting device...';
+            $('rebootSubmessage').textContent = 'Trying hardware reset via RTS...';
+
+            // Method 1: Hardware reset via RTS toggle (like esptool).
+            // On ESP32-S3 native USB, the USB-JTAG peripheral maps RTS to EN.
+            // This works even if the firmware is crashed/unresponsive.
+            let hwResetWorked = false;
+            try {
+                log('Trying RTS toggle for hardware reset...');
+                await port.setSignals({ requestToSend: false });
+                await new Promise(r => setTimeout(r, 100));
+                await port.setSignals({ requestToSend: true });
+                await new Promise(r => setTimeout(r, 100));
+                await port.setSignals({ requestToSend: false });
+                hwResetWorked = true;
+                log('RTS toggle sent');
+            } catch (e) {
+                log(`RTS toggle failed: ${e.message}`);
+            }
+
+            // Method 2: If RTS didn't cause a disconnect within 1s,
+            // fall back to software REBOOT command.
+            if (hwResetWorked) {
+                $('rebootSubmessage').textContent = 'Hardware reset sent, waiting for device...';
+                // Give the hardware reset a moment to take effect.
+                // If the device is still responsive after 1s, RTS didn't work.
+                await new Promise(r => setTimeout(r, 1000));
+                if (port && port.readable) {
+                    log('Device still responsive, trying software REBOOT...');
+                    $('rebootSubmessage').textContent = 'Trying software reboot...';
+                    rebooting = false; // temporarily unblock sendCommand
+                    await sendCommand('REBOOT');
+                    rebooting = true;
+                }
+            } else {
+                // RTS failed entirely, use software REBOOT
+                log('Falling back to software REBOOT...');
+                $('rebootSubmessage').textContent = 'Trying software reboot...';
+                rebooting = false; // temporarily unblock sendCommand
+                await sendCommand('REBOOT');
+                rebooting = true;
+            }
+
             $('rebootMessage').textContent = 'Waiting for device reboot...';
             $('rebootSubmessage').textContent = 'The device is restarting. This usually takes 5-10 seconds.';
-            // Start polling for reconnection
             startReconnectPoll();
         });
 
