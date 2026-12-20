@@ -345,6 +345,12 @@
                     <h2>Actions</h2>
                     <button id="btnGetConfig">Read from Device</button>
                     <button id="btnSetConfig" class="primary">Write to Device</button>
+                    <div id="configProgress" style="display:none; margin-top:8px;">
+                        <div style="background:#0f3460; border-radius:4px; height:20px; overflow:hidden;">
+                            <div id="configProgressBar" style="background:#ffd700; height:100%; width:0%; transition:width 0.2s;"></div>
+                        </div>
+                        <div id="configProgressText" style="font-size:0.85em; color:#aaa; margin-top:4px;"></div>
+                    </div>
                     <button id="btnGetMessages">Read All Messages</button>
                     <button id="btnSpiffsLs">List SPIFFS Files</button>
                     <button id="btnClearMessages" class="danger">Clear Messages</button>
@@ -379,6 +385,7 @@
         const $ = id => document.getElementById(id);
         const SCREEN_W = 128;
         const SCREEN_H = 64;
+        const sleep = ms => new Promise(r => setTimeout(r, ms));
 
         function log(msg) {
             const el = $('log');
@@ -823,13 +830,51 @@
         $('btnDisconnect').addEventListener('click', disconnect);
 
         $('btnGetConfig').addEventListener('click', () => sendCommand('CONFIG_GET'));
-        $('btnSetConfig').addEventListener('click', () => {
-            const config = {
-                CALLSIGN: $('callsign').value,
-                XTIME_ADDRESS: parseInt($('xtimeAddress').value) || 208,
-                ADDRESSES: getAddressesFromTable()
-            };
-            sendCommand('CONFIG_SET ' + JSON.stringify(config));
+        $('btnSetConfig').addEventListener('click', async () => {
+            const btn = $('btnSetConfig');
+            btn.disabled = true;
+            const progress = $('configProgress');
+            const bar = $('configProgressBar');
+            const text = $('configProgressText');
+            progress.style.display = 'block';
+
+            const addrs = getAddressesFromTable();
+            const total = MAX_RICS + 2; // BEGIN + 32 RICs + END
+
+            try {
+                // Step 1: CONFIG_BEGIN with header
+                bar.style.width = '0%';
+                text.textContent = 'Starting config upload...';
+                sendCommand('CONFIG_BEGIN ' + JSON.stringify({
+                    CALLSIGN: $('callsign').value,
+                    XTIME_ADDRESS: parseInt($('xtimeAddress').value) || 208
+                }));
+                await sleep(200);
+
+                // Step 2: Send each RIC individually
+                for (let i = 0; i < MAX_RICS; i++) {
+                    const pct = Math.round((i + 1) / total * 100);
+                    bar.style.width = pct + '%';
+                    text.textContent = `Writing RIC ${i + 1}/${MAX_RICS}...`;
+                    sendCommand(`RIC_SET ${i} ${JSON.stringify(addrs[i])}`);
+                    await sleep(80); // small delay to avoid overwhelming serial
+                }
+
+                // Step 3: CONFIG_END to save
+                bar.style.width = '100%';
+                text.textContent = 'Saving config...';
+                sendCommand('CONFIG_END');
+                await sleep(300);
+
+                text.textContent = 'Config written successfully!';
+                showStatus('Config written to device', false);
+                setTimeout(() => { progress.style.display = 'none'; }, 2000);
+            } catch (e) {
+                text.textContent = 'Error: ' + e.message;
+                showStatus('Config write failed: ' + e.message, true);
+            } finally {
+                btn.disabled = false;
+            }
         });
 
         $('btnGetMessages').addEventListener('click', () => sendCommand('MSG_GET'));

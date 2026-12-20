@@ -732,9 +732,9 @@ static void IRAM_ATTR gpio_isr_handler(void *arg) {
 // Serial command interface (for WebSerial configuration tool)
 // ============================================================
 
-// Increased from 512 — full config JSON with 32 RICs in object format
-// is ~1800 bytes. Buffer is static (BSS) to avoid task stack overflow.
-#define SERIAL_CMD_MAX 4096
+// 512 bytes is enough for one RIC_SET command (~75 bytes) or CONFIG_BEGIN.
+// Large configs are sent RIC-by-RIC to stay within this limit.
+#define SERIAL_CMD_MAX 512
 static char cmdBuf[SERIAL_CMD_MAX];
 
 // Serial output helper: writes to stdout (routes to USB-JTAG on S3 Mini,
@@ -818,6 +818,78 @@ static void serialHandleCommand(const char *cmd) {
         serialWrite("PONG\n", 5);
     } else if (strncmp(cmd, "CONFIG_GET", 10) == 0) {
         serialSendConfig();
+    } else if (strncmp(cmd, "CONFIG_BEGIN ", 13) == 0) {
+        // Start RIC-by-RIC config upload: parse header, clear all RICs
+        const char *json = cmd + 13;
+        cJSON *root = cJSON_Parse(json);
+        if (root == NULL) {
+            serialWrite("ERR:Invalid JSON\n", 16);
+            return;
+        }
+        cJSON *cs = cJSON_GetObjectItem(root, "CALLSIGN");
+        if (cs != NULL && cJSON_IsString(cs)) {
+            strncpy(CALLSIGN, cs->valuestring, 31);
+            CALLSIGN[31] = 0;
+        }
+        cJSON *xt = cJSON_GetObjectItem(root, "XTIME_ADDRESS");
+        if (xt != NULL && cJSON_IsNumber(xt)) {
+            XTIME_ADDRESS = xt->valueint;
+        }
+        cJSON_Delete(root);
+        // Clear all RICs
+        for (int i = 0; i < MAX_RICS; i++) {
+            rics[i].address = -1;
+            rics[i].enabled = false;
+            rics[i].notify = false;
+            rics[i].notifyVibrate = false;
+            rics[i].notifyBuzzer = false;
+            rics[i].notifyFlash = false;
+            rics[i].comment[0] = 0;
+        }
+        serialWrite("OK:BEGIN\n", 10);
+    } else if (strncmp(cmd, "RIC_SET ", 8) == 0) {
+        // Set a single RIC: RIC_SET <index> <json>
+        const char *p = cmd + 8;
+        int index = atoi(p);
+        const char *space = strchr(p, ' ');
+        if (space == NULL || index < 0 || index >= MAX_RICS) {
+            serialWrite("ERR:Bad RIC_SET\n", 15);
+            return;
+        }
+        const char *json = space + 1;
+        cJSON *root = cJSON_Parse(json);
+        if (root == NULL) {
+            serialWrite("ERR:Invalid JSON\n", 16);
+            return;
+        }
+        cJSON *a  = cJSON_GetObjectItem(root, "a");
+        cJSON *en = cJSON_GetObjectItem(root, "en");
+        cJSON *no = cJSON_GetObjectItem(root, "no");
+        cJSON *vi = cJSON_GetObjectItem(root, "vi");
+        cJSON *bu = cJSON_GetObjectItem(root, "bu");
+        cJSON *fl = cJSON_GetObjectItem(root, "fl");
+        cJSON *c  = cJSON_GetObjectItem(root, "c");
+        if (a != NULL && cJSON_IsNumber(a)) {
+            rics[index].address = a->valueint;
+            rics[index].enabled = (en != NULL) ? (en->valueint != 0) : (a->valueint != -1);
+            rics[index].notify = (no != NULL) ? (no->valueint != 0) : false;
+            rics[index].notifyVibrate = (vi != NULL) ? (vi->valueint != 0) : false;
+            rics[index].notifyBuzzer = (bu != NULL) ? (bu->valueint != 0) : false;
+            rics[index].notifyFlash = (fl != NULL) ? (fl->valueint != 0) : false;
+            if (c != NULL && cJSON_IsString(c)) {
+                strncpy(rics[index].comment, c->valuestring, RIC_COMMENT_MAX - 1);
+                rics[index].comment[RIC_COMMENT_MAX - 1] = 0;
+            } else {
+                rics[index].comment[0] = 0;
+            }
+        }
+        cJSON_Delete(root);
+        serialWrite("OK:RIC\n", 7);
+    } else if (strncmp(cmd, "CONFIG_END", 10) == 0) {
+        // Finalize RIC-by-RIC upload: save to SPIFFS
+        saveConfig();
+        loadRicSummaries();
+        serialWrite("OK:Config saved\n", 16);
     } else if (strncmp(cmd, "CONFIG_SET ", 11) == 0) {
         const char *json = cmd + 11;
         cJSON *root = cJSON_Parse(json);
