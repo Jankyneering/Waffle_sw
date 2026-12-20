@@ -261,6 +261,7 @@
             <div class="spinner"></div>
             <div id="rebootMessage">Waiting for device reboot...</div>
             <div id="rebootSubmessage">The device is restarting. This usually takes 5-10 seconds.</div>
+            <button id="btnRebootClose" style="display:none; margin-top:16px; padding:8px 24px; font-size:14px; cursor:pointer;">Close</button>
         </div>
 
         <div id="configPanel" class="hidden">
@@ -371,8 +372,6 @@
         let seenMessages = new Set();
         let disconnecting = false;
         let rebooting = false;
-        let rebootPortInfo = null;
-        let reconnectTimer = null;
 
         const $ = id => document.getElementById(id);
         const SCREEN_W = 128;
@@ -554,11 +553,6 @@
             if (disconnecting) return;
             disconnecting = true;
 
-            // Cancel any pending reconnect poll
-            if (reconnectTimer) {
-                clearInterval(reconnectTimer);
-                reconnectTimer = null;
-            }
             rebooting = false;
             $('rebootOverlay').classList.remove('active');
 
@@ -579,77 +573,6 @@
             disconnecting = false;
             updateConnBadge(false);
             log('Disconnected');
-        }
-
-        // === Auto-reconnect after reboot ===
-        function startReconnectPoll() {
-            if (reconnectTimer) clearInterval(reconnectTimer);
-            let attempts = 0;
-            const maxAttempts = 30; // 60 seconds total (2s interval)
-
-            reconnectTimer = setInterval(async () => {
-                attempts++;
-                $('rebootSubmessage').textContent =
-                    `Waiting for device... (attempt ${attempts}/${maxAttempts})`;
-
-                if (attempts >= maxAttempts) {
-                    clearInterval(reconnectTimer);
-                    reconnectTimer = null;
-                    rebooting = false;
-                    $('rebootOverlay').classList.remove('active');
-                    showStatus('Reconnect failed. Click Connect to re-select the device.', true);
-                    updateConnBadge(false);
-                    return;
-                }
-
-                await attemptReconnect();
-            }, 2000);
-        }
-
-        async function attemptReconnect() {
-            // Clear stale port reference — after USB re-enumeration the old
-            // SerialPort object is dead and open() will always fail on it.
-            port = null;
-            try {
-                const ports = await navigator.serial.getPorts();
-                if (ports.length === 0) return; // Device not back yet
-
-                // Find the matching port by vendor/product ID if we saved it
-                let targetPort = null;
-                if (rebootPortInfo) {
-                    targetPort = ports.find(p => {
-                        const info = p.getInfo();
-                        return info.usbVendorId === rebootPortInfo.usbVendorId &&
-                               info.usbProductId === rebootPortInfo.usbProductId;
-                    });
-                }
-                // Fallback: use the first available port
-                if (!targetPort) targetPort = ports[0];
-
-                // Try to open it
-                await targetPort.open({ baudRate: 115200 });
-                port = targetPort;
-                rebooting = false;
-                clearInterval(reconnectTimer);
-                reconnectTimer = null;
-
-                $('rebootOverlay').classList.remove('active');
-                updateConnBadge(true);
-                showStatus('Device reconnected!', false);
-                log('Auto-reconnected after reboot');
-                startReading();
-
-                // Re-load config, screen, messages
-                setTimeout(() => {
-                    sendCommand('CONFIG_GET');
-                    sendCommand('MSG_GET');
-                    sendCommand('SCREEN_CAPTURE');
-                    setTimeout(() => sendCommand('SCREEN_CAPTURE'), 2000);
-                }, 1500);
-            } catch (e) {
-                // Port not ready yet — log the error for diagnosis, retry on next interval
-                log(`Reconnect attempt failed: ${e.name}: ${e.message}`);
-            }
         }
 
         async function startReading() {
@@ -674,12 +597,22 @@
                     if (reader === localReader) reader = null;
                 }
             }
-            // Loop exited — handle unexpected disconnection
-            if (!disconnecting && !rebooting && port) {
-                updateConnBadge(false);
-                showStatus('Connection lost', true);
-                log('Connection lost unexpectedly');
+            // Loop exited — handle disconnection
+            if (!disconnecting && port) {
                 port = null;
+                updateConnBadge(false);
+                if (rebooting) {
+                    // Expected during reboot — update overlay to tell user to reconnect
+                    $('rebootMessage').textContent = 'Device rebooted';
+                    $('rebootSubmessage').textContent = 'Click Connect to reconnect to the device.';
+                    const spinner = $('rebootOverlay').querySelector('.spinner');
+                    if (spinner) spinner.style.display = 'none';
+                    $('btnRebootClose').style.display = '';
+                    log('Device disconnected (rebooting)');
+                } else {
+                    showStatus('Connection lost', true);
+                    log('Connection lost unexpectedly');
+                }
             }
         }
 
@@ -847,11 +780,7 @@
             if (confirm('Clear all stored messages on device?')) sendCommand('MSG_CLEAR');
         });
         $('btnReboot').addEventListener('click', async () => {
-            if (!confirm('Reboot device? The connection will drop and auto-reconnect.')) return;
-            // Save port info for auto-reconnect
-            if (port) {
-                try { rebootPortInfo = port.getInfo(); } catch (e) { rebootPortInfo = null; }
-            }
+            if (!confirm('Reboot device?\n\nThe USB connection will drop. You will need to click Connect to reconnect after the device restarts.')) return;
 
             // Send REBOOT first (before setting rebooting flag blocks sendCommand)
             sendCommand('REBOOT');
@@ -859,9 +788,16 @@
             // Now set rebooting state and show overlay
             rebooting = true;
             $('rebootOverlay').classList.add('active');
-            $('rebootMessage').textContent = 'Waiting for device reboot...';
-            $('rebootSubmessage').textContent = 'The device is restarting. This usually takes 5-10 seconds.';
-            startReconnectPoll();
+            $('rebootMessage').textContent = 'Rebooting device...';
+            $('rebootSubmessage').textContent = 'Waiting for the device to disconnect...';
+            const spinner = $('rebootOverlay').querySelector('.spinner');
+            if (spinner) spinner.style.display = '';
+            $('btnRebootClose').style.display = 'none';
+        });
+
+        $('btnRebootClose').addEventListener('click', () => {
+            rebooting = false;
+            $('rebootOverlay').classList.remove('active');
         });
 
         // Screen mirroring
@@ -876,26 +812,6 @@
         // Message feed
         $('btnPollMessages').addEventListener('click', () => sendCommand('MSG_GET'));
         $('btnClearFeed').addEventListener('click', clearFeed);
-
-        // Listen for USB device arrival/removal — fires immediately on
-        // re-enumeration, much faster than polling getPorts().
-        if ('serial' in navigator) {
-            navigator.serial.addEventListener('connect', (event) => {
-                log('USB device connected (event)');
-                // If we're waiting for a reboot, try to connect now
-                if (rebooting && !port) {
-                    attemptReconnect();
-                }
-            });
-            navigator.serial.addEventListener('disconnect', (event) => {
-                log('USB device disconnected (event)');
-                // If this is our port and we're rebooting, null it out
-                // so attemptReconnect() gets a fresh object from getPorts()
-                if (rebooting && port) {
-                    port = null;
-                }
-            });
-        }
 
         // Check Web Serial support
         if (!('serial' in navigator)) {
