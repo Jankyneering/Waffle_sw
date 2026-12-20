@@ -585,6 +585,15 @@ static void serialHandleCommand(const char *cmd) {
         } else {
             serialWrite("ERR:Cannot open /spiffs\n", 23);
         }
+    } else if (strncmp(cmd, "SPLASH", 6) == 0) {
+        // Redisplay splash screen on demand (no reset needed)
+        if (displayReady) {
+            uiHandler.splashScreen();
+            serialWrite("OK:Splash shown\n", 15);
+            serialWrite("EVT:SCREEN\n", 11); // trigger web tool capture
+        } else {
+            serialWrite("ERR:Display not ready\n", 22);
+        }
     } else if (strncmp(cmd, "REBOOT", 6) == 0) {
         serialWrite("OK:Rebooting\n", 13);
         vTaskDelay(pdMS_TO_TICKS(100));

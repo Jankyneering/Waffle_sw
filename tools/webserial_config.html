@@ -249,6 +249,7 @@
                     </div>
                     <div class="screen-controls">
                         <button id="btnCapture">Capture Screen</button>
+                        <button id="btnSplash">✨ Show Splash</button>
                         <span style="color:#666;font-size:0.8em;margin-left:8px">⚡ Auto-updates on change (push)</span>
                     </div>
                 </div>
@@ -712,6 +713,7 @@
 
         // Screen mirroring
         $('btnCapture').addEventListener('click', () => sendCommand('SCREEN_CAPTURE'));
+        $('btnSplash').addEventListener('click', () => sendCommand('SPLASH'));
 
         // Virtual buttons
         $('vBtnUp').addEventListener('click', () => sendCommand('BTN_UP'));
