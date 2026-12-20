@@ -104,6 +104,35 @@
         .badge.disconnected { background: #4d1e1e; color: #e27e7e; }
         .hidden { display: none; }
 
+        /* Tabs */
+        .tab-nav {
+            display: flex;
+            gap: 4px;
+            margin-bottom: 16px;
+            border-bottom: 2px solid #0f3460;
+            padding-bottom: 0;
+        }
+        .tab-btn {
+            background: transparent;
+            border: none;
+            border-bottom: 2px solid transparent;
+            color: #888;
+            padding: 10px 20px;
+            cursor: pointer;
+            font-size: 0.95em;
+            margin: 0;
+            border-radius: 0;
+            transition: all 0.2s;
+        }
+        .tab-btn:hover { color: #ffd700; background: transparent; }
+        .tab-btn.active {
+            color: #ffd700;
+            border-bottom-color: #ffd700;
+            background: transparent;
+        }
+        .tab-panel { display: none; }
+        .tab-panel.active { display: block; }
+
         /* Screen mirroring */
         .screen-container {
             display: flex;
@@ -196,79 +225,96 @@
         <div id="status"></div>
 
         <div id="configPanel" class="hidden">
-            <!-- Screen Mirroring -->
-            <div class="card">
-                <h2>📺 Live Screen Mirror</h2>
-                <div class="screen-container">
-                    <canvas id="screenCanvas" width="128" height="64"></canvas>
-                    <div class="virtual-buttons">
-                        <button id="vBtnUp" title="Up (send BTN_UP)">▲</button>
-                        <div class="btn-row">
-                            <button id="vBtnDown" title="Down (send BTN_DOWN)">▼</button>
-                            <button id="vBtnOk" title="OK (send BTN_OK)">●</button>
+            <!-- Tab navigation -->
+            <div class="tab-nav">
+                <button class="tab-btn active" data-tab="live">📺 Live</button>
+                <button class="tab-btn" data-tab="settings">⚙️ Settings</button>
+                <button class="tab-btn" data-tab="console">📋 Console</button>
+            </div>
+
+            <!-- === LIVE TAB === -->
+            <div id="tab-live" class="tab-panel active">
+                <!-- Screen Mirroring -->
+                <div class="card">
+                    <h2>📺 Live Screen Mirror</h2>
+                    <div class="screen-container">
+                        <canvas id="screenCanvas" width="128" height="64"></canvas>
+                        <div class="virtual-buttons">
+                            <button id="vBtnUp" title="Up (send BTN_UP)">▲</button>
+                            <div class="btn-row">
+                                <button id="vBtnDown" title="Down (send BTN_DOWN)">▼</button>
+                                <button id="vBtnOk" title="OK (send BTN_OK)">●</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="screen-controls">
+                        <button id="btnCapture">Capture Screen</button>
+                        <span style="color:#666;font-size:0.8em;margin-left:8px">⚡ Auto-updates on change (push)</span>
+                    </div>
+                </div>
+
+                <!-- Live Message Feed -->
+                <div class="card">
+                    <h2>📨 Live Message Feed</h2>
+                    <div class="screen-controls" style="margin-top:0;margin-bottom:8px">
+                        <button id="btnPollMessages">Refresh Messages</button>
+                        <span style="color:#666;font-size:0.8em;margin-left:8px">⚡ Auto-updates on new message (push)</span>
+                        <button id="btnClearFeed" class="danger" style="margin-left:auto">Clear Feed</button>
+                    </div>
+                    <div id="messageFeed">
+                        <span style="color:#666">No messages yet.</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- === SETTINGS TAB === -->
+            <div id="tab-settings" class="tab-panel">
+                <!-- Device Settings (auto-loaded on connect) -->
+                <div class="card">
+                    <h2>Device Settings <span style="color:#666;font-size:0.7em;font-weight:normal">— auto-loaded on connect</span></h2>
+                    <div class="row">
+                        <div>
+                            <label>Callsign</label>
+                            <input type="text" id="callsign" maxlength="31" placeholder="N0CALL">
+                        </div>
+                        <div>
+                            <label>XTIME Address (RIC)</label>
+                            <input type="number" id="xtimeAddress" placeholder="208">
                         </div>
                     </div>
                 </div>
-                <div class="screen-controls">
-                    <button id="btnCapture">Capture Screen</button>
-                    <span style="color:#666;font-size:0.8em;margin-left:8px">⚡ Auto-updates on change (push)</span>
+
+                <!-- POCSAG Addresses -->
+                <div class="card">
+                    <h2>POCSAG Addresses (RICs)</h2>
+                    <table>
+                        <thead>
+                            <tr><th>#</th><th>Address (RIC)</th><th>Priority</th><th>Comment</th></tr>
+                        </thead>
+                        <tbody id="addressTable"></tbody>
+                    </table>
+                    <label style="margin-top:8px">Priority: -1=ignore, 0=store, 1=vibrate+screen, 2=buzzer+vibrate+screen</label>
+                </div>
+
+                <!-- Actions -->
+                <div class="card">
+                    <h2>Actions</h2>
+                    <button id="btnGetConfig">Read from Device</button>
+                    <button id="btnSetConfig" class="primary">Write to Device</button>
+                    <button id="btnGetMessages">Read All Messages</button>
+                    <button id="btnSpiffsLs">List SPIFFS Files</button>
+                    <button id="btnClearMessages" class="danger">Clear Messages</button>
+                    <button id="btnReboot" class="danger">Reboot Device</button>
+                    <div id="fileList" style="margin-top:8px;font-family:monospace;font-size:0.85em;color:#aaa;white-space:pre-wrap"></div>
                 </div>
             </div>
 
-            <!-- Live Message Feed -->
-            <div class="card">
-                <h2>📨 Live Message Feed</h2>
-                <div class="screen-controls" style="margin-top:0;margin-bottom:8px">
-                    <button id="btnPollMessages">Refresh Messages</button>
-                    <span style="color:#666;font-size:0.8em;margin-left:8px">⚡ Auto-updates on new message (push)</span>
-                    <button id="btnClearFeed" class="danger" style="margin-left:auto">Clear Feed</button>
+            <!-- === CONSOLE TAB === -->
+            <div id="tab-console" class="tab-panel">
+                <div class="card">
+                    <h2>Console</h2>
+                    <div id="log"></div>
                 </div>
-                <div id="messageFeed">
-                    <span style="color:#666">No messages yet. Click "Poll Messages" or enable auto-poll.</span>
-                </div>
-            </div>
-
-            <!-- Device Settings (auto-loaded on connect) -->
-            <div class="card">
-                <h2>Device Settings <span style="color:#666;font-size:0.7em;font-weight:normal">— auto-loaded on connect</span></h2>
-                <div class="row">
-                    <div>
-                        <label>Callsign</label>
-                        <input type="text" id="callsign" maxlength="31" placeholder="N0CALL">
-                    </div>
-                    <div>
-                        <label>XTIME Address (RIC)</label>
-                        <input type="number" id="xtimeAddress" placeholder="208">
-                    </div>
-                </div>
-            </div>
-
-            <!-- POCSAG Addresses -->
-            <div class="card">
-                <h2>POCSAG Addresses (RICs) — 32 channels</h2>
-                <table>
-                    <thead>
-                        <tr><th>#</th><th>Address (RIC)</th><th>Priority</th><th>Comment</th></tr>
-                    </thead>
-                    <tbody id="addressTable"></tbody>
-                </table>
-                <label style="margin-top:8px">Priority: -1=ignore, 0=store, 1=vibrate+screen, 2=buzzer+vibrate+screen</label>
-            </div>
-
-            <!-- Actions -->
-            <div class="card">
-                <h2>Actions</h2>
-                <button id="btnGetConfig">Read from Device</button>
-                <button id="btnSetConfig" class="primary">Write to Device</button>
-                <button id="btnGetMessages">Read All Messages</button>
-                <button id="btnClearMessages" class="danger">Clear Messages</button>
-                <button id="btnReboot" class="danger">Reboot Device</button>
-            </div>
-
-            <!-- Console -->
-            <div class="card">
-                <h2>Console</h2>
-                <div id="log"></div>
             </div>
         </div>
     </div>
@@ -281,6 +327,7 @@
         let screenCaptureActive = false;
         let screenHexLines = [];
         let messagePollActive = false;
+        let filesPollActive = false;
         let seenMessages = new Set();
         let disconnecting = false;
 
@@ -444,12 +491,16 @@
                 showStatus('Connected to device', false);
                 log('Serial connection opened at 115200 baud');
                 startReading();
-                // Auto-load config and initial screen (push-based updates follow)
+                // Auto-load config, screen, and messages on connect.
+                // Screen capture is retried since display may not be ready yet.
                 setTimeout(() => {
                     sendCommand('CONFIG_GET');
-                    sendCommand('SCREEN_CAPTURE');
                     sendCommand('MSG_GET');
-                }, 500);
+                    sendCommand('SCREEN_CAPTURE');
+                    // Retry screen capture in case display wasn't ready yet
+                    setTimeout(() => sendCommand('SCREEN_CAPTURE'), 2000);
+                    setTimeout(() => sendCommand('SCREEN_CAPTURE'), 5000);
+                }, 1500);
             } catch (e) {
                 showStatus('Connection failed: ' + e.message, true);
                 log('ERROR: ' + e.message);
@@ -565,6 +616,15 @@
                 $('messageFeed').innerHTML = '';
             } else if (line === 'MSGS_END') {
                 messagePollActive = false;
+            } else if (line === 'FILES_BEGIN') {
+                filesPollActive = true;
+                $('fileList').textContent = '';
+            } else if (line === 'FILES_END') {
+                filesPollActive = false;
+            } else if (filesPollActive) {
+                // File listing line: "filename size bytes"
+                const current = $('fileList').textContent;
+                $('fileList').textContent = current + line + '\n';
             } else if (messagePollActive) {
                 // CSV line: address,message,rssi
                 const parts = line.split(',');
@@ -613,6 +673,17 @@
             if (cmd.length < 100) log('>> ' + cmd);
         }
 
+        // === Tab switching ===
+        document.querySelectorAll('.tab-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const tabId = btn.dataset.tab;
+                document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+                document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+                btn.classList.add('active');
+                $('tab-' + tabId).classList.add('active');
+            });
+        });
+
         // === Button handlers ===
         $('btnConnect').addEventListener('click', connect);
         $('btnDisconnect').addEventListener('click', disconnect);
@@ -628,6 +699,10 @@
         });
 
         $('btnGetMessages').addEventListener('click', () => sendCommand('MSG_GET'));
+        $('btnSpiffsLs').addEventListener('click', () => {
+            $('fileList').textContent = 'Loading...';
+            sendCommand('SPIFFS_LS');
+        });
         $('btnClearMessages').addEventListener('click', () => {
             if (confirm('Clear all stored messages on device?')) sendCommand('MSG_CLEAR');
         });
