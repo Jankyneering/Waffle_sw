@@ -69,6 +69,7 @@
 #define SX1278_OPMODE_FSK_LF  (SX1278_LONG_RANGE_OFF | SX1278_LOW_FREQ_ON)
 
 // === SX1278 RegSyncConfig bits ===
+#define SX1278_PREAMBLE_POLARITY_0X55 0x20
 #define SX1278_SYNC_ON      0x10
 #define SX1278_SYNC_SIZE_4  0x03
 
@@ -284,7 +285,8 @@ int radioHandler::configFSK() {
     writeReg(SX1278_REG_PREAMBLELSB, 0x48);
 
     // Sync word: enabled, 4 bytes, automatic RX restart off
-    writeReg(SX1278_REG_SYNCCONFIG, SX1278_SYNC_ON | SX1278_SYNC_SIZE_4);
+    writeReg(SX1278_REG_SYNCCONFIG,
+             SX1278_PREAMBLE_POLARITY_0X55 | SX1278_SYNC_ON | SX1278_SYNC_SIZE_4);
     setSyncWord(POCSAG_BATCH_SYNC_INVERTED);
 
     // Packet config 1: fixed length, no CRC, no address filtering
