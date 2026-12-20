@@ -998,6 +998,9 @@ static time_t parseIso8601(const char *str) {
     return 0;
 }
 
+// TODO: Revisit WiFi polling handover. Unfiltered GET /api/calls returns 403
+// for this non-admin DAPNET account. Requires read-all permission or a
+// companion bridge that filters calls and pushes them to the pager.
 // Fetch DAPNET messages via HTTP API and process new ones.
 // Returns number of new messages processed, or -1 on error.
 static int fetchDapnetMessages() {
