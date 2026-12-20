@@ -14,6 +14,7 @@
 #include <esp_netif_sntp.h>
 #include <nvs_flash.h>
 #include <fcntl.h>
+#include <math.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/event_groups.h>
@@ -83,6 +84,8 @@ typedef struct {
 char CALLSIGN[32] = "N0CALL";
 int XTIME_ADDRESS = 208;
 int TIMEZONE_OFFSET_H = 0;
+double FREQUENCY_MHZ = FREQUENCY;
+double OFFSET_MHZ = OFFSET;
 RicEntry rics[MAX_RICS];
 
 // === WiFi / DAPNET Handover Configuration ===
@@ -176,6 +179,39 @@ static int sanitizeTimezoneOffset(int offset) {
     return offset;
 }
 
+static bool frequencySupported(double mhz) {
+    if (!isfinite(mhz)) return false;
+#ifdef SX1262
+    return mhz >= 150.0 && mhz <= 960.0;
+#else
+    return mhz >= 137.0 && mhz <= 525.0;
+#endif
+}
+
+static double sanitizeFrequency(double mhz) {
+    return frequencySupported(mhz) ? mhz : FREQUENCY;
+}
+
+static double sanitizeFrequencyOffset(double offset) {
+    return (isfinite(offset) && offset >= -1.0 && offset <= 1.0) ? offset : OFFSET;
+}
+
+static double getRadioFrequency() {
+    double mhz = FREQUENCY_MHZ + OFFSET_MHZ;
+    return frequencySupported(mhz) ? mhz : (FREQUENCY + OFFSET);
+}
+
+static void parseRadioConfig(cJSON *root) {
+    cJSON *frequency = cJSON_GetObjectItem(root, "FREQUENCY");
+    if (frequency != NULL && cJSON_IsNumber(frequency)) {
+        FREQUENCY_MHZ = sanitizeFrequency(frequency->valuedouble);
+    }
+    cJSON *offset = cJSON_GetObjectItem(root, "OFFSET");
+    if (offset != NULL && cJSON_IsNumber(offset)) {
+        OFFSET_MHZ = sanitizeFrequencyOffset(offset->valuedouble);
+    }
+}
+
 static void applyTimezone() {
     char tz[32];
     if (TIMEZONE_OFFSET_H == 0) {
@@ -201,6 +237,9 @@ void readConfig() {
         rics[i].notifyFlash = false;
         rics[i].comment[0] = 0;
     }
+
+    FREQUENCY_MHZ = FREQUENCY;
+    OFFSET_MHZ = OFFSET;
 
     // WiFi defaults
     WIFI_ENABLED = false;
@@ -259,6 +298,10 @@ void readConfig() {
     if (timezoneOffset != NULL && cJSON_IsNumber(timezoneOffset)) {
         TIMEZONE_OFFSET_H = sanitizeTimezoneOffset(timezoneOffset->valueint);
     }
+
+    parseRadioConfig(root);
+    ESP_LOGI(TAG_SPIFFS, "FREQUENCY: %.5f MHz OFFSET: %.5f MHz (effective %.5f MHz)",
+             FREQUENCY_MHZ, OFFSET_MHZ, getRadioFrequency());
 
     cJSON *addresses = cJSON_GetObjectItem(root, "ADDRESSES");
     if (addresses != NULL && cJSON_IsArray(addresses)) {
@@ -1402,7 +1445,7 @@ void vRadioTask(void *pvParameters) {
 
     ESP_LOGI(TAG_RADIO, "Radio task starting on core %d", xPortGetCoreID());
 
-    if (sxradio.begin(FREQUENCY + OFFSET, TAG_RADIO, ESP_LOG_INFO) != 0) {
+    if (sxradio.begin(getRadioFrequency(), TAG_RADIO, ESP_LOG_INFO) != 0) {
         ESP_LOGE(TAG_RADIO, "Radio init failed! Radio task halting.");
         // MUST unregister from watchdog before deleting task,
         // otherwise TWDT waits forever for a dead task and triggers.
@@ -1490,6 +1533,8 @@ static void saveConfig() {
     cJSON_AddStringToObject(root, "CALLSIGN", CALLSIGN);
     cJSON_AddNumberToObject(root, "XTIME_ADDRESS", XTIME_ADDRESS);
     cJSON_AddNumberToObject(root, "TIMEZONE_OFFSET_H", TIMEZONE_OFFSET_H);
+    cJSON_AddNumberToObject(root, "FREQUENCY", FREQUENCY_MHZ);
+    cJSON_AddNumberToObject(root, "OFFSET", OFFSET_MHZ);
 
     cJSON *addrs = cJSON_CreateArray();
     for (int i = 0; i < MAX_RICS; i++) {
@@ -1542,8 +1587,8 @@ static void serialSendConfig() {
     cJSON_AddStringToObject(root, "CALLSIGN", CALLSIGN);
     cJSON_AddNumberToObject(root, "XTIME_ADDRESS", XTIME_ADDRESS);
     cJSON_AddNumberToObject(root, "TIMEZONE_OFFSET_H", TIMEZONE_OFFSET_H);
-    cJSON_AddNumberToObject(root, "FREQUENCY", FREQUENCY);
-    cJSON_AddNumberToObject(root, "OFFSET", OFFSET);
+    cJSON_AddNumberToObject(root, "FREQUENCY", FREQUENCY_MHZ);
+    cJSON_AddNumberToObject(root, "OFFSET", OFFSET_MHZ);
 
     cJSON *addrs = cJSON_CreateArray();
     for (int i = 0; i < MAX_RICS; i++) {
@@ -1611,6 +1656,7 @@ static void serialHandleCommand(const char *cmd) {
             TIMEZONE_OFFSET_H = sanitizeTimezoneOffset(timezone->valueint);
             applyTimezone();
         }
+        parseRadioConfig(root);
         cJSON_Delete(root);
         // Clear all RICs
         for (int i = 0; i < MAX_RICS; i++) {
@@ -1772,6 +1818,7 @@ static void serialHandleCommand(const char *cmd) {
             TIMEZONE_OFFSET_H = sanitizeTimezoneOffset(timezone->valueint);
             applyTimezone();
         }
+        parseRadioConfig(root);
 
         cJSON *addrs = cJSON_GetObjectItem(root, "ADDRESSES");
         if (addrs != NULL && cJSON_IsArray(addrs)) {

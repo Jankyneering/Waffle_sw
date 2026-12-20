@@ -99,6 +99,22 @@ Add `-D DISPLAY_ALWAYS_ON` to any environment's `build_flags` to keep the LCD pa
 | LED | 25 | ✓ | ✓ | Status LED |
 | BUZZER | 4 | ✓ | ✓ | Piezo buzzer (not yet implemented) |
 
+### Pin mapping (Lolin S3 Mini)
+
+| Signal | GPIO | Notes |
+|--------|------|-------|
+| Shared SPI SCK / MOSI / MISO | 12 / 11 / 13 | Radio and ST7567 share SCK/MOSI; MISO is radio only |
+| ST7567 CS / DC / RST / backlight | 18 / 21 / 16 / 17 | SPI display |
+| Radio CS | 10 | Separate from display CS |
+| Radio RST | Not connected | Internal power-on reset |
+| SX1278 packet DIO0 | 14 | PayloadReady IRQ |
+| SX1278 direct DIO1 / DIO2 | 38 / 7 | Recovered clock / demodulated data |
+| SX1262 DIO1 / BUSY | 14 / 38 | Main IRQ / chip status |
+| UP / OK / DOWN | 1 / 15 / 2 | Buttons, active low |
+| LED / buzzer / vibrator | 5 / 4 / 6 | Notification outputs |
+
+Use 3.3 V power and a common ground. GPIO13 is reserved for radio MISO; do not connect a button to it.
+
 ### Build environments
 
 | Environment | Chip | Board | Display |
@@ -139,6 +155,8 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
   "CALLSIGN": "ON4PFD",
   "XTIME_ADDRESS": 208,
   "TIMEZONE_OFFSET_H": 0,
+  "FREQUENCY": 439.98750,
+  "OFFSET": 0.00350,
   "ADDRESSES" : [
     [100, 1, "Emergency"],
     [420, 2, "Weather alert"],
@@ -150,6 +168,7 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
 - `CALLSIGN` : Your callsign, will be displayed on the screen.
 - `XTIME_ADDRESS` : The address of the XTIME POCSAG messages. DAPNET uses RIC 200/216 for UTC and RIC 208/224 for local German time; the default is 208.
 - `TIMEZONE_OFFSET_H` : Fixed UTC offset in hours (-12 to +14) for local time display and WiFi NTP synchronization. Daylight saving time is not automatic.
+- `FREQUENCY` : Radio base frequency in MHz. `OFFSET` is the device-specific correction in MHz; the receiver uses their sum. Reboot after changing either value. Both are editable in the web UI under Device Settings.
 - `ADDRESSES` : Up to **32** RIC entries. Each entry is `[address, priority, "comment"]`:
   - `address` : The POCSAG RIC address (-1 to ignore)
   - `priority` : Alert priority (-1: ignore, 0: store, 1: vibrate+screen, 2: buzzer+vibrate+screen)

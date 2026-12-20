@@ -342,6 +342,20 @@
                             <input type="number" id="xtimeAddress" placeholder="208">
                         </div>
                     </div>
+                    <div class="row">
+                        <div>
+                            <label>Frequency (MHz)</label>
+                            <input type="number" id="frequency" value="439.98750" min="137" max="960" step="0.00001">
+                        </div>
+                        <div>
+                            <label>Offset (MHz)</label>
+                            <input type="number" id="frequencyOffset" value="0.00350" min="-1" max="1" step="0.00001">
+                        </div>
+                    </div>
+                    <label style="font-size:0.8em;color:#666;">
+                        Effective frequency = frequency + offset. Use a range supported by your radio
+                        (SX1278: 137–525 MHz; SX1262: 150–960 MHz). Reboot after writing to apply.
+                    </label>
                 </div>
 
                 <!-- WiFi / DAPNET Handover -->
@@ -974,6 +988,8 @@
                     const config = JSON.parse(line.substring(7));
                     $('callsign').value = config.CALLSIGN || '';
                     $('xtimeAddress').value = config.XTIME_ADDRESS || 208;
+                    $('frequency').value = config.FREQUENCY ?? 439.98750;
+                    $('frequencyOffset').value = config.OFFSET ?? 0.00350;
                     setAddressesToTable(config.ADDRESSES);
                     $('wifiEnabled').checked = !!config.WIFI_ENABLED;
                     $('wifiInterval').value = config.WIFI_CHECK_INTERVAL_MIN || 5;
@@ -1104,12 +1120,23 @@
             const total = MAX_RICS + MAX_WIFI_NETWORKS + 4; // CONFIG_BEGIN + 32 RICs + CONFIG_END + WIFI_BEGIN + 32 WIFI_SETs + WIFI_END
 
             try {
+                const frequency = parseFloat($('frequency').value);
+                const frequencyOffset = parseFloat($('frequencyOffset').value);
+                if (!Number.isFinite(frequency) || frequency < 137 || frequency > 960) {
+                    throw new Error('Frequency must be between 137 and 960 MHz');
+                }
+                if (!Number.isFinite(frequencyOffset) || frequencyOffset < -1 || frequencyOffset > 1) {
+                    throw new Error('Offset must be between -1 and +1 MHz');
+                }
+
                 // Step 1: CONFIG_BEGIN with header
                 bar.style.width = '0%';
                 text.textContent = 'Starting config upload...';
                 sendCommand('CONFIG_BEGIN ' + JSON.stringify({
                     CALLSIGN: $('callsign').value,
-                    XTIME_ADDRESS: parseInt($('xtimeAddress').value) || 208
+                    XTIME_ADDRESS: parseInt($('xtimeAddress').value) || 208,
+                    FREQUENCY: frequency,
+                    OFFSET: frequencyOffset
                 }));
                 await sleep(200);
 
