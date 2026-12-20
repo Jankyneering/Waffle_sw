@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/time.h>
+#include <time.h>
 
 #include "UIHandler.h"
 #include "graphics.h"
@@ -23,12 +24,13 @@
 static const char *SETTINGS_ITEMS[] = {
     "RICs",
     "WiFi",
+    "Message order",
     "Erase messages",
     "Factory reset",
     "About",
     "Back",
 };
-#define SETTINGS_COUNT 6
+#define SETTINGS_COUNT 7
 
 // Message options menu items
 static const char *MSG_OPTIONS[] = {
@@ -216,9 +218,11 @@ void UIHandler::setXTIME(bool xtime) {
     _redrawFlag++;
 }
 
-void UIHandler::displayMessage(const char *message) {
+void UIHandler::displayMessage(const char *message, long timestamp) {
     strncpy(_currentMessage, message, UI_MESSAGE_MAX - 1);
     _currentMessage[UI_MESSAGE_MAX - 1] = '\0';
+    _currentMessageTimestamp = timestamp;
+    _msgDetailBackSelected = false;
     _redrawFlag++;
 }
 
@@ -243,12 +247,13 @@ void UIHandler::setMessageCount(int count) {
 }
 
 void UIHandler::setMessageSummary(int index, bool isRead, int address, int rssi,
-                                   const char *comment, const char *preview) {
+                                   const char *comment, const char *preview, long timestamp) {
     if (index < 0 || index >= UI_MSG_LIST_SIZE) return;
     _messages[index].valid = true;
     _messages[index].isRead = isRead;
     _messages[index].address = address;
     _messages[index].rssi = rssi;
+    _messages[index].timestamp = timestamp;
     strncpy(_messages[index].comment, comment, 31);
     _messages[index].comment[31] = 0;
     strncpy(_messages[index].preview, preview, 63);
@@ -258,6 +263,19 @@ void UIHandler::setMessageSummary(int index, bool isRead, int address, int rssi,
 void UIHandler::setUnreadCount(int count) {
     _unreadCount = count;
     _redrawFlag++;
+}
+
+void UIHandler::setMsgNewestFirst(bool newestFirst) {
+    if (_msgNewestFirst != newestFirst) {
+        _msgSelected = 0;
+        _msgScrollOffset = 0;
+    }
+    _msgNewestFirst = newestFirst;
+    _redrawFlag++;
+}
+
+bool UIHandler::getMsgNewestFirst() {
+    return _msgNewestFirst;
 }
 
 void UIHandler::setRicCount(int count) {
@@ -365,7 +383,7 @@ void UIHandler::createMenuBar(u8g2_t *u8g2, const char *title) {
     int displayRSSI = (_messageRSSI != -999) ? _messageRSSI : _rssi;
     drawRSSIbars(u8g2, 110, 1, displayRSSI);
 
-    if (_gotXTIME) {
+    if (_gotXTIME && _state != UI_STATE_POPUP_MESSAGE) {
         struct timeval tv;
         gettimeofday(&tv, NULL);
         struct tm *tm = localtime(&tv.tv_sec);
@@ -636,6 +654,7 @@ void UIHandler::btnMessages(UIButton btn) {
             // main.cpp will populate _currentMessage via displayMessage()
             _state = UI_STATE_MESSAGE_DETAIL;
             _msgDetailScroll = 0;
+            _msgDetailBackSelected = false;
             _pendingAction = UI_ACTION_NONE;
             _pendingMsgIndex = _msgSelected;
             // Show this message's RSSI in the top bar
@@ -653,6 +672,38 @@ void UIHandler::btnMessages(UIButton btn) {
 // MESSAGE_DETAIL state
 // ============================================================
 
+int UIHandler::messageDetailLine(int wantedLine, char *output, size_t outputSize) {
+    int line = 0;
+    int lineLen = 0;
+    const char *p = _currentMessage;
+    const char *start = p;
+
+    while (true) {
+        if (*p == '\n' || *p == '\0' || lineLen >= 21) {
+            if (line == wantedLine && output != nullptr && outputSize > 0) {
+                size_t copyLen = (size_t)lineLen;
+                if (copyLen >= outputSize) copyLen = outputSize - 1;
+                memcpy(output, start, copyLen);
+                output[copyLen] = 0;
+            }
+            line++;
+            if (*p == '\0') break;
+            if (*p == '\n') {
+                p++;
+                start = p;
+                lineLen = 0;
+                continue;
+            }
+            start = p;
+            lineLen = 0;
+            continue;
+        }
+        p++;
+        lineLen++;
+    }
+    return line;
+}
+
 void UIHandler::drawMessageDetail() {
     int idx = _msgSelected;
     char title[32];
@@ -663,46 +714,63 @@ void UIHandler::drawMessageDetail() {
     }
     createMenuBar(&u8g2, title);
 
-    // Draw message text with simple line wrapping
     u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
-    int y = 28;
-    int line = 0;
-    const char *p = _currentMessage;
-    char lineBuf[24];
-    int lineLen = 0;
+    char lineBuf[32];
+    int textLines = messageDetailLine(-1, lineBuf, sizeof(lineBuf));
+    _msgDetailTotalLines = textLines + 2;
 
-    while (*p && y < 58) {
-        if (*p == '\n' || lineLen >= 21) {
-            lineBuf[lineLen] = 0;
-            if (line >= _msgDetailScroll) {
-                u8g2_DrawStr(&u8g2, 0, y, lineBuf);
-                y += LINE_HEIGHT;
-            }
-            line++;
-            lineLen = 0;
-            if (*p == '\n') p++;
-            continue;
-        }
-        lineBuf[lineLen++] = *p++;
-    }
-    if (lineLen > 0 && y < 58 && line >= _msgDetailScroll) {
-        lineBuf[lineLen] = 0;
-        u8g2_DrawStr(&u8g2, 0, y, lineBuf);
-        line++;
-    }
-
-    // Store total line count for scroll capping in btnMessageDetail()
-    _msgDetailTotalLines = line;
-
-    // Clamp scroll if it went past the end (e.g. after message changed)
-    int maxScroll = _msgDetailTotalLines > 3 ? _msgDetailTotalLines - 3 : 0;
+    const int visibleLines = 3;
+    int maxScroll = _msgDetailTotalLines > visibleLines
+                        ? _msgDetailTotalLines - visibleLines
+                        : 0;
+    if (_msgDetailBackSelected) _msgDetailScroll = maxScroll;
     if (_msgDetailScroll > maxScroll) _msgDetailScroll = maxScroll;
+    if (_msgDetailScroll < 0) _msgDetailScroll = 0;
+
+    for (int row = 0; row < visibleLines; row++) {
+        int lineIndex = _msgDetailScroll + row;
+        if (lineIndex >= _msgDetailTotalLines) break;
+        int y = 28 + row * LINE_HEIGHT;
+
+        if (lineIndex < textLines) {
+            messageDetailLine(lineIndex, lineBuf, sizeof(lineBuf));
+            u8g2_DrawStr(&u8g2, 0, y, lineBuf);
+        } else if (lineIndex == textLines) {
+            if (_currentMessageTimestamp > 0) {
+                time_t timestamp = (time_t)_currentMessageTimestamp;
+                struct tm timeInfo = {};
+                localtime_r(&timestamp, &timeInfo);
+                strftime(lineBuf, sizeof(lineBuf), "%Y-%m-%d %H:%M", &timeInfo);
+            } else {
+                snprintf(lineBuf, sizeof(lineBuf), "Time unknown");
+            }
+            u8g2_DrawStr(&u8g2, 0, y, lineBuf);
+        } else {
+            if (_msgDetailBackSelected) {
+                u8g2_DrawBox(&u8g2, 0, y - 12, 110, LINE_HEIGHT);
+                u8g2_SetDrawColor(&u8g2, 0);
+                u8g2_DrawStr(&u8g2, 10, y, "Back");
+                u8g2_SetDrawColor(&u8g2, 1);
+            } else {
+                u8g2_DrawStr(&u8g2, 10, y, "Back");
+            }
+        }
+    }
+
+    if (_msgDetailScroll > 0) {
+        u8g2_DrawBitmap(&u8g2, 118, 20, 1, 8, arrow_up);
+    }
+    if (_msgDetailScroll < maxScroll) {
+        u8g2_DrawBitmap(&u8g2, 118, 50, 1, 8, arrow_down);
+    }
 }
 
 void UIHandler::btnMessageDetail(UIButton btn) {
     switch (btn) {
     case UI_BTN_UP:
-        if (_msgDetailScroll > 0) {
+        if (_msgDetailBackSelected) {
+            _msgDetailBackSelected = false;
+        } else if (_msgDetailScroll > 0) {
             _msgDetailScroll--;
         } else {
             clearMessageRSSI();
@@ -711,13 +779,24 @@ void UIHandler::btnMessageDetail(UIButton btn) {
         break;
     case UI_BTN_DOWN: {
         int maxScroll = _msgDetailTotalLines > 3 ? _msgDetailTotalLines - 3 : 0;
-        if (_msgDetailScroll < maxScroll) _msgDetailScroll++;
+        if (_msgDetailBackSelected) break;
+        if (_msgDetailScroll < maxScroll) {
+            _msgDetailScroll++;
+        } else {
+            _msgDetailBackSelected = true;
+        }
         break;
     }
     case UI_BTN_OK:
-        _state = UI_STATE_MESSAGE_OPTIONS;
-        _settingsSelected = 0; // reuse for options selection
-        _settingsScrollOffset = 0;
+        if (_msgDetailBackSelected) {
+            _msgDetailBackSelected = false;
+            clearMessageRSSI();
+            _state = UI_STATE_MESSAGES;
+        } else {
+            _state = UI_STATE_MESSAGE_OPTIONS;
+            _settingsSelected = 0;
+            _settingsScrollOffset = 0;
+        }
         break;
     default:
         break;
@@ -908,6 +987,8 @@ void UIHandler::drawSettings() {
         char itemBuf[32];
         if (idx == 1) {
             snprintf(itemBuf, sizeof(itemBuf), "WiFi: %s", _wifiEnabled ? "On" : "Off");
+        } else if (idx == 2) {
+            snprintf(itemBuf, sizeof(itemBuf), "Order: %s", _msgNewestFirst ? "Newest" : "Oldest");
         } else {
             snprintf(itemBuf, sizeof(itemBuf), "%s", SETTINGS_ITEMS[idx]);
         }
@@ -950,19 +1031,23 @@ void UIHandler::btnSettings(UIButton btn) {
             _wifiEnabled = !_wifiEnabled;
             _pendingAction = UI_ACTION_WIFI_TOGGLED;
             break;
-        case 2: // Erase messages
+        case 2:
+            setMsgNewestFirst(!_msgNewestFirst);
+            _pendingAction = UI_ACTION_MSG_ORDER_TOGGLED;
+            break;
+        case 3: // Erase messages
             _state = UI_STATE_CONFIRM_ERASE;
             _confirmYes = false;
             break;
-        case 3: // Factory reset
+        case 4: // Factory reset
             _state = UI_STATE_CONFIRM_FACTORY;
             _confirmYes = false;
             break;
-        case 4: // About
+        case 5: // About
             _aboutReturnState = UI_STATE_SETTINGS;
             _state = UI_STATE_ABOUT;
             break;
-        case 5: // Back
+        case 6: // Back
             _state = UI_STATE_MENU;
             break;
         }

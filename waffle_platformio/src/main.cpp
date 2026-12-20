@@ -29,6 +29,7 @@
 
 #include "UIHandler.h"
 #include "radioHandler.h"
+#include "messageStore.h"
 
 #include "config.h"
 
@@ -44,6 +45,7 @@ static bool ledState = false;
 // Inter-task communication flags (volatile: written by radio task, read by UI task)
 static volatile bool newRSSI    = false;
 static volatile bool gotXTIME   = false;
+static bool clockValid          = false;
 static volatile int RSSI        = -180;
 
 #define NOTIFY_VIBRATE 0x01
@@ -91,6 +93,7 @@ typedef struct {
 char CALLSIGN[32] = "N0CALL";
 int XTIME_ADDRESS = 208;
 int TIMEZONE_OFFSET_H = 0;
+bool MSG_NEWEST_FIRST = true;
 double FREQUENCY_MHZ = FREQUENCY;
 double OFFSET_MHZ = OFFSET;
 RicEntry rics[MAX_RICS];
@@ -163,8 +166,9 @@ static void logRicRangeWarning(int index, int address) {
 // Task stacks are heap-allocated on ESP32-S3 — a 16KB stack array overflows
 // the stack and corrupts adjacent heap metadata (TLSF assert on next malloc).
 #define MSG_LINES_MAX 64
-#define MSG_LINE_LEN 256
+#define MSG_LINE_LEN 384
 static char msgLines[MSG_LINES_MAX][MSG_LINE_LEN];
+static int msgFileIndices[UI_MSG_LIST_SIZE];
 
 #ifdef SSD1306
 UIHandler uiHandler(PIN_SDA, PIN_SCL);
@@ -227,6 +231,13 @@ static void parseRadioConfig(cJSON *root) {
     }
 }
 
+static void parseMessageConfig(cJSON *root) {
+    cJSON *newestFirst = cJSON_GetObjectItem(root, "MSG_NEWEST_FIRST");
+    if (newestFirst != NULL && cJSON_IsBool(newestFirst)) {
+        MSG_NEWEST_FIRST = cJSON_IsTrue(newestFirst);
+    }
+}
+
 static void applyTimezone() {
     char tz[32];
     if (TIMEZONE_OFFSET_H == 0) {
@@ -260,6 +271,7 @@ void readConfig() {
     WIFI_ENABLED = false;
     WIFI_CHECK_INTERVAL_MIN = 5;
     TIMEZONE_OFFSET_H = 0;
+    MSG_NEWEST_FIRST = true;
     DAPNET_USER[0] = 0;
     DAPNET_PASS[0] = 0;
     for (int i = 0; i < MAX_WIFI_NETWORKS; i++) {
@@ -315,6 +327,7 @@ void readConfig() {
     }
 
     parseRadioConfig(root);
+    parseMessageConfig(root);
     ESP_LOGI(TAG_SPIFFS, "FREQUENCY: %.5f MHz OFFSET: %.5f MHz (effective %.5f MHz)",
              FREQUENCY_MHZ, OFFSET_MHZ, getRadioFrequency());
 
@@ -432,7 +445,7 @@ void dumpMessages() {
         ESP_LOGW(TAG_SPIFFS, "No messages.csv found (first boot?)");
         return;
     }
-    char line[256];
+    char line[MSG_LINE_LEN];
     while (fgets(line, sizeof(line), f)) {
         ESP_LOGI(TAG_SPIFFS, "%s", line);
     }
@@ -493,6 +506,7 @@ void setTime(const char *msg) {
         ESP_LOGE(TAG_MAIN, "Failed to set system time");
         return;
     }
+    clockValid = true;
     gotXTIME = true;
 }
 
@@ -510,122 +524,102 @@ static void loadRicSummaries() {
 
 // Load message summaries from SPIFFS into UIHandler
 static int loadMessageSummaries(int *listedCount) {
+    for (int i = 0; i < UI_MSG_LIST_SIZE; i++) msgFileIndices[i] = -1;
+
     FILE *f = fopen("/spiffs/messages.csv", "r");
     if (f == NULL) {
         uiHandler.setMessageCount(0);
         uiHandler.setUnreadCount(0);
+        if (listedCount != nullptr) *listedCount = 0;
         return 0;
     }
 
-    char line[256];
+    char line[MSG_LINE_LEN];
+    StoredMessage parsed;
+    int rawCount = 0;
+    int totalCount = 0;
+    while (rawCount < MSG_LINES_MAX && fgets(line, sizeof(line), f)) {
+        if (parseStoredMessage(line, &parsed)) totalCount++;
+        rawCount++;
+    }
+
+    if (totalCount == 0) {
+        fclose(f);
+        uiHandler.setMessageCount(0);
+        uiHandler.setUnreadCount(0);
+        if (listedCount != nullptr) *listedCount = 0;
+        return 0;
+    }
+
+    int start = MSG_NEWEST_FIRST && totalCount > UI_MSG_LIST_SIZE
+                    ? totalCount - UI_MSG_LIST_SIZE
+                    : 0;
+    int end = start + UI_MSG_LIST_SIZE;
+    if (end > totalCount) end = totalCount;
+
+    rewind(f);
+    int rawIndex = 0;
+    int validIndex = 0;
     int count = 0;
-    int lineCount = 0;
     int unread = 0;
-
-    while (lineCount <= UI_MSG_LIST_SIZE && fgets(line, sizeof(line), f)) {
-        lineCount++;
-        if (count >= UI_MSG_LIST_SIZE) continue;
-
-        int readFlag = 0, addr = 0, rssi = 0;
-        char msgText[200] = {0};
-
-        // Detect format: new is "read,addr,rssi,msg", legacy is "addr,msg,rssi"
-        // New format: first two fields are both integers
-        // Legacy format: second field is message text (may contain non-digits)
-        int fields = sscanf(line, "%d,%d,%d,%199[^\n]", &readFlag, &addr, &rssi, msgText);
-
-        if (fields < 3) {
-            // Try legacy format: addr,message,rssi
-            char legacyMsg[200] = {0};
-            int legacyAddr = 0, legacyRssi = 0;
-            if (sscanf(line, "%d,%199[^,],%d", &legacyAddr, legacyMsg, &legacyRssi) >= 2) {
-                readFlag = 0; // legacy messages are unread
-                addr = legacyAddr;
-                rssi = legacyRssi;
-                strncpy(msgText, legacyMsg, sizeof(msgText) - 1);
-                // Trim leading AND trailing spaces/quotes from legacy message
-                char *p = msgText;
-                while (*p == ' ' || *p == '"') p++;
-                memmove(msgText, p, strlen(p) + 1);
-                // Trim trailing spaces/quotes
-                size_t len = strlen(msgText);
-                while (len > 0 && (msgText[len-1] == ' ' || msgText[len-1] == '"' || msgText[len-1] == '\n' || msgText[len-1] == '\r')) {
-                    msgText[--len] = 0;
-                }
-                fields = 3; // mark as successfully parsed
-            }
+    while (rawIndex < MSG_LINES_MAX && fgets(line, sizeof(line), f)) {
+        if (!parseStoredMessage(line, &parsed)) {
+            rawIndex++;
+            continue;
         }
 
-        if (fields >= 3) {
-            // Find RIC comment for this address
+        if (validIndex >= start && validIndex < end) {
+            int uiIndex = MSG_NEWEST_FIRST ? end - 1 - validIndex : validIndex - start;
             const char *comment = "";
             for (int i = 0; i < MAX_RICS; i++) {
-                if (rics[i].address == addr && rics[i].address != -1) {
+                if (rics[i].address == parsed.address && rics[i].address != -1) {
                     comment = rics[i].comment;
                     break;
                 }
             }
-            uiHandler.setMessageSummary(count, readFlag != 0, addr, rssi, comment, msgText);
-            if (!readFlag) unread++;
+            msgFileIndices[uiIndex] = rawIndex;
+            uiHandler.setMessageSummary(uiIndex, parsed.readFlag != 0, parsed.address,
+                                        parsed.rssi, comment, parsed.text, parsed.timestamp);
+            if (!parsed.readFlag) unread++;
             count++;
         }
+        validIndex++;
+        rawIndex++;
     }
     fclose(f);
-    ESP_LOGI(TAG_SPIFFS, "loadMessageSummaries: count=%d unread=%d", count, unread);
+
+    ESP_LOGI(TAG_SPIFFS, "loadMessageSummaries: count=%d unread=%d total=%d newest=%d",
+             count, unread, totalCount, MSG_NEWEST_FIRST ? 1 : 0);
     uiHandler.setMessageCount(count);
     uiHandler.setUnreadCount(unread);
     if (listedCount != nullptr) *listedCount = count;
-    return lineCount;
+    return totalCount;
+}
+
+static int mapMessageFileIndex(int uiIndex) {
+    if (uiIndex < 0 || uiIndex >= UI_MSG_LIST_SIZE) return -1;
+    return msgFileIndices[uiIndex];
 }
 
 // Load full text of a specific message into the UI detail view
-static void loadMessageText(int index) {
+static void loadMessageText(int uiIndex) {
+    int fileIndex = mapMessageFileIndex(uiIndex);
+    if (fileIndex < 0) return;
+
     FILE *f = fopen("/spiffs/messages.csv", "r");
     if (f == NULL) return;
 
-    char line[256];
-    int count = 0;
-    while (fgets(line, sizeof(line), f)) {
-        if (count == index) {
-            // Detect format: new has 3+ commas (read,addr,rssi,msg),
-            // legacy has 2 commas (addr,msg,rssi)
-            const char *p = line;
-            int commas = 0;
-            while (*p && commas < 3) {
-                if (*p == ',') commas++;
-                p++;
-            }
-
-            char msgText[256] = {0};
-            if (commas >= 3) {
-                // New format: skip read,addr,rssi prefix
-                strncpy(msgText, p, sizeof(msgText) - 1);
-            } else {
-                // Legacy format: addr,msg,rssi — extract msg (between 1st and 2nd comma)
-                const char *firstComma = strchr(line, ',');
-                const char *secondComma = firstComma ? strchr(firstComma + 1, ',') : NULL;
-                if (firstComma && secondComma) {
-                    int len = secondComma - firstComma - 1;
-                    if (len > 0 && len < (int)sizeof(msgText)) {
-                        strncpy(msgText, firstComma + 1, len);
-                        msgText[len] = 0;
-                    }
-                }
-                // Trim spaces and quotes
-                char *t = msgText;
-                while (*t == ' ' || *t == '"') t++;
-                memmove(msgText, t, strlen(t) + 1);
-                size_t tlen = strlen(msgText);
-                while (tlen > 0 && (msgText[tlen-1] == ' ' || msgText[tlen-1] == '"' || msgText[tlen-1] == '\n' || msgText[tlen-1] == '\r')) {
-                    msgText[--tlen] = 0;
-                }
-            }
-            if (msgText[0] != 0) {
-                uiHandler.displayMessage(msgText);
+    char line[MSG_LINE_LEN];
+    int rawIndex = 0;
+    while (rawIndex <= fileIndex && fgets(line, sizeof(line), f)) {
+        if (rawIndex == fileIndex) {
+            StoredMessage parsed;
+            if (parseStoredMessage(line, &parsed)) {
+                uiHandler.displayMessage(parsed.text, parsed.timestamp);
             }
             break;
         }
-        count++;
+        rawIndex++;
     }
     fclose(f);
 }
@@ -644,41 +638,17 @@ static void handleUIActions() {
     case UI_ACTION_MARK_READ:
     case UI_ACTION_MARK_UNREAD: {
         int readState = (action == UI_ACTION_MARK_READ) ? 1 : 0;
+        int fileIndex = mapMessageFileIndex(msgIndex);
         FILE *f = fopen("/spiffs/messages.csv", "r");
         if (f != NULL) {
             int count = 0;
             while (count < MSG_LINES_MAX && fgets(msgLines[count], sizeof(msgLines[count]), f)) count++;
             fclose(f);
-            if (msgIndex >= 0 && msgIndex < count) {
-                // Detect format: new format starts with read flag (0/1) followed by
-                // two more comma-separated integers. Legacy is addr,msg,rssi.
-                // For legacy, convert to new format when updating read state.
-                char *line = msgLines[msgIndex];
-                int f1, f2, f3;
-                char rest[256] = {0};
-                int fields = sscanf(line, "%d,%d,%d,%255[^\n]", &f1, &f2, &f3, rest);
-
-                if (fields >= 3) {
-                    // New format: read,addr,rssi,msg — just update read flag
-                    line[0] = readState ? '1' : '0';
-                } else {
-                    // Legacy format: addr,msg,rssi — convert to new format
-                    int legacyAddr = 0, legacyRssi = 0;
-                    char legacyMsg[256] = {0};
-                    if (sscanf(line, "%d,%255[^,],%d", &legacyAddr, legacyMsg, &legacyRssi) >= 2) {
-                        // Trim quotes/spaces from legacy message
-                        char *p = legacyMsg;
-                        while (*p == ' ' || *p == '"') p++;
-                        memmove(legacyMsg, p, strlen(p) + 1);
-                        size_t len = strlen(legacyMsg);
-                        while (len > 0 && (legacyMsg[len-1] == ' ' || legacyMsg[len-1] == '"' ||
-                               legacyMsg[len-1] == '\n' || legacyMsg[len-1] == '\r')) {
-                            legacyMsg[--len] = 0;
-                        }
-                        // Write back in new format: read,addr,rssi,msg
-                        snprintf(line, MSG_LINE_LEN, "%d,%d,%d,%.200s\n",
-                                 readState, legacyAddr, legacyRssi, legacyMsg);
-                    }
+            if (fileIndex >= 0 && fileIndex < count) {
+                StoredMessage parsed;
+                if (parseStoredMessage(msgLines[fileIndex], &parsed)) {
+                    parsed.readFlag = readState;
+                    formatStoredMessage(msgLines[fileIndex], MSG_LINE_LEN, &parsed);
                 }
 
                 FILE *out = fopen("/spiffs/messages.csv", "w");
@@ -693,15 +663,16 @@ static void handleUIActions() {
     }
 
     case UI_ACTION_DELETE_MSG: {
+        int fileIndex = mapMessageFileIndex(msgIndex);
         FILE *f = fopen("/spiffs/messages.csv", "r");
         if (f != NULL) {
             int count = 0;
-            while (count < 64 && fgets(msgLines[count], sizeof(msgLines[count]), f)) count++;
+            while (count < MSG_LINES_MAX && fgets(msgLines[count], sizeof(msgLines[count]), f)) count++;
             fclose(f);
             FILE *out = fopen("/spiffs/messages.csv", "w");
             if (out != NULL) {
                 for (int i = 0; i < count; i++) {
-                    if (i != msgIndex) fputs(msgLines[i], out);
+                    if (i != fileIndex) fputs(msgLines[i], out);
                 }
                 fclose(out);
             }
@@ -767,6 +738,13 @@ static void handleUIActions() {
         saveConfig();
         break;
     }
+
+    case UI_ACTION_MSG_ORDER_TOGGLED: {
+        MSG_NEWEST_FIRST = uiHandler.getMsgNewestFirst();
+        saveConfig();
+        loadMessageSummaries();
+        break;
+    }
     }
 }
 
@@ -779,6 +757,7 @@ void vUITask(void *pvParameters) {
     vTaskDelay(pdMS_TO_TICKS(3000));
 
     // Load messages into UI
+    uiHandler.setMsgNewestFirst(MSG_NEWEST_FIRST);
     loadMessageSummaries();
     loadRicSummaries();
     uiHandler.setWifiEnabled(WIFI_ENABLED);
@@ -940,10 +919,12 @@ void vUITask(void *pvParameters) {
 
 // Process an incoming message — shared by radio, WiFi and SIM_MSG.
 // Returns true if the address matched a configured RIC.
-static bool processIncomingMessage(int addr, int rssi, const char *incomingMessage) {
+static bool processIncomingMessage(int addr, int rssi, const char *incomingMessage, time_t timestamp = 0) {
     address = addr;
     RSSI = rssi;
     newRSSI = true;
+    if (timestamp <= 0 && clockValid) timestamp = time(NULL);
+    if (timestamp < 0) timestamp = 0;
 
     ESP_LOGI(TAG_RADIO, "Msg from %d (RSSI %d): %s", address, RSSI, incomingMessage);
 
@@ -965,17 +946,27 @@ static bool processIncomingMessage(int addr, int rssi, const char *incomingMessa
             {
                 FILE *f = fopen("/spiffs/messages.csv", "a");
                 if (f != NULL) {
-                    fprintf(f, "0,%d,%d,%s\n", address, RSSI, incomingMessage);
+                    StoredMessage stored = {};
+                    stored.format = STORED_MESSAGE_V2;
+                    stored.readFlag = 0;
+                    stored.address = address;
+                    stored.rssi = RSSI;
+                    stored.timestamp = (long)timestamp;
+                    strncpy(stored.text, incomingMessage, sizeof(stored.text) - 1);
+                    char line[MSG_LINE_LEN];
+                    if (formatStoredMessage(line, sizeof(line), &stored) > 0) {
+                        fputs(line, f);
+                    }
                     fclose(f);
                 }
             }
 
             // Push message event to web tool
             {
-                char evtBuf[384];
+                char evtBuf[512];
                 int evtLen = snprintf(evtBuf, sizeof(evtBuf),
-                    "EVT:MSG,%d,%d,%.31s,%.300s\n",
-                    address, RSSI, rics[i].comment, incomingMessage);
+                    "EVT:MSG2,%d,%d,%.31s,%ld,%.300s\n",
+                    address, RSSI, rics[i].comment, (long)timestamp, incomingMessage);
                 serialWrite(evtBuf, evtLen);
             }
 
@@ -986,7 +977,14 @@ static bool processIncomingMessage(int addr, int rssi, const char *incomingMessa
             if (rics[i].notify) {
                 MessageNotification notification;
                 snprintf(notification.text, sizeof(notification.text), "%d: %.500s", address, incomingMessage);
-                notification.messageIndex = totalCount <= UI_MSG_LIST_SIZE ? listedCount - 1 : -1;
+                notification.messageIndex = -1;
+                if (listedCount > 0 && totalCount < MSG_LINES_MAX) {
+                    if (MSG_NEWEST_FIRST) {
+                        notification.messageIndex = 0;
+                    } else if (totalCount <= UI_MSG_LIST_SIZE) {
+                        notification.messageIndex = listedCount - 1;
+                    }
+                }
                 notification.mask = 0;
                 if (rics[i].notifyVibrate) notification.mask |= NOTIFY_VIBRATE;
                 if (rics[i].notifyBuzzer)  notification.mask |= NOTIFY_BUZZER;
@@ -1205,7 +1203,7 @@ static int fetchDapnetMessages() {
                 if (rics[k].address == ricAddr && rics[k].address != -1 && rics[k].enabled) {
                     ESP_LOGI(TAG_WIFI, "DAPNET msg for RIC %d: %.50s", ricAddr, text->valuestring);
                     // Use -1 as RSSI to indicate DAPNET source (no RF RSSI)
-                    processIncomingMessage(ricAddr, -1, text->valuestring);
+                    processIncomingMessage(ricAddr, -1, text->valuestring, callTime);
                     newCount++;
                     break; // Only process once per RIC match
                 }
@@ -1350,6 +1348,7 @@ static bool syncTimeOverWifi() {
     char timeStr[32];
     strftime(timeStr, sizeof(timeStr), "%Y-%m-%d %H:%M:%S", &timeInfo);
     ESP_LOGI(TAG_WIFI, "Time synced over WiFi: %s (UTC%+d)", timeStr, TIMEZONE_OFFSET_H);
+    clockValid = true;
     gotXTIME = true;
     return true;
 }
@@ -1563,6 +1562,7 @@ static void saveConfig() {
     cJSON_AddStringToObject(root, "CALLSIGN", CALLSIGN);
     cJSON_AddNumberToObject(root, "XTIME_ADDRESS", XTIME_ADDRESS);
     cJSON_AddNumberToObject(root, "TIMEZONE_OFFSET_H", TIMEZONE_OFFSET_H);
+    cJSON_AddBoolToObject(root, "MSG_NEWEST_FIRST", MSG_NEWEST_FIRST);
     cJSON_AddNumberToObject(root, "FREQUENCY", FREQUENCY_MHZ);
     cJSON_AddNumberToObject(root, "OFFSET", OFFSET_MHZ);
 
@@ -1617,6 +1617,7 @@ static void serialSendConfig() {
     cJSON_AddStringToObject(root, "CALLSIGN", CALLSIGN);
     cJSON_AddNumberToObject(root, "XTIME_ADDRESS", XTIME_ADDRESS);
     cJSON_AddNumberToObject(root, "TIMEZONE_OFFSET_H", TIMEZONE_OFFSET_H);
+    cJSON_AddBoolToObject(root, "MSG_NEWEST_FIRST", MSG_NEWEST_FIRST);
     cJSON_AddNumberToObject(root, "FREQUENCY", FREQUENCY_MHZ);
     cJSON_AddNumberToObject(root, "OFFSET", OFFSET_MHZ);
 
@@ -1687,6 +1688,7 @@ static void serialHandleCommand(const char *cmd) {
             applyTimezone();
         }
         parseRadioConfig(root);
+        parseMessageConfig(root);
         cJSON_Delete(root);
         // Clear all RICs
         for (int i = 0; i < MAX_RICS; i++) {
@@ -1741,6 +1743,8 @@ static void serialHandleCommand(const char *cmd) {
     } else if (strncmp(cmd, "CONFIG_END", 10) == 0) {
         // Finalize RIC-by-RIC upload: save to SPIFFS
         saveConfig();
+        uiHandler.setMsgNewestFirst(MSG_NEWEST_FIRST);
+        loadMessageSummaries();
         loadRicSummaries();
         serialWrite("OK:Config saved\n", 16);
     } else if (strncmp(cmd, "WIFI_BEGIN ", 11) == 0) {
@@ -1850,6 +1854,7 @@ static void serialHandleCommand(const char *cmd) {
             applyTimezone();
         }
         parseRadioConfig(root);
+        parseMessageConfig(root);
 
         cJSON *addrs = cJSON_GetObjectItem(root, "ADDRESSES");
         if (addrs != NULL && cJSON_IsArray(addrs)) {
@@ -1916,11 +1921,13 @@ static void serialHandleCommand(const char *cmd) {
 
         cJSON_Delete(root);
         saveConfig();
+        uiHandler.setMsgNewestFirst(MSG_NEWEST_FIRST);
+        loadMessageSummaries();
         serialWrite("OK:Config saved\n", 16);
     } else if (strncmp(cmd, "MSG_GET", 7) == 0) {
         FILE *f = fopen("/spiffs/messages.csv", "r");
         if (f != NULL) {
-            char line[256];
+            char line[MSG_LINE_LEN];
             serialWrite("MSGS_BEGIN\n", 11);
             while (fgets(line, sizeof(line), f)) {
                 serialWrite(line, strlen(line));
@@ -1944,7 +1951,7 @@ static void serialHandleCommand(const char *cmd) {
         }
         // Read all lines, write back except target
         int count = 0;
-        while (count < 64 && fgets(msgLines[count], sizeof(msgLines[count]), f)) {
+        while (count < MSG_LINES_MAX && fgets(msgLines[count], sizeof(msgLines[count]), f)) {
             count++;
         }
         fclose(f);
@@ -1973,37 +1980,16 @@ static void serialHandleCommand(const char *cmd) {
             return;
         }
         int count = 0;
-        while (count < 64 && fgets(msgLines[count], sizeof(msgLines[count]), f)) {
+        while (count < MSG_LINES_MAX && fgets(msgLines[count], sizeof(msgLines[count]), f)) {
             count++;
         }
         fclose(f);
 
         if (targetIdx >= 0 && targetIdx < count) {
-            // Detect format and update read flag accordingly
-            char *line = msgLines[targetIdx];
-            int f1, f2, f3;
-            char rest[256] = {0};
-            int fields = sscanf(line, "%d,%d,%d,%255[^\n]", &f1, &f2, &f3, rest);
-
-            if (fields >= 3) {
-                // New format: just update first char
-                line[0] = readState ? '1' : '0';
-            } else {
-                // Legacy format: convert to new format
-                int legacyAddr = 0, legacyRssi = 0;
-                char legacyMsg[256] = {0};
-                if (sscanf(line, "%d,%255[^,],%d", &legacyAddr, legacyMsg, &legacyRssi) >= 2) {
-                    char *p = legacyMsg;
-                    while (*p == ' ' || *p == '"') p++;
-                    memmove(legacyMsg, p, strlen(p) + 1);
-                    size_t len = strlen(legacyMsg);
-                    while (len > 0 && (legacyMsg[len-1] == ' ' || legacyMsg[len-1] == '"' ||
-                           legacyMsg[len-1] == '\n' || legacyMsg[len-1] == '\r')) {
-                        legacyMsg[--len] = 0;
-                    }
-                    snprintf(line, MSG_LINE_LEN, "%d,%d,%d,%.200s\n",
-                             readState, legacyAddr, legacyRssi, legacyMsg);
-                }
+            StoredMessage parsed;
+            if (parseStoredMessage(msgLines[targetIdx], &parsed)) {
+                parsed.readFlag = readState;
+                formatStoredMessage(msgLines[targetIdx], MSG_LINE_LEN, &parsed);
             }
 
             FILE *out = fopen("/spiffs/messages.csv", "w");

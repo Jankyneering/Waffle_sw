@@ -352,6 +352,15 @@
                             <input type="number" id="frequencyOffset" value="0.00350" min="-1" max="1" step="0.00001">
                         </div>
                     </div>
+                    <div class="row">
+                        <div>
+                            <label>Stored message order</label>
+                            <select id="messageOrder">
+                                <option value="newest">Newest first</option>
+                                <option value="oldest">Oldest first</option>
+                            </select>
+                        </div>
+                    </div>
                     <label style="font-size:0.8em;color:#666;">
                         Effective frequency = frequency + offset. Use a range supported by your radio
                         (SX1278: 137–525 MHz; SX1262: 150–960 MHz). Reboot after writing to apply.
@@ -478,6 +487,7 @@
         let screenCaptureActive = false;
         let screenHexLines = [];
         let messagePollActive = false;
+        let messageNewestFirst = true;
         let filesPollActive = false;
         let seenMessages = new Set();
         let disconnecting = false;
@@ -672,18 +682,18 @@
         }
 
         // === Message Feed ===
-        function addMessageToFeed(ric, text, rssi, comment, isRead) {
+        function addMessageToFeed(ric, text, rssi, comment, isRead, timestamp = 0) {
             const feed = $('messageFeed');
             const placeholder = feed.querySelector(':scope > span');
             if (placeholder) feed.innerHTML = '';
 
-            const key = ric + '|' + text;
+            const key = ric + '|' + timestamp + '|' + text;
             if (seenMessages.has(key)) return;
             seenMessages.add(key);
 
             const entry = document.createElement('div');
             entry.className = 'msg-entry' + (isRead ? ' msg-read' : ' msg-unread');
-            const time = new Date().toLocaleTimeString();
+            const time = timestamp > 0 ? new Date(timestamp * 1000).toLocaleString() : 'Time unknown';
             const commentHtml = comment ? ` <span class="msg-comment">[${escapeHtml(comment)}]</span>` : '';
             const unreadDot = isRead ? '' : ' <span class="msg-unread-dot">●</span>';
             entry.innerHTML = `
@@ -692,7 +702,11 @@
                 <span class="msg-time"> ${time}</span>
                 <div class="msg-text">${escapeHtml(text)}</div>
             `;
-            feed.prepend(entry);
+            if (messageNewestFirst) {
+                feed.prepend(entry);
+            } else {
+                feed.append(entry);
+            }
         }
 
         function escapeHtml(str) {
@@ -982,21 +996,31 @@
             if (line === 'EVT:SCREEN') {
                 // Device pushed a screen update — capture immediately
                 sendCommand('SCREEN_CAPTURE');
+            } else if (line.startsWith('EVT:MSG2,')) {
+                const parts = line.substring(9).split(',');
+                if (parts.length >= 5) {
+                    const ric = parts[0];
+                    const rssi = parts[1];
+                    const comment = parts[2];
+                    const timestamp = parseInt(parts[3]) || 0;
+                    const text = parts.slice(4).join(',');
+                    addMessageToFeed(ric, text, rssi, comment, false, timestamp);
+                }
             } else if (line.startsWith('EVT:MSG,')) {
-                // Device pushed a new message: EVT:MSG,<ric>,<rssi>,<comment>,<text>
+                // Backward compat: EVT:MSG,<ric>,<rssi>,<comment>,<text>
                 const parts = line.substring(8).split(',');
+                const timestamp = Math.floor(Date.now() / 1000);
                 if (parts.length >= 4) {
                     const ric = parts[0];
                     const rssi = parts[1];
                     const comment = parts[2];
                     const text = parts.slice(3).join(',');
-                    addMessageToFeed(ric, text, rssi, comment, false);
+                    addMessageToFeed(ric, text, rssi, comment, false, timestamp);
                 } else if (parts.length >= 3) {
-                    // Backward compat: old format without comment
                     const ric = parts[0];
                     const rssi = parts[1];
                     const text = parts.slice(2).join(',');
-                    addMessageToFeed(ric, text, rssi, '', false);
+                    addMessageToFeed(ric, text, rssi, '', false, timestamp);
                 }
             } else if (line === 'SCREEN_BEGIN') {
                 screenCaptureActive = true;
@@ -1019,6 +1043,8 @@
                     $('xtimeAddress').value = config.XTIME_ADDRESS || 208;
                     $('frequency').value = config.FREQUENCY ?? 439.98750;
                     $('frequencyOffset').value = config.OFFSET ?? 0.00350;
+                    messageNewestFirst = config.MSG_NEWEST_FIRST !== false;
+                    $('messageOrder').value = messageNewestFirst ? 'newest' : 'oldest';
                     setAddressesToTable(config.ADDRESSES);
                     $('wifiEnabled').checked = !!config.WIFI_ENABLED;
                     $('wifiInterval').value = config.WIFI_CHECK_INTERVAL_MIN || 5;
@@ -1049,25 +1075,30 @@
                 const current = $('fileList').textContent;
                 $('fileList').textContent = current + line + '\n';
             } else if (messagePollActive) {
-                // CSV line: read,address,rssi,message (new format)
-                // Legacy: address,message,rssi (old format)
                 const parts = line.split(',');
                 if (parts.length >= 3) {
-                    // Detect format: new format starts with read flag (0 or 1)
-                    const isNewFormat = (parts[0] === '0' || parts[0] === '1') && parts.length >= 4;
-                    if (isNewFormat) {
+                    const isV2 = parts[0] === '2' && parts.length >= 6;
+                    const isV1 = (parts[0] === '0' || parts[0] === '1') && parts.length >= 4;
+                    if (isV2) {
+                        const isRead = parts[1] === '1';
+                        const ric = parts[2];
+                        const rssi = parts[3];
+                        const timestamp = parseInt(parts[4]) || 0;
+                        const text = parts.slice(5).join(',');
+                        addMessageToFeed(ric, text, rssi, '', isRead, timestamp);
+                    } else if (isV1) {
                         const isRead = parts[0] === '1';
                         const ric = parts[1];
                         const rssi = parts[2];
                         const text = parts.slice(3).join(',');
-                        addMessageToFeed(ric, text, rssi, '', isRead);
+                        addMessageToFeed(ric, text, rssi, '', isRead, 0);
                     } else {
                         // Legacy: address,message,rssi — trim quotes/spaces from text
                         const ric = parts[0].trim();
                         const rssi = parts.length >= 3 ? parts[2].trim() : '?';
                         let text = parts.slice(1, parts.length >= 3 ? -1 : undefined).join(',');
                         text = text.replace(/^[\s"]+|[\s"]+$/g, '');
-                        addMessageToFeed(ric, text, rssi, '', false);
+                        addMessageToFeed(ric, text, rssi, '', false, 0);
                     }
                 }
             } else if (line.startsWith('OK:')) {
@@ -1136,6 +1167,9 @@
         $('btnDisconnect').addEventListener('click', disconnect);
 
         $('btnGetConfig').addEventListener('click', () => sendCommand('CONFIG_GET'));
+        $('messageOrder').addEventListener('change', () => {
+            messageNewestFirst = $('messageOrder').value !== 'oldest';
+        });
         $('btnSetConfig').addEventListener('click', async () => {
             const btn = $('btnSetConfig');
             btn.disabled = true;
@@ -1162,9 +1196,11 @@
                 // Step 1: CONFIG_BEGIN with header
                 bar.style.width = '0%';
                 text.textContent = 'Starting config upload...';
+                messageNewestFirst = $('messageOrder').value !== 'oldest';
                 sendCommand('CONFIG_BEGIN ' + JSON.stringify({
                     CALLSIGN: $('callsign').value,
                     XTIME_ADDRESS: parseInt($('xtimeAddress').value) || 208,
+                    MSG_NEWEST_FIRST: messageNewestFirst,
                     FREQUENCY: frequency,
                     OFFSET: frequencyOffset
                 }));

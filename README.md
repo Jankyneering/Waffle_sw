@@ -146,6 +146,8 @@ Supported commands (also usable from any serial terminal at 115200 baud):
 | `BTN_UP` / `BTN_OK` / `BTN_DOWN` | Simulate button presses |
 | `REBOOT` | Restarts the device |
 
+Stored messages use versioned CSV rows: `2,read,address,rssi,unix_timestamp,message`. A timestamp of `0` means the reception time is unknown. The previous `read,address,rssi,message` and legacy `address,message,rssi` rows remain supported.
+
 ### config.json
 
 In the `waffle_platformio/data` folder, there's a `config.json` file that you can use to configure the device.
@@ -155,6 +157,7 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
   "CALLSIGN": "ON4PFD",
   "XTIME_ADDRESS": 208,
   "TIMEZONE_OFFSET_H": 0,
+  "MSG_NEWEST_FIRST": true,
   "FREQUENCY": 439.98750,
   "OFFSET": 0.00350,
   "ADDRESSES" : [
@@ -168,6 +171,7 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
 - `CALLSIGN` : Your callsign, will be displayed on the screen.
 - `XTIME_ADDRESS` : The address of the XTIME POCSAG messages. DAPNET uses RIC 200/216 for UTC and RIC 208/224 for local German time; the default is 208.
 - `TIMEZONE_OFFSET_H` : Fixed UTC offset in hours (-12 to +14) for local time display and WiFi NTP synchronization. Daylight saving time is not automatic.
+- `MSG_NEWEST_FIRST` : Stored-message order. `true` shows newest messages first (default); `false` shows oldest first. Also editable in the device Settings menu and web UI.
 - `FREQUENCY` : Radio base frequency in MHz. `OFFSET` is the device-specific correction in MHz; the receiver uses their sum. Reboot after changing either value. Both are editable in the web UI under Device Settings.
 - `ADDRESSES` : Up to **32** RIC entries. Each entry is `[address, priority, "comment"]`:
   - `address` : The POCSAG RIC address (-1 to ignore)

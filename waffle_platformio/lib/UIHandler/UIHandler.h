@@ -50,6 +50,7 @@ typedef enum {
 #define UI_ACTION_CALLSIGN_CHANGED 6
 #define UI_ACTION_RIC_TOGGLED  7
 #define UI_ACTION_WIFI_TOGGLED 8
+#define UI_ACTION_MSG_ORDER_TOGGLED 9
 
 // Message summary for list display
 typedef struct {
@@ -57,6 +58,7 @@ typedef struct {
     bool isRead;
     int address;
     int rssi;
+    long timestamp;
     char comment[32];
     char preview[64];  // first line of message text
 } UIMessageSummary;
@@ -86,7 +88,7 @@ public:
     int getRedrawFlag();
     void setRSSI(int rssi);
     void setXTIME(bool xtime);
-    void displayMessage(const char *message);
+    void displayMessage(const char *message, long timestamp = 0);
 
     // Unified button handling — returns true if screen changed
     bool handleButton(UIButton btn);
@@ -97,8 +99,10 @@ public:
     // Message list data (called from main.cpp)
     void setMessageCount(int count);
     void setMessageSummary(int index, bool isRead, int address, int rssi,
-                           const char *comment, const char *preview);
+                           const char *comment, const char *preview, long timestamp = 0);
     void setUnreadCount(int count);
+    void setMsgNewestFirst(bool newestFirst);
+    bool getMsgNewestFirst();
 
     // RSSI override for message detail view (shows stored msg RSSI instead of live)
     void setMessageRSSI(int rssi);
@@ -169,8 +173,11 @@ private:
     int _unreadCount = 0;
     UIMessageSummary _messages[UI_MSG_LIST_SIZE];
     char _currentMessage[UI_MESSAGE_MAX];
+    long _currentMessageTimestamp = 0;
     int _msgDetailScroll = 0;
     int _msgDetailTotalLines = 0;
+    bool _msgDetailBackSelected = false;
+    bool _msgNewestFirst = true;
 
     // Popup message (notification)
     char _popupMessage[UI_MESSAGE_MAX];
@@ -208,6 +215,7 @@ private:
     void drawIdle();
     void drawMenu();
     void drawMessages();
+    int messageDetailLine(int wantedLine, char *output, size_t outputSize);
     void drawMessageDetail();
     void drawMessageOptions();
     void drawMarkRead();
