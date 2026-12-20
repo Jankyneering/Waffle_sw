@@ -253,9 +253,17 @@ void UIHandler::setRicCount(int count) {
 }
 
 void UIHandler::setRicSummary(int index, int address, bool enabled, const char *comment) {
-    // RIC summaries are stored in main.cpp's rics[] array.
-    // UIHandler just needs count and selection state for drawing.
-    (void)index; (void)address; (void)enabled; (void)comment;
+    if (index < 0 || index >= 32) return;
+    _rics[index].valid = true;
+    _rics[index].address = address;
+    _rics[index].enabled = enabled;
+    strncpy(_rics[index].comment, comment, 31);
+    _rics[index].comment[31] = 0;
+}
+
+bool UIHandler::getRicEnabled(int index) {
+    if (index < 0 || index >= 32) return false;
+    return _rics[index].enabled;
 }
 
 const char *UIHandler::getEditedCallsign() {
@@ -638,12 +646,12 @@ void UIHandler::drawMessageOptions() {
         }
     }
 
-    // Scroll indicators
+    // Scroll indicators (bitmap arrows)
     if (_settingsScrollOffset > 0) {
-        u8g2_DrawStr(&u8g2, 120, 20, "^");
+        u8g2_DrawBitmap(&u8g2, 118, 16, 1, 8, arrow_up);
     }
     if (_settingsScrollOffset + visibleLines < MSG_OPTIONS_COUNT) {
-        u8g2_DrawStr(&u8g2, 120, 60, "v");
+        u8g2_DrawBitmap(&u8g2, 118, 54, 1, 8, arrow_down);
     }
 }
 
@@ -797,12 +805,12 @@ void UIHandler::drawSettings() {
         }
     }
 
-    // Scroll indicators
+    // Scroll indicators (bitmap arrows)
     if (_settingsScrollOffset > 0) {
-        u8g2_DrawStr(&u8g2, 120, 20, "^");
+        u8g2_DrawBitmap(&u8g2, 118, 16, 1, 8, arrow_up);
     }
     if (_settingsScrollOffset + visibleLines < SETTINGS_COUNT) {
-        u8g2_DrawStr(&u8g2, 120, 60, "v");
+        u8g2_DrawBitmap(&u8g2, 118, 54, 1, 8, arrow_down);
     }
 }
 
@@ -852,27 +860,27 @@ void UIHandler::btnSettings(UIButton btn) {
 void UIHandler::drawSetCallsign() {
     createMenuBar(&u8g2, "Callsign");
 
-    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
-    u8g2_DrawStr(&u8g2, 0, 28, "Edit callsign:");
-
-    // Draw callsign with cursor
+    // Draw callsign with cursor (large font, vertically centered)
     u8g2_SetFont(&u8g2, u8g2_font_inb16_mf);
     int x = 0;
+    int baseline = 46;
+    int boxTop = 32;
+    int boxHeight = 20;
     for (int i = 0; i < UI_CALLSIGN_MAX - 1 && _editCallsign[i]; i++) {
         char c[2] = {_editCallsign[i], 0};
         if (i == _editCharPos) {
-            u8g2_DrawBox(&u8g2, x, 34, 12, 18);
+            u8g2_DrawBox(&u8g2, x, boxTop, 12, boxHeight);
             u8g2_SetDrawColor(&u8g2, 0);
-            u8g2_DrawStr(&u8g2, x, 48, c);
+            u8g2_DrawStr(&u8g2, x, baseline, c);
             u8g2_SetDrawColor(&u8g2, 1);
         } else {
-            u8g2_DrawStr(&u8g2, x, 48, c);
+            u8g2_DrawStr(&u8g2, x, baseline, c);
         }
         x += 12;
     }
-    // Cursor at end position
+    // Cursor at end position (append mode)
     if (_editCharPos >= (int)strlen(_editCallsign)) {
-        u8g2_DrawBox(&u8g2, x, 34, 12, 18);
+        u8g2_DrawBox(&u8g2, x, boxTop, 12, boxHeight);
     }
 }
 
@@ -921,14 +929,81 @@ void UIHandler::btnSetCallsign(UIButton btn) {
 void UIHandler::drawSetRics() {
     createMenuBar(&u8g2, "RICs");
 
+    if (_ricCount == 0) {
+        u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+        u8g2_DrawStr(&u8g2, 0, 30, "No RICs configured");
+        return;
+    }
+
+    // Scrollable list — 3 visible items
+    const int visibleLines = 3;
+    if (_ricSelected < _ricScrollOffset) _ricScrollOffset = _ricSelected;
+    if (_ricSelected >= _ricScrollOffset + visibleLines) {
+        _ricScrollOffset = _ricSelected - visibleLines + 1;
+    }
+
     u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
-    u8g2_DrawStr(&u8g2, 0, 30, "Edit via web UI");
+    for (int i = 0; i < visibleLines && (_ricScrollOffset + i) < _ricCount; i++) {
+        int idx = _ricScrollOffset + i;
+        int y = 28 + i * LINE_HEIGHT;
+
+        if (idx == _ricSelected) {
+            u8g2_DrawBox(&u8g2, 0, y - 12, 128, LINE_HEIGHT);
+            u8g2_SetDrawColor(&u8g2, 0);
+        }
+
+        // Enabled indicator (filled/empty box)
+        if (_rics[idx].enabled) {
+            u8g2_DrawBox(&u8g2, 2, y - 7, 6, 6);
+        } else {
+            u8g2_DrawFrame(&u8g2, 2, y - 7, 6, 6);
+        }
+
+        // Comment or address
+        char label[22];
+        if (_rics[idx].comment[0] != 0) {
+            snprintf(label, sizeof(label), "%.18s", _rics[idx].comment);
+        } else {
+            snprintf(label, sizeof(label), "%d", _rics[idx].address);
+        }
+        u8g2_DrawStr(&u8g2, 12, y, label);
+
+        if (idx == _ricSelected) {
+            u8g2_SetDrawColor(&u8g2, 1);
+        }
+    }
+
+    // Scroll indicators
+    if (_ricScrollOffset > 0) {
+        u8g2_DrawBitmap(&u8g2, 118, 16, 1, 8, arrow_up);
+    }
+    if (_ricScrollOffset + visibleLines < _ricCount) {
+        u8g2_DrawBitmap(&u8g2, 118, 54, 1, 8, arrow_down);
+    }
 }
 
 void UIHandler::btnSetRics(UIButton btn) {
-    // Simplified: just go back. Full RIC editing via web UI.
-    if (btn == UI_BTN_UP || btn == UI_BTN_OK) {
-        _state = UI_STATE_SETTINGS;
+    switch (btn) {
+    case UI_BTN_UP:
+        if (_ricSelected > 0) {
+            _ricSelected--;
+        } else {
+            _state = UI_STATE_SETTINGS;
+        }
+        break;
+    case UI_BTN_DOWN:
+        if (_ricSelected < _ricCount - 1) _ricSelected++;
+        break;
+    case UI_BTN_OK:
+        // Toggle enabled state
+        if (_ricSelected >= 0 && _ricSelected < _ricCount) {
+            _rics[_ricSelected].enabled = !_rics[_ricSelected].enabled;
+            _pendingAction = UI_ACTION_RIC_TOGGLED;
+            _pendingMsgIndex = _ricSelected;
+        }
+        break;
+    default:
+        break;
     }
 }
 

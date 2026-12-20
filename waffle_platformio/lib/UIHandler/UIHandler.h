@@ -60,6 +60,14 @@ typedef struct {
     char preview[64];  // first line of message text
 } UIMessageSummary;
 
+// RIC summary for settings display
+typedef struct {
+    bool valid;
+    int address;
+    bool enabled;
+    char comment[32];
+} UIRicSummary;
+
 class UIHandler {
 public:
     UIHandler(int pin_sda, int pin_scl);
@@ -95,6 +103,7 @@ public:
     // RIC data for settings (called from main.cpp)
     void setRicCount(int count);
     void setRicSummary(int index, int address, bool enabled, const char *comment);
+    bool getRicEnabled(int index);
 
     // Callsign editing result
     const char *getEditedCallsign();
@@ -160,6 +169,7 @@ private:
     int _ricCount = 0;
     int _ricSelected = 0;
     int _ricScrollOffset = 0;
+    UIRicSummary _rics[32];
 
     // Callsign editor
     char _editCallsign[UI_CALLSIGN_MAX];

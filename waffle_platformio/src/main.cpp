@@ -89,6 +89,7 @@ static const char *TAG_RADIO  = "[RADIO     ]";
 static void serialWrite(const char *data, size_t len);
 static void saveConfig();
 static void loadMessageSummaries();
+static void loadRicSummaries();
 static const char *TAG_SPIFFS = "[SPIFFS    ]";
 
 #ifdef SSD1306
@@ -264,6 +265,18 @@ void setTime(const char *msg) {
     gotXTIME = true;
 }
 
+// Load RIC summaries from config into UIHandler
+static void loadRicSummaries() {
+    int count = 0;
+    for (int i = 0; i < MAX_RICS; i++) {
+        if (rics[i].address != -1) {
+            uiHandler.setRicSummary(count, rics[i].address, rics[i].enabled, rics[i].comment);
+            count++;
+        }
+    }
+    uiHandler.setRicCount(count);
+}
+
 // Load message summaries from SPIFFS into UIHandler
 static void loadMessageSummaries() {
     FILE *f = fopen("/spiffs/messages.csv", "r");
@@ -398,6 +411,28 @@ static void handleUIActions() {
         saveConfig();
         break;
     }
+
+    case UI_ACTION_RIC_TOGGLED: {
+        // Find the RIC by matching address from UI's list to our rics[] array
+        // UI stores only enabled RICs (address != -1), so we need to map
+        // the UI index back to the rics[] index.
+        int uiIdx = msgIndex;
+        int ricIdx = -1;
+        int count = 0;
+        for (int i = 0; i < MAX_RICS; i++) {
+            if (rics[i].address != -1) {
+                if (count == uiIdx) { ricIdx = i; break; }
+                count++;
+            }
+        }
+        if (ricIdx >= 0) {
+            rics[ricIdx].enabled = uiHandler.getRicEnabled(uiIdx);
+            saveConfig();
+            ESP_LOGI(TAG_MAIN, "RIC[%d] %d enabled=%d", ricIdx,
+                     rics[ricIdx].address, rics[ricIdx].enabled);
+        }
+        break;
+    }
     }
 }
 
@@ -411,6 +446,7 @@ void vUITask(void *pvParameters) {
 
     // Load messages into UI
     loadMessageSummaries();
+    loadRicSummaries();
     uiHandler.redraw();
 
     uint32_t currentTimeS  = 0;
@@ -454,6 +490,11 @@ void vUITask(void *pvParameters) {
 
         // --- Handle pending UI actions (from serial BTN commands too) ---
         handleUIActions();
+
+        // --- Refresh RIC data while in RIC editor (config may have changed via web) ---
+        if (uiHandler.getState() == UI_STATE_SET_RICS) {
+            loadRicSummaries();
+        }
 
         // --- Idle timeout: return to idle screen after inactivity ---
         if (lastButtonPressS > 0 &&
