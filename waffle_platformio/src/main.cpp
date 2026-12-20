@@ -365,7 +365,7 @@ void vRadioTask(void *pvParameters) {
                     if (ADDRESSES[i][0] == address && ADDRESSES[i][0] != -1) {
                         ESP_LOGI(TAG_RADIO, "Address matched slot %d (priority %d, '%s')",
                                  i, ADDRESSES[i][1], ADDRESS_COMMENTS[i]);
-                        snprintf(fullMessage, sizeof(fullMessage), "%d: %s", address, message);
+                        snprintf(fullMessage, sizeof(fullMessage), "%d: %.500s", address, message);
                         newMessage = true;
 
                         // Push message event to web tool (if connected)
@@ -373,7 +373,7 @@ void vRadioTask(void *pvParameters) {
                         {
                             char evtBuf[384];
                             int evtLen = snprintf(evtBuf, sizeof(evtBuf),
-                                "EVT:MSG,%d,%d,%s,%s\n",
+                                "EVT:MSG,%d,%d,%.31s,%.300s\n",
                                 address, RSSI, ADDRESS_COMMENTS[i], message);
                             serialWrite(evtBuf, evtLen);
                         }
@@ -567,16 +567,16 @@ static void serialHandleCommand(const char *cmd) {
             serialWrite("FILES_BEGIN\n", 12);
             while ((entry = readdir(dir)) != NULL) {
                 char path[64];
-                snprintf(path, sizeof(path), "/spiffs/%s", entry->d_name);
+                snprintf(path, sizeof(path), "/spiffs/%.50s", entry->d_name);
                 struct stat st;
                 if (stat(path, &st) == 0) {
                     char line[128];
-                    int len = snprintf(line, sizeof(line), "%s %lu bytes\n",
+                    int len = snprintf(line, sizeof(line), "%.100s %lu bytes\n",
                                        entry->d_name, (unsigned long)st.st_size);
                     serialWrite(line, len);
                 } else {
                     char line[64];
-                    int len = snprintf(line, sizeof(line), "%s\n", entry->d_name);
+                    int len = snprintf(line, sizeof(line), "%.60s\n", entry->d_name);
                     serialWrite(line, len);
                 }
             }
