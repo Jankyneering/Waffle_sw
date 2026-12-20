@@ -367,6 +367,7 @@
                         When enabled, the pager periodically scans for these networks. If one is found,
                         it connects, syncs time over NTP, fetches missed DAPNET messages via the API, then disconnects.
                         The timezone is a fixed UTC offset in hours; daylight saving time is not automatic.
+                        DAPNET 401 means check the credentials; 403 means the account lacks read permission for /api/calls.
                     </label>
                 </div>
 

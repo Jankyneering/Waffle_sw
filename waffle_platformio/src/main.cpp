@@ -870,18 +870,17 @@ void vUITask(void *pvParameters) {
     }
 }
 
-// Process an incoming POCSAG message — shared by radio task and SIM_MSG
-// serial command. Returns true if the address matched a configured RIC.
-// Uses the global `message` buffer for the text (caller must populate it).
-static bool processIncomingMessage(int addr, int rssi) {
+// Process an incoming message — shared by radio, WiFi and SIM_MSG.
+// Returns true if the address matched a configured RIC.
+static bool processIncomingMessage(int addr, int rssi, const char *incomingMessage) {
     address = addr;
     RSSI = rssi;
     newRSSI = true;
 
-    ESP_LOGI(TAG_RADIO, "Msg from %d (RSSI %d): %s", address, RSSI, message);
+    ESP_LOGI(TAG_RADIO, "Msg from %d (RSSI %d): %s", address, RSSI, incomingMessage);
 
     if (address == XTIME_ADDRESS) {
-        setTime(message);
+        setTime(incomingMessage);
     }
 
     for (int i = 0; i < MAX_RICS; i++) {
@@ -894,13 +893,13 @@ static bool processIncomingMessage(int addr, int rssi) {
                 return true; // matched but disabled
             }
 
-            snprintf(fullMessage, sizeof(fullMessage), "%d: %.500s", address, message);
+            snprintf(fullMessage, sizeof(fullMessage), "%d: %.500s", address, incomingMessage);
 
             // Store message with read=0 (unread)
             {
                 FILE *f = fopen("/spiffs/messages.csv", "a");
                 if (f != NULL) {
-                    fprintf(f, "0,%d,%d,%s\n", address, RSSI, message);
+                    fprintf(f, "0,%d,%d,%s\n", address, RSSI, incomingMessage);
                     fclose(f);
                 }
             }
@@ -910,7 +909,7 @@ static bool processIncomingMessage(int addr, int rssi) {
                 char evtBuf[384];
                 int evtLen = snprintf(evtBuf, sizeof(evtBuf),
                     "EVT:MSG,%d,%d,%.31s,%.300s\n",
-                    address, RSSI, rics[i].comment, message);
+                    address, RSSI, rics[i].comment, incomingMessage);
                 serialWrite(evtBuf, evtLen);
             }
 
@@ -1046,9 +1045,18 @@ static int fetchDapnetMessages() {
         return -1;
     }
 
-    esp_http_client_set_method(client, HTTP_METHOD_GET);
-    esp_http_client_set_header(client, "Authorization", authHeader);
-    esp_http_client_set_header(client, "Accept", "application/json");
+    esp_err_t headerErr = esp_http_client_set_method(client, HTTP_METHOD_GET);
+    if (headerErr == ESP_OK) {
+        headerErr = esp_http_client_set_header(client, "Authorization", authHeader);
+    }
+    if (headerErr == ESP_OK) {
+        headerErr = esp_http_client_set_header(client, "Accept", "application/json");
+    }
+    if (headerErr != ESP_OK) {
+        ESP_LOGE(TAG_WIFI, "Failed to set HTTP request headers: %d", headerErr);
+        esp_http_client_cleanup(client);
+        return -1;
+    }
 
     ESP_LOGI(TAG_WIFI, "Fetching DAPNET calls...");
     esp_err_t err = esp_http_client_perform(client);
@@ -1057,6 +1065,14 @@ static int fetchDapnetMessages() {
 
     if (err != ESP_OK || statusCode != 200) {
         ESP_LOGE(TAG_WIFI, "HTTP request failed: err=%d status=%d", err, statusCode);
+        if (dapnetRespLen > 0) {
+            ESP_LOGE(TAG_WIFI, "HTTP response: %.300s", dapnetRespBuf);
+        }
+        if (statusCode == 401) {
+            ESP_LOGE(TAG_WIFI, "DAPNET rejected the username or password");
+        } else if (statusCode == 403) {
+            ESP_LOGE(TAG_WIFI, "DAPNET denied read permission for /api/calls");
+        }
         return -1;
     }
 
@@ -1113,7 +1129,7 @@ static int fetchDapnetMessages() {
                 if (rics[k].address == ricAddr && rics[k].address != -1 && rics[k].enabled) {
                     ESP_LOGI(TAG_WIFI, "DAPNET msg for RIC %d: %.50s", ricAddr, text->valuestring);
                     // Use -1 as RSSI to indicate DAPNET source (no RF RSSI)
-                    processIncomingMessage(ricAddr, -1);
+                    processIncomingMessage(ricAddr, -1, text->valuestring);
                     newCount++;
                     break; // Only process once per RIC match
                 }
@@ -1410,7 +1426,7 @@ void vRadioTask(void *pvParameters) {
             int len  = sxradio.readMessage((uint8_t *)message, sizeof(message) - 1, &addr);
             if (len > 0) {
                 message[len] = 0;
-                processIncomingMessage(addr, sxradio.getRSSI());
+                processIncomingMessage(addr, sxradio.getRSSI(), message);
             }
         }
 
@@ -2035,7 +2051,7 @@ static void serialHandleCommand(const char *cmd) {
 
         ESP_LOGI(TAG_MAIN, "SIM_MSG: ric=%d rssi=%d text='%.40s'", simRic, simRssi, message);
 
-        bool matched = processIncomingMessage(simRic, simRssi);
+        bool matched = processIncomingMessage(simRic, simRssi, message);
         if (matched) {
             serialWrite("OK:Simulated\n", 13);
         } else {
