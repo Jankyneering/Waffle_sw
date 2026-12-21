@@ -147,13 +147,40 @@ static const char *TAG_UI     = "[UI_Handler]";
 static const char *TAG_LED    = "[LED       ]";
 static const char *TAG_RADIO  = "[RADIO     ]";
 static const char *TAG_WIFI   = "[WIFI      ]";
+static const char *TAG_SPIFFS = "[SPIFFS    ]";
+
+typedef enum {
+    LOGGER_MAIN = 0,
+    LOGGER_UI,
+    LOGGER_LED,
+    LOGGER_RADIO,
+    LOGGER_WIFI,
+    LOGGER_SPIFFS,
+    LOGGER_COUNT,
+} LoggerId;
+
+typedef struct {
+    const char *jsonName;
+    const char *tag;
+    esp_log_level_t level;
+    bool enabled;
+} LoggerState;
+
+static LoggerState loggerStates[LOGGER_COUNT] = {
+    {"MAIN", TAG_MAIN, ESP_LOG_INFO, true},
+    {"UI", TAG_UI, ESP_LOG_WARN, true},
+    {"LED", TAG_LED, ESP_LOG_WARN, true},
+    {"RADIO", TAG_RADIO, ESP_LOG_INFO, true},
+    {"WIFI", TAG_WIFI, ESP_LOG_INFO, true},
+    {"SPIFFS", TAG_SPIFFS, ESP_LOG_INFO, true},
+};
+static bool systemLoggerEnabled = true;
 
 // Forward declarations (functions defined later in file)
 static void serialWrite(const char *data, size_t len);
 static void saveConfig();
 static int loadMessageSummaries(int *listedCount = nullptr);
 static void loadRicSummaries();
-static const char *TAG_SPIFFS = "[SPIFFS    ]";
 
 static void logRicRangeWarning(int index, int address) {
     if (address != -1 && (address < 0 || address > POCSAG_MAX_RIC)) {
@@ -221,6 +248,48 @@ static double getRadioFrequency() {
     return frequencySupported(mhz) ? mhz : (FREQUENCY + OFFSET);
 }
 
+static void applyLogLevels() {
+    esp_log_level_set("*", systemLoggerEnabled ? ESP_LOG_INFO : ESP_LOG_NONE);
+    for (int i = 0; i < LOGGER_COUNT; i++) {
+        esp_log_level_set(loggerStates[i].tag,
+                          loggerStates[i].enabled ? loggerStates[i].level : ESP_LOG_NONE);
+    }
+}
+
+static void resetLoggerConfig() {
+    systemLoggerEnabled = true;
+    for (int i = 0; i < LOGGER_COUNT; i++) {
+        loggerStates[i].enabled = true;
+    }
+    applyLogLevels();
+}
+
+static void parseLoggerConfig(cJSON *root) {
+    cJSON *loggers = cJSON_GetObjectItem(root, "LOGGERS");
+    if (loggers != NULL && cJSON_IsObject(loggers)) {
+        cJSON *system = cJSON_GetObjectItem(loggers, "SYSTEM");
+        if (system != NULL && cJSON_IsBool(system)) {
+            systemLoggerEnabled = cJSON_IsTrue(system);
+        }
+        for (int i = 0; i < LOGGER_COUNT; i++) {
+            cJSON *enabled = cJSON_GetObjectItem(loggers, loggerStates[i].jsonName);
+            if (enabled != NULL && cJSON_IsBool(enabled)) {
+                loggerStates[i].enabled = cJSON_IsTrue(enabled);
+            }
+        }
+    }
+    applyLogLevels();
+}
+
+static void addLoggerConfig(cJSON *root) {
+    cJSON *loggers = cJSON_CreateObject();
+    cJSON_AddBoolToObject(loggers, "SYSTEM", systemLoggerEnabled);
+    for (int i = 0; i < LOGGER_COUNT; i++) {
+        cJSON_AddBoolToObject(loggers, loggerStates[i].jsonName, loggerStates[i].enabled);
+    }
+    cJSON_AddItemToObject(root, "LOGGERS", loggers);
+}
+
 static void parseRadioConfig(cJSON *root) {
     cJSON *frequency = cJSON_GetObjectItem(root, "FREQUENCY");
     if (frequency != NULL && cJSON_IsNumber(frequency)) {
@@ -285,6 +354,7 @@ void readConfig() {
     TIMEZONE_OFFSET_H = 0;
     MSG_NEWEST_FIRST = true;
     DEBUG_VERBOSE = RADIO_VERBOSE_RIC;
+    resetLoggerConfig();
     DAPNET_USER[0] = 0;
     DAPNET_PASS[0] = 0;
     for (int i = 0; i < MAX_WIFI_NETWORKS; i++) {
@@ -341,6 +411,7 @@ void readConfig() {
 
     parseRadioConfig(root);
     parseMessageConfig(root);
+    parseLoggerConfig(root);
     ESP_LOGI(TAG_SPIFFS, "FREQUENCY: %.5f MHz OFFSET: %.5f MHz (effective %.5f MHz)",
              FREQUENCY_MHZ, OFFSET_MHZ, getRadioFrequency());
 
@@ -1515,6 +1586,7 @@ void vRadioTask(void *pvParameters) {
         vTaskDelete(NULL);
         return;
     }
+    applyLogLevels();
     sxradio.setVerboseMode(DEBUG_VERBOSE);
 
     if (sxradio.startRx() != 0) {
@@ -1600,6 +1672,7 @@ static void saveConfig() {
     cJSON_AddNumberToObject(root, "DEBUG_VERBOSE", DEBUG_VERBOSE);
     cJSON_AddNumberToObject(root, "FREQUENCY", FREQUENCY_MHZ);
     cJSON_AddNumberToObject(root, "OFFSET", OFFSET_MHZ);
+    addLoggerConfig(root);
 
     cJSON *addrs = cJSON_CreateArray();
     for (int i = 0; i < MAX_RICS; i++) {
@@ -1656,6 +1729,7 @@ static void serialSendConfig() {
     cJSON_AddNumberToObject(root, "DEBUG_VERBOSE", DEBUG_VERBOSE);
     cJSON_AddNumberToObject(root, "FREQUENCY", FREQUENCY_MHZ);
     cJSON_AddNumberToObject(root, "OFFSET", OFFSET_MHZ);
+    addLoggerConfig(root);
 
     cJSON *addrs = cJSON_CreateArray();
     for (int i = 0; i < MAX_RICS; i++) {
@@ -1725,6 +1799,7 @@ static void serialHandleCommand(const char *cmd) {
         }
         parseRadioConfig(root);
         parseMessageConfig(root);
+        parseLoggerConfig(root);
         cJSON_Delete(root);
         // Clear all RICs
         for (int i = 0; i < MAX_RICS; i++) {
@@ -1892,6 +1967,7 @@ static void serialHandleCommand(const char *cmd) {
         }
         parseRadioConfig(root);
         parseMessageConfig(root);
+        parseLoggerConfig(root);
 
         cJSON *addrs = cJSON_GetObjectItem(root, "ADDRESSES");
         if (addrs != NULL && cJSON_IsArray(addrs)) {
@@ -2282,13 +2358,8 @@ void app_main() {
     gpio_isr_handler_add(OK, gpio_isr_handler, (void *)OK);
     gpio_isr_handler_add(DOWN, gpio_isr_handler, (void *)DOWN);
 
-    // --- Log levels (per-tag, NOT global verbose) ---
-    esp_log_level_set(TAG_MAIN, ESP_LOG_INFO);
-    esp_log_level_set(TAG_LED, ESP_LOG_WARN);
-    esp_log_level_set(TAG_SPIFFS, ESP_LOG_INFO);
-    esp_log_level_set(TAG_RADIO, ESP_LOG_INFO);
-    esp_log_level_set(TAG_UI, ESP_LOG_WARN);
-    esp_log_level_set(TAG_WIFI, ESP_LOG_INFO);
+    // --- Log levels (system + per-tag) ---
+    applyLogLevels();
 
     // --- Watchdog ---
     // Handle case where TWDT was already initialized (e.g. after esp_restart()

@@ -9,6 +9,8 @@ Open-source POCSAG receiver built on ESP32 + SX1278/SX1262 + LCD + 3 buttons.
 - [What's New](#whats-new)
 - [Hardware](#hardware)
 - [Compiling & Installing](#compiling--installing)
+  - [macOS PlatformIO](#macos-platformio)
+  - [Erase and reflash](#erase-and-reflash)
   - [WebSerial Configuration Tool](#webserial-configuration-tool)
   - [config.json](#configjson)
   - [TTGO LoRa32](#ttgo-lora32)
@@ -128,6 +130,52 @@ Use 3.3 V power and a common ground. GPIO13 is reserved for radio MISO; do not c
 
 ## Compiling & Installing
 
+### macOS PlatformIO
+
+Install PlatformIO Core in a Python virtual environment:
+
+```bash
+brew install python
+python3 -m venv "$HOME/.platformio-venv"
+source "$HOME/.platformio-venv/bin/activate"
+python -m pip install --upgrade pip platformio
+pio --version
+```
+
+If Python was installed from python.org instead of Homebrew, skip `brew install python`. To make `pio` available in future terminals:
+
+```bash
+echo 'export PATH="$HOME/.platformio-venv/bin:$PATH"' >> ~/.zshrc
+source ~/.zshrc
+```
+
+The VSCode **PlatformIO IDE** extension (`platformio.platformio-ide`) can also manage PlatformIO Core itself.
+
+### Erase and reflash
+
+Some PlatformIO espressif32 versions do not provide an `erase_flash` project target. Use esptool directly instead:
+
+```bash
+source "$HOME/.platformio-venv/bin/activate"
+python -m pip install --upgrade esptool
+
+ENV=lolin-s3-mini-sx1278-debug
+PORT=/dev/cu.usbmodem1101
+
+python -m esptool --chip esp32s3 --port "$PORT" erase_flash
+pio run -e "$ENV" --upload-port "$PORT" -t upload
+pio run -e "$ENV" --upload-port "$PORT" -t uploadfs
+```
+
+`erase_flash` removes the firmware, configuration, messages, and NVS. To erase only SPIFFS, use the partition offset and size from `partitions.csv` instead:
+
+```bash
+python -m esptool --chip esp32s3 --port "$PORT" erase_region 0x210000 0xF0000
+pio run -e "$ENV" --upload-port "$PORT" -t uploadfs
+```
+
+`uploadfs` replaces the files in `waffle_platformio/data`, including `config.json` and stored messages. Edit that directory first or rewrite your custom configuration through Web UI afterward.
+
 ### WebSerial Configuration Tool
 
 Open `tools/webserial_config.html` in Chrome or Edge. Click "Connect Device", select the ESP32 serial port, and use the UI to read/write configuration. No installation needed.
@@ -159,6 +207,15 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
   "TIMEZONE_OFFSET_H": 0,
   "MSG_NEWEST_FIRST": true,
   "DEBUG_VERBOSE": 1,
+  "LOGGERS": {
+    "SYSTEM": true,
+    "MAIN": true,
+    "UI": true,
+    "LED": true,
+    "RADIO": true,
+    "WIFI": true,
+    "SPIFFS": true
+  },
   "FREQUENCY": 439.98750,
   "OFFSET": 0.00350,
   "ADDRESSES" : [
@@ -174,6 +231,7 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
 - `TIMEZONE_OFFSET_H` : Fixed UTC offset in hours (-12 to +14) for local time display and WiFi NTP synchronization. Daylight saving time is not automatic.
 - `MSG_NEWEST_FIRST` : Stored-message order. `true` shows newest messages first (default); `false` shows oldest first. Also editable in the device Settings menu and web UI.
 - `DEBUG_VERBOSE` : Received-RIC debug logging: `0` disables per-RIC/message logs, `1` logs every decoded RIC and completed-message length without message text (default), and `2` includes detailed address and full-message logs. Also editable in the device Settings menu and web UI; changes apply immediately.
+- `LOGGERS` : Independent enable switches for the ESP-IDF system logger (`SYSTEM`) and firmware tags `MAIN`, `UI`, `LED`, `RADIO`, `WIFI`, and `SPIFFS`. All default to `true` for compatibility with older configs. Editable under Web UI Device Settings and applied when writing the configuration; this is independent of `DEBUG_VERBOSE`.
 - `FREQUENCY` : Radio base frequency in MHz. `OFFSET` is the device-specific correction in MHz; the receiver uses their sum. Reboot after changing either value. Both are editable in the web UI under Device Settings.
 - `ADDRESSES` : Up to **32** RIC entries. Each entry is `[address, priority, "comment"]`:
   - `address` : The POCSAG RIC address (-1 to ignore)

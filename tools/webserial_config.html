@@ -373,6 +373,21 @@
                         Effective frequency = frequency + offset. Use a range supported by your radio
                         (SX1278: 137–525 MHz; SX1262: 150–960 MHz). Reboot after writing to apply.
                     </label>
+                    <h3 style="margin-bottom:8px;font-size:0.95em;">Serial loggers</h3>
+                    <div class="row">
+                        <div><label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="logSystem" checked> ESP-IDF system</label></div>
+                        <div><label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="logMain" checked> Main</label></div>
+                        <div><label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="logRadio" checked> Radio</label></div>
+                        <div><label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="logWifi" checked> WiFi</label></div>
+                    </div>
+                    <div class="row">
+                        <div><label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="logSpiffs" checked> SPIFFS</label></div>
+                        <div><label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="logUi" checked> UI</label></div>
+                        <div><label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="logLed" checked> LED</label></div>
+                    </div>
+                    <label style="font-size:0.8em;color:#666;">
+                        Logger toggles apply when writing the configuration. The RIC verbosity selector above is independent.
+                    </label>
                 </div>
 
                 <!-- WiFi / DAPNET Handover -->
@@ -1054,6 +1069,14 @@
                     messageNewestFirst = config.MSG_NEWEST_FIRST !== false;
                     $('messageOrder').value = messageNewestFirst ? 'newest' : 'oldest';
                     $('debugVerbose').value = String([0, 1, 2].includes(config.DEBUG_VERBOSE) ? config.DEBUG_VERBOSE : 1);
+                    const loggers = config.LOGGERS || {};
+                    $('logSystem').checked = loggers.SYSTEM !== false;
+                    $('logMain').checked = loggers.MAIN !== false;
+                    $('logRadio').checked = loggers.RADIO !== false;
+                    $('logWifi').checked = loggers.WIFI !== false;
+                    $('logSpiffs').checked = loggers.SPIFFS !== false;
+                    $('logUi').checked = loggers.UI !== false;
+                    $('logLed').checked = loggers.LED !== false;
                     setAddressesToTable(config.ADDRESSES);
                     $('wifiEnabled').checked = !!config.WIFI_ENABLED;
                     $('wifiInterval').value = config.WIFI_CHECK_INTERVAL_MIN || 5;
@@ -1211,6 +1234,15 @@
                     XTIME_ADDRESS: parseInt($('xtimeAddress').value) || 208,
                     MSG_NEWEST_FIRST: messageNewestFirst,
                     DEBUG_VERBOSE: parseInt($('debugVerbose').value, 10),
+                    LOGGERS: {
+                        SYSTEM: $('logSystem').checked,
+                        MAIN: $('logMain').checked,
+                        RADIO: $('logRadio').checked,
+                        WIFI: $('logWifi').checked,
+                        SPIFFS: $('logSpiffs').checked,
+                        UI: $('logUi').checked,
+                        LED: $('logLed').checked
+                    },
                     FREQUENCY: frequency,
                     OFFSET: frequencyOffset
                 }));

@@ -4,6 +4,15 @@
   "TIMEZONE_OFFSET_H": 0,
   "MSG_NEWEST_FIRST": true,
   "DEBUG_VERBOSE": 1,
+  "LOGGERS": {
+    "SYSTEM": true,
+    "MAIN": true,
+    "UI": true,
+    "LED": true,
+    "RADIO": true,
+    "WIFI": true,
+    "SPIFFS": true
+  },
   "FREQUENCY": 439.98750,
   "OFFSET": 0.00350,
   "WIFI_ENABLED": false,
