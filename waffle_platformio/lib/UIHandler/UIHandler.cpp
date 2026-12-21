@@ -401,8 +401,8 @@ void UIHandler::createMenuBar(u8g2_t *u8g2, const char *title) {
         if (_wifiState == 4) {
             // Error state
             u8g2_DrawBitmap(u8g2, 84, 3, 1, 8, wifi_error);
-        } else if (_wifiState >= 1 && _wifiState <= 3) {
-            // Active: scanning/connecting/fetching — draw filled
+        } else if ((_wifiState >= 1 && _wifiState <= 3) || _wifiState == 5) {
+            // Active: scanning/connecting/fetching/listening — draw filled
             u8g2_DrawBitmap(u8g2, 84, 3, 1, 8, wifi_icon);
         } else {
             // Enabled but idle — draw outline only

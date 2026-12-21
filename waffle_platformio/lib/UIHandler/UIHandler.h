@@ -119,7 +119,7 @@ public:
     bool getRicEnabled(int index);
 
     // WiFi state for status icon (called from main.cpp)
-    void setWifiState(int state);  // 0=off, 1=scanning, 2=connecting, 3=fetching, 4=error
+    void setWifiState(int state);  // 0=off, 1=scanning, 2=connecting, 3=fetching, 4=error, 5=listening
     void setWifiEnabled(bool enabled);
     bool getWifiEnabled();
 
@@ -206,7 +206,7 @@ private:
     UIRicSummary _rics[32];
 
     // WiFi state
-    int _wifiState = 0;       // 0=off, 1=scanning, 2=connecting, 3=fetching, 4=error
+    int _wifiState = 0;       // 0=off, 1=scanning, 2=connecting, 3=fetching, 4=error, 5=listening
     bool _wifiEnabled = false;
 
     // Callsign editor

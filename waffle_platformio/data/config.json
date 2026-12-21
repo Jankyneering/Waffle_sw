@@ -19,6 +19,8 @@
   "WIFI_CHECK_INTERVAL_MIN": 5,
   "DAPNET_USER": "",
   "DAPNET_PASS": "",
+  "PUSH_ENABLED": false,
+  "PUSH_TOKEN": "",
   "WIFI_NETWORKS": [
     {"ssid": "", "pass": ""},
     {"ssid": "", "pass": ""},

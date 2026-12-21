@@ -476,7 +476,7 @@
 
                 <!-- WiFi / DAPNET Handover -->
                 <details class="card collapsible-card" id="wifiHandoverCard">
-                    <summary>📡 WiFi / DAPNET Handover</summary>
+                    <summary>📡 WiFi / DAPNET</summary>
                     <div class="row" style="align-items:center;">
                         <div>
                             <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
@@ -502,6 +502,27 @@
                             <input type="password" id="dapnetPass" maxlength="63" placeholder="••••••••" autocomplete="new-password">
                         </div>
                     </div>
+                    <h3 style="margin-top:16px;font-size:0.9em;">DAPNET Bridge Push Receiver</h3>
+                    <div class="row" style="align-items:center;">
+                        <div>
+                            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                                <input type="checkbox" id="pushEnabled" style="width:auto;margin:0;"> Enable bridge pushes
+                            </label>
+                        </div>
+                        <div>
+                            <label for="pushToken">Optional X-Api-Key token</label>
+                            <input type="password" id="pushToken" maxlength="64" placeholder="Shared with the bridge" autocomplete="new-password">
+                        </div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                        <button id="btnPushStatus" type="button">Check Push Status</button>
+                        <span id="pushStatus" style="color:#888;font-size:0.8em;">Disabled</span>
+                    </div>
+                    <label style="font-size:0.8em;color:#666;">
+                        When enabled, Waffle keeps a known WiFi network connected with modem sleep and accepts
+                        bridge webhooks at http://&lt;device-ip&gt;/page. Use the same optional token as X-Api-Key
+                        in the bridge subscriber. Write to Device to apply these settings.
+                    </label>
                     <h3 style="margin-top:16px;font-size:0.9em;">Known WiFi Networks (up to 32)</h3>
                     <table>
                         <thead>
@@ -510,10 +531,11 @@
                         <tbody id="wifiTable"></tbody>
                     </table>
                     <label style="margin-top:8px;font-size:0.8em;color:#666;">
-                        When enabled, the pager periodically scans for these networks. If one is found,
+                        When enabled without bridge pushes, the pager periodically scans for these networks. If one is found,
                         it connects, syncs time over NTP, fetches missed DAPNET messages via the API, then disconnects.
-                        The timezone is a fixed UTC offset in hours; daylight saving time is not automatic.
-                        DAPNET 401 means check the credentials; 403 means the account lacks read permission for /api/calls.
+                        Bridge push mode keeps the connection alive instead. The timezone is a fixed UTC offset in hours;
+                        daylight saving time is not automatic. DAPNET 401 means check the credentials; 403 means the
+                        account lacks read permission for /api/calls.
                     </label>
                 </details>
 
@@ -1220,6 +1242,10 @@
                     $('timezoneOffset').value = config.TIMEZONE_OFFSET_H ?? 0;
                     $('dapnetUser').value = config.DAPNET_USER || '';
                     $('dapnetPass').value = config.DAPNET_PASS || '';
+                    $('pushEnabled').checked = !!config.PUSH_ENABLED;
+                    $('pushToken').value = config.PUSH_TOKEN || '';
+                    $('pushStatus').textContent = config.PUSH_ENABLED ? 'Enabled; check status' : 'Disabled';
+                    $('pushStatus').style.color = '#888';
                     setWiFiNetworksToTable(config.WIFI_NETWORKS || []);
                     log('Config received from device');
                     showStatus('Configuration loaded', false);
@@ -1270,6 +1296,17 @@
                         addMessageToFeed(ric, text, rssi, '', false, 0);
                     }
                 }
+            } else if (line.startsWith('PUSH_STATUS:')) {
+                log(line);
+                const params = new URLSearchParams(line.substring(12).replace(/,/g, '&'));
+                const enabled = params.get('enabled') === '1';
+                const listening = params.get('listening') === '1';
+                const ip = params.get('ip') || 'unknown';
+                const path = params.get('path') || '/page';
+                $('pushStatus').textContent = listening
+                    ? `Listening at http://${ip}${path}`
+                    : enabled ? `Enabled; not listening (IP ${ip})` : 'Disabled';
+                $('pushStatus').style.color = listening ? '#7ee2a8' : '#888';
             } else if (line.startsWith('OK:')) {
                 log(line);
                 // Don't show toast for expected button/config ACKs — only log them
@@ -1336,6 +1373,7 @@
         $('btnDisconnect').addEventListener('click', disconnect);
 
         $('btnGetConfig').addEventListener('click', () => sendCommand('CONFIG_GET'));
+        $('btnPushStatus').addEventListener('click', () => sendCommand('PUSH_STATUS'));
         $('messageOrder').addEventListener('change', () => {
             messageNewestFirst = $('messageOrder').value !== 'oldest';
         });
@@ -1429,7 +1467,9 @@
                     interval: parseInt($('wifiInterval').value) || 5,
                     timezone: parseInt($('timezoneOffset').value) || 0,
                     user: $('dapnetUser').value,
-                    pass: $('dapnetPass').value
+                    pass: $('dapnetPass').value,
+                    pushEnabled: $('pushEnabled').checked,
+                    pushToken: $('pushToken').value
                 }));
                 await sleep(200);
 

@@ -13,6 +13,7 @@ Open-source POCSAG receiver built on ESP32 + SX1278/SX1262 + LCD + 3 buttons.
   - [Erase and reflash](#erase-and-reflash)
   - [WebSerial Configuration Tool](#webserial-configuration-tool)
   - [config.json](#configjson)
+  - [DAPNET bridge push receiver](#dapnet-bridge-push-receiver)
   - [TTGO LoRa32](#ttgo-lora32)
 - [Architecture](#architecture)
 - [Serial Command Reference](#serial-command-reference)
@@ -190,6 +191,7 @@ Supported commands (also usable from any serial terminal at 115200 baud):
 | `MSG_GET` | Dumps stored messages |
 | `MSG_CLEAR` | Clears message storage |
 | `STATUS` | Returns uptime, RSSI, heap info |
+| `PUSH_STATUS` | Returns bridge receiver state and IP address |
 | `SCREEN_CAPTURE` | Sends framebuffer as hex (`SCREEN_BEGIN`…`SCREEN_END`) |
 | `BTN_UP` / `BTN_OK` / `BTN_DOWN` | Simulate button presses |
 | `REBOOT` | Restarts the device |
@@ -237,6 +239,44 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
   - `address` : The POCSAG RIC address (-1 to ignore)
   - `priority` : Alert priority (-1: ignore, 0: store, 1: vibrate+screen, 2: buzzer+vibrate+screen)
   - `comment` : Optional description string (max 31 chars), shown in the web UI message feed
+
+### DAPNET bridge push receiver
+
+Waffle can receive instant pushes from an external DAPNET bridge instead of waiting for the periodic DAPNET API fetch. The bridge handles subscriber allowlists, function filters, deduplication, and retries. Waffle applies its own enabled-RIC filter and uses the same storage, display, and alert path as radio messages.
+
+1. In the Web UI, open **Settings → WiFi / DAPNET**.
+2. Enable WiFi and configure at least one known network.
+3. Enable **bridge pushes** and optionally set an `X-Api-Key` token.
+4. Click **Write to Device**, then **Check Push Status** to get the device IP address.
+5. Configure a bridge subscriber with webhook URL `http://<device-ip>/page`.
+
+Example `subscribers.json` (replace the address, RICs, and token):
+
+```json
+[
+  {
+    "name": "waffle",
+    "rics": [1004, 4520],
+    "push": {
+      "target": "webhook",
+      "webhook_url": "http://192.168.1.50/page",
+      "webhook_header_name": "X-Api-Key",
+      "webhook_header_value": "replace-with-your-token"
+    }
+  }
+]
+```
+
+If `PUSH_TOKEN` is empty, omit `webhook_header_name` and `webhook_header_value`. The accepted JSON fields are `message` and `extra.ric`; `extra.received_at` is optional. Messages up to 255 characters and requests up to 2047 bytes are accepted. Valid pushes for RICs that are not enabled on Waffle are acknowledged but ignored.
+
+Push mode keeps WiFi connected using minimum modem sleep where supported, which uses more power than periodic handover. DAPNET API credentials are optional in this mode; when present, API fetching continues at the configured interval. Disable bridge pushes to restore periodic connect/fetch/disconnect behavior.
+
+The endpoint uses plain HTTP. Use it only on a trusted LAN or through an appropriately secured tunnel; do not expose it directly to the internet. The optional token is sent as `X-Api-Key` and is not included in status responses.
+
+Configuration keys:
+
+- `PUSH_ENABLED` : Enables the bridge webhook receiver and persistent WiFi listening. Defaults to `false`.
+- `PUSH_TOKEN` : Optional shared token required in the `X-Api-Key` request header. Defaults to empty.
 
 ### TTGO LoRa32
 
@@ -310,6 +350,7 @@ CONFIG_SET {"CALLSIGN":..} -> OK:Config saved
 MSG_GET                   -> MSGS_BEGIN\n<csv lines>\nMSGS_END
 MSG_CLEAR                 -> OK:Messages cleared
 STATUS                    -> STATUS:uptime=123,rssi=-95,xtime=1,free_heap=180000
+PUSH_STATUS               -> PUSH_STATUS:enabled=1,listening=1,ip=192.168.1.50,path=/page
 REBOOT                    -> OK:Rebooting
 ```
 
