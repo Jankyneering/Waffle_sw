@@ -7,11 +7,71 @@
 
 #include "esp_log.h"
 #include "u8g2.h"
-#include <list>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "config.h"
+
+#define UI_MESSAGE_MAX 256
+#define UI_MSG_LIST_SIZE 32
+#define UI_CALLSIGN_MAX 32
+
+typedef enum {
+    UI_STATE_IDLE,            // Default: callsign, time, RSSI, unread indicator
+    UI_STATE_MENU,            // Root menu: Messages / Settings / About
+    UI_STATE_MESSAGES,        // Scrollable message list
+    UI_STATE_MESSAGE_DETAIL,  // Single message full text
+    UI_STATE_MESSAGE_OPTIONS, // Mark read / Delete / Back
+    UI_STATE_MARK_READ,       // "Mark as read?" yes/no
+    UI_STATE_CONFIRM_DELETE,  // "Delete message?" yes/no
+    UI_STATE_SETTINGS,        // Settings menu list
+    UI_STATE_SET_CALLSIGN,    // Callsign character editor
+    UI_STATE_SET_RICS,        // RIC list (toggle enabled)
+    UI_STATE_CONFIRM_ERASE,   // "Erase all messages?" yes/no
+    UI_STATE_CONFIRM_FACTORY, // "Factory reset?" yes/no
+    UI_STATE_ABOUT,           // About / info screen
+    UI_STATE_POPUP_MESSAGE,   // New message notification popup
+} UIState;
+
+typedef enum {
+    UI_BTN_NONE,
+    UI_BTN_UP,
+    UI_BTN_OK,
+    UI_BTN_DOWN,
+} UIButton;
+
+// Pending actions from UI (returned by getPendingAction)
+#define UI_ACTION_NONE         0
+#define UI_ACTION_MARK_READ    1
+#define UI_ACTION_MARK_UNREAD  2
+#define UI_ACTION_DELETE_MSG   3
+#define UI_ACTION_ERASE_ALL    4
+#define UI_ACTION_FACTORY_RESET 5
+#define UI_ACTION_CALLSIGN_CHANGED 6
+#define UI_ACTION_RIC_TOGGLED  7
+#define UI_ACTION_WIFI_TOGGLED 8
+#define UI_ACTION_MSG_ORDER_TOGGLED 9
+#define UI_ACTION_DEBUG_VERBOSE_CHANGED 10
+
+// Message summary for list display
+typedef struct {
+    bool valid;
+    bool isRead;
+    int address;
+    int rssi;
+    long timestamp;
+    char comment[32];
+    char preview[64];  // first line of message text
+} UIMessageSummary;
+
+// RIC summary for settings display
+typedef struct {
+    bool valid;
+    int address;
+    bool enabled;
+    char comment[32];
+} UIRicSummary;
 
 class UIHandler {
 public:
@@ -27,42 +87,176 @@ public:
     int getBacklightState();
     int blankScreen();
     int splashScreen();
-    int showMenu(int menu);
     int getRedrawFlag();
     void setRSSI(int rssi);
     void setXTIME(bool xtime);
-    int displayMessage(char message[32]);
-    void setNewMessage(bool newMessage);
-    void upButton(void *arg);
-    void okButton(void *arg);
-    void downButton(void *arg);
+    void displayMessage(const char *message, long timestamp = 0);
 
-    bool sleepFlag = 0;
+    // Unified button handling — returns true if screen changed
+    bool handleButton(UIButton btn);
+
+    // New message notification popup
+    void showMessagePopup(const char *message, int messageIndex);
+
+    // Message list data (called from main.cpp)
+    void setMessageCount(int count);
+    void setMessageSummary(int index, bool isRead, int address, int rssi,
+                           const char *comment, const char *preview, long timestamp = 0);
+    void setLastMessagePreview(const char *preview);
+    void setUnreadCount(int count);
+    void setMsgNewestFirst(bool newestFirst);
+    bool getMsgNewestFirst();
+    void setDebugVerbose(int mode);
+    int getDebugVerbose();
+
+    // RSSI override for message detail view (shows stored msg RSSI instead of live)
+    void setMessageRSSI(int rssi);
+    void clearMessageRSSI();
+
+    // RIC data for settings (called from main.cpp)
+    void setRicCount(int count);
+    void setRicSummary(int index, int address, bool enabled, const char *comment);
+    bool getRicEnabled(int index);
+
+    // WiFi state for status icon (called from main.cpp)
+    void setWifiState(int state);  // 0=off, 1=scanning, 2=connecting, 3=fetching, 4=error, 5=listening
+    void setWifiEnabled(bool enabled);
+    bool getWifiEnabled();
+
+    // Callsign editing result
+    const char *getEditedCallsign();
+
+    // Pending action from UI (mark read, delete, etc.) — polled by main.cpp
+    // Returns action type, sets *msgIndex if applicable, clears pending
+    int getPendingAction(int *msgIndex);
+
+    // Get current state (for main.cpp to know when popup is active)
+    UIState getState();
+    bool isMessageDetailAutoScrollEnabled();
+
+    // Return to idle screen (called on idle timeout)
+    void goIdle();
+
+    // Framebuffer access for screen mirroring (WebSerial)
+    uint8_t *getFramebuffer();
+    size_t getFramebufferSize();
+
+    bool sleepFlag = false;
 
 private:
-    int _PIN_SDA;
-    int _PIN_SCL;
-    int _PIN_MOSI;
-    int _PIN_SCK;
-    int _PIN_CS;
-    int _PIN_DC;
-    int _PIN_RESET;
-    int _PIN_BACKLIGHT;
-    char *_callsign;
+    int _PIN_SDA       = -1;
+    int _PIN_SCL       = -1;
+    int _PIN_MOSI      = -1;
+    int _PIN_SCK       = -1;
+    int _PIN_CS        = -1;
+    int _PIN_DC        = -1;
+    int _PIN_RESET     = -1;
+    int _PIN_BACKLIGHT = -1;
+    char *_callsign    = nullptr;
     u8g2_t u8g2;
-    const char *TAG_UI;
-    esp_log_level_t _LOG_LEVEL;
-    const char *_code_rev;
-    int _menu;
-    int _menuAmount       = 3;
-    int _redrawFlag       = 0;
-    bool _gotXTIME        = false;
-    bool _BACKLIGHT_STATE = true;
-    void drawRSSIbars(u8g2_t _u8g2, u8g2_uint_t x, u8g2_uint_t y, int rssi);
-    void createMenuBar(u8g2_t _u8g2, const char *title);
-    int _rssi         = -180;
-    char _message[32] = "No message";
-    bool _newMessage  = 0;
+    const char *TAG_UI       = "UI";
+    esp_log_level_t _LOG_LEVEL = ESP_LOG_INFO;
+    const char *_code_rev    = "";
+    int _redrawFlag = 0;
+    bool _gotXTIME           = false;
+    bool _BACKLIGHT_STATE    = true;
+    int _rssi                = -180;
+    int _messageRSSI         = -999; // sentinel: no override
+
+    // State machine
+    UIState _state = UI_STATE_IDLE;
+    UIState _prevState = UI_STATE_IDLE;
+
+    // Root menu
+    int _menuSelected = 0;
+    int _menuScrollOffset = 0;
+    UIState _aboutReturnState = UI_STATE_MENU;
+
+    // Message list
+    int _msgCount = 0;
+    int _msgSelected = 0;
+    int _msgScrollOffset = 0;
+    int _unreadCount = 0;
+    UIMessageSummary _messages[UI_MSG_LIST_SIZE];
+    char _currentMessage[UI_MESSAGE_MAX];
+    long _currentMessageTimestamp = 0;
+    int _msgDetailScroll = 0;
+    int _msgDetailTotalLines = 0;
+    bool _msgDetailBackSelected = false;
+    bool _msgDetailAutoScrollPaused = false;
+    int64_t _msgDetailLastScrollMs = 0;
+    bool _msgNewestFirst = true;
+    bool _hasLastMessage = false;
+    char _lastMessagePreview[64] = {};
+
+    // Popup message (notification)
+    char _popupMessage[UI_MESSAGE_MAX];
+    int _popupMsgIndex = -1;
+    int _popupScrollOffset = 0;
+    int _popupTotalLines = 0;
+    int64_t _popupLastScrollMs = 0;
+
+    // Settings
+    int _settingsSelected = 0;
+    int _settingsScrollOffset = 0;
+    int _debugVerbose = 1;
+    int _ricCount = 0;
+    int _ricSelected = 0;
+    int _ricScrollOffset = 0;
+    UIRicSummary _rics[32];
+
+    // WiFi state
+    int _wifiState = 0;       // 0=off, 1=scanning, 2=connecting, 3=fetching, 4=error, 5=listening
+    bool _wifiEnabled = false;
+
+    // Callsign editor
+    char _editCallsign[UI_CALLSIGN_MAX];
+    int _editCharPos = 0;
+
+    // Confirmation dialog result
+    bool _confirmYes = true;
+
+    // Pending action after confirmation (UI_ACTION_* constants)
+    int _pendingAction = UI_ACTION_NONE;
+    int _pendingMsgIndex = -1;
+
+    // Drawing helpers
+    void drawRSSIbars(u8g2_t *_u8g2, u8g2_uint_t x, u8g2_uint_t y, int rssi);
+    void createMenuBar(u8g2_t *_u8g2, const char *title);
+    void drawState();
+
+    // State draw functions
+    void drawIdle();
+    void drawMenu();
+    void drawMessages();
+    int messageDetailLine(int wantedLine, char *output, size_t outputSize);
+    void drawMessageDetail();
+    void drawMessageOptions();
+    void drawMarkRead();
+    void drawConfirmDelete();
+    void drawSettings();
+    void drawSetCallsign();
+    void drawSetRics();
+    void drawConfirmErase();
+    void drawConfirmFactory();
+    void drawAbout();
+    void drawPopupMessage();
+
+    // State button handlers
+    void btnIdle(UIButton btn);
+    void btnMenu(UIButton btn);
+    void btnMessages(UIButton btn);
+    void btnMessageDetail(UIButton btn);
+    void btnMessageOptions(UIButton btn);
+    void btnMarkRead(UIButton btn);
+    void btnConfirmDelete(UIButton btn);
+    void btnSettings(UIButton btn);
+    void btnSetCallsign(UIButton btn);
+    void btnSetRics(UIButton btn);
+    void btnConfirmErase(UIButton btn);
+    void btnConfirmFactory(UIButton btn);
+    void btnAbout(UIButton btn);
+    void btnPopupMessage(UIButton btn);
 };
 
 #endif

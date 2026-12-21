@@ -4,20 +4,47 @@
 
 #include "u8g2_esp32_hal.h"
 #include <esp_log.h>
+#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-#include <fstream>
 #include <sdkconfig.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/time.h>
+#include <time.h>
 
 #include "UIHandler.h"
 #include "graphics.h"
 
 #define SCREEN_WIDTH 128
 #define SCREEN_HEIGHT 64
+#define LINE_HEIGHT 15
+#define FONT_HEIGHT 13
+#define MESSAGE_TEXT_COLS 21
+#define MESSAGE_VISIBLE_LINES 3
+#define MESSAGE_SCROLL_INTERVAL_MS 3000
 
-const int menuAmount = 3;
+// Settings menu items
+static const char *SETTINGS_ITEMS[] = {
+    "RICs",
+    "WiFi",
+    "Message order",
+    "Debug log",
+    "Erase messages",
+    "Factory reset",
+    "About",
+    "Back",
+};
+#define SETTINGS_COUNT 8
+
+// Message options menu items
+static const char *MSG_OPTIONS[] = {
+    "Mark as read",
+    "Mark as unread",
+    "Delete",
+    "Back",
+};
+#define MSG_OPTIONS_COUNT 4
 
 UIHandler::UIHandler(int pin_sda, int pin_scl) {
     _PIN_SDA = pin_sda;
@@ -37,7 +64,7 @@ UIHandler::~UIHandler() {
     ESP_LOGI(TAG_UI, "Destroying UIHandler");
 }
 
-int UIHandler::init(char *callsign, const char *tag, const char *code_rev, esp_log_level_t log_level = ESP_LOG_INFO) {
+int UIHandler::init(char *callsign, const char *tag, const char *code_rev, esp_log_level_t log_level) {
     _callsign  = callsign;
     TAG_UI     = tag;
     _LOG_LEVEL = log_level;
@@ -52,9 +79,8 @@ int UIHandler::init(char *callsign, const char *tag, const char *code_rev, esp_l
     u8g2_esp32_hal_init(u8g2_esp32_hal);
     u8g2_Setup_ssd1306_i2c_128x64_noname_f(
         &u8g2, U8G2_R0,
-        // u8x8_byte_sw_i2c,
         u8g2_esp32_i2c_byte_cb,
-        u8g2_esp32_gpio_and_delay_cb); // init u8g2 structure
+        u8g2_esp32_gpio_and_delay_cb);
     u8x8_SetI2CAddress(&u8g2.u8x8, 0x3c);
 #endif
 
@@ -67,24 +93,25 @@ int UIHandler::init(char *callsign, const char *tag, const char *code_rev, esp_l
     u8g2_esp32_hal_init(u8g2_esp32_hal);
     u8g2_Setup_st7567_enh_dg128064i_f(
         &u8g2, U8G2_R0,
-        // u8x8_byte_3wire_sw_spi,
         u8g2_esp32_spi_byte_cb,
-        u8g2_esp32_gpio_and_delay_cb); // init u8g2 structure
+        u8g2_esp32_gpio_and_delay_cb);
 
     gpio_set_direction((gpio_num_t)_PIN_BACKLIGHT, GPIO_MODE_OUTPUT);
 #endif
 
     ESP_LOGI(TAG_UI, "u8g2_InitDisplay");
-    u8g2_InitDisplay(&u8g2); // send init sequence to the display, display
-                             // is in sleep mode after this,
+    u8g2_InitDisplay(&u8g2);
 
 #ifdef ST7567
     u8g2_SetFlipMode(&u8g2, 1);
     u8g2_SetContrast(&u8g2, 200);
 #endif
 
-    UIHandler::wake();
+    // Initialize callsign editor buffer
+    strncpy(_editCallsign, callsign, UI_CALLSIGN_MAX - 1);
+    _editCallsign[UI_CALLSIGN_MAX - 1] = 0;
 
+    UIHandler::wake();
     return 0;
 }
 
@@ -110,10 +137,9 @@ int UIHandler::wake() {
 
 int UIHandler::backlight(bool state) {
 #ifdef ST7567
-    ESP_LOGI(TAG_UI, "Setting backlight to %d", state);
     _BACKLIGHT_STATE = state;
     gpio_set_level((gpio_num_t)_PIN_BACKLIGHT, state);
-#elif SSD1306
+#elif defined(SSD1306)
     ESP_LOGW(TAG_UI, "No backlight on SSD1306 display");
 #endif
     return 0;
@@ -124,13 +150,11 @@ int UIHandler::getBacklightState() {
 }
 
 int UIHandler::redraw() {
-    ESP_LOGI(TAG_UI, "Redrawing UI");
-    showMenu(_menu);
+    drawState();
     return 0;
 }
 
 int UIHandler::blankScreen() {
-    ESP_LOGI(TAG_UI, "Blanking screen");
     u8g2_ClearBuffer(&u8g2);
     u8g2_SendBuffer(&u8g2);
     return 0;
@@ -138,245 +162,1265 @@ int UIHandler::blankScreen() {
 
 int UIHandler::splashScreen() {
     ESP_LOGI(TAG_UI, "Displaying splash screen");
-    ESP_LOGI(TAG_UI, "u8g2_ClearBuffer");
     u8g2_ClearBuffer(&u8g2);
 
-    // ESP_LOGI(TAG_UI, "u8g2_DrawBitmap");
-    // u8g2_DrawBitmap(&u8g2, 0, 40, 128 / 8, 20, fredcorp_logo);
-    // ESP_LOGI(TAG_UI, "u8g2_DrawBitmap");
-    // u8g2_DrawBitmap(&u8g2, 32, 4, 8, 54, wednesday_logo);
-
-    // ESP_LOGI(TAG_UI, "u8g2_SetFont");
-    // u8g2_SetFont(&u8g2, u8g2_font_pxplusibmvga9_t_all);
-    // ESP_LOGI(TAG_UI, "u8g2_DrawStr");
-    // u8g2_DrawStr(&u8g2, 18, 30, "fredcorp.cc");
-
-    ESP_LOGI(TAG_UI, "u8g2_DrawBitmap");
 #ifdef RELEASE
     u8g2_DrawBitmap(&u8g2, 0, 0, 8, 54, waffle_logo);
-#elif DEBUG
+#elif defined(DEBUG)
     u8g2_DrawBitmap(&u8g2, 0, 0, 8, 54, wednesday_logo);
 #endif
-    ESP_LOGI(TAG_UI, "u8g2_SetFont");
+
     u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
-    ESP_LOGI(TAG_UI, "u8g2_DrawStr");
     u8g2_DrawStr(&u8g2, 0, 64, _code_rev);
     u8g2_DrawStr(&u8g2, 72, 16, "Waffle");
-    u8g2_DrawStr(&u8g2, 72, 28, "POGSAG");
+    u8g2_DrawStr(&u8g2, 72, 28, "POCSAG");
     u8g2_DrawStr(&u8g2, 72, 44, _callsign);
+
     char resetReason[32];
     esp_reset_reason_t reset_reason = esp_reset_reason();
-    ESP_LOGI(TAG_UI, "Reset reason: %d", reset_reason);
     switch (reset_reason) {
-    case ESP_RST_UNKNOWN:
-        strcpy(resetReason, "Unknown");
-        break;
-    case ESP_RST_POWERON:
-        strcpy(resetReason, "Power on");
-        break;
-    case ESP_RST_EXT:
-        strcpy(resetReason, "External");
-        break;
-    case ESP_RST_SW:
-        strcpy(resetReason, "Software");
-        break;
-    case ESP_RST_PANIC:
-        strcpy(resetReason, "Panic");
-        break;
-    case ESP_RST_INT_WDT:
-        strcpy(resetReason, "Watchdog");
-        break;
-    case ESP_RST_TASK_WDT:
-        strcpy(resetReason, "TWatchdog");
-        break;
-    case ESP_RST_WDT:
-        strcpy(resetReason, "Watchdog");
-        break;
-    case ESP_RST_DEEPSLEEP:
-        strcpy(resetReason, "Deep sleep");
-        break;
-    case ESP_RST_BROWNOUT:
-        strcpy(resetReason, "Brownout");
-        break;
-    case ESP_RST_SDIO:
-        strcpy(resetReason, "SDIO");
-        break;
-    case ESP_RST_JTAG:
-        strcpy(resetReason, "JTAG");
-        break;
-    case ESP_RST_USB:
-        strcpy(resetReason, "USB");
-        break;
-    case ESP_RST_EFUSE:
-        strcpy(resetReason, "EFUSE");
-        break;
-    case ESP_RST_PWR_GLITCH:
-        strcpy(resetReason, "Power glitch");
-        break;
-    case ESP_RST_CPU_LOCKUP:
-        strcpy(resetReason, "CPU lockup");
-        break;
+    case ESP_RST_UNKNOWN:    strcpy(resetReason, "Unknown"); break;
+    case ESP_RST_POWERON:    strcpy(resetReason, "Power on"); break;
+    case ESP_RST_EXT:        strcpy(resetReason, "External"); break;
+    case ESP_RST_SW:         strcpy(resetReason, "Software"); break;
+    case ESP_RST_PANIC:      strcpy(resetReason, "Panic"); break;
+    case ESP_RST_INT_WDT:    strcpy(resetReason, "Int Watchdog"); break;
+    case ESP_RST_TASK_WDT:   strcpy(resetReason, "Task Watchdog"); break;
+    case ESP_RST_WDT:        strcpy(resetReason, "Watchdog"); break;
+    case ESP_RST_DEEPSLEEP:  strcpy(resetReason, "Deep sleep"); break;
+    case ESP_RST_BROWNOUT:   strcpy(resetReason, "Brownout"); break;
+    case ESP_RST_SDIO:       strcpy(resetReason, "SDIO"); break;
+    case ESP_RST_JTAG:       strcpy(resetReason, "JTAG"); break;
+    case ESP_RST_USB:        strcpy(resetReason, "USB"); break;
+    case ESP_RST_EFUSE:      strcpy(resetReason, "EFUSE"); break;
+    case ESP_RST_PWR_GLITCH: strcpy(resetReason, "Power glitch"); break;
+    case ESP_RST_CPU_LOCKUP: strcpy(resetReason, "CPU lockup"); break;
+    default:                 strcpy(resetReason, "Unknown"); break;
     }
 
     u8g2_DrawStr(&u8g2, 72, 56, resetReason);
-
-    ESP_LOGI(TAG_UI, "u8g2_SendBuffer");
     u8g2_SendBuffer(&u8g2);
-
-    // ESP_LOGI(TAG_UI, "All done!");
-
     return 0;
 }
 
 void UIHandler::setRSSI(int rssi) {
     _rssi = rssi;
-    redraw();
+    _redrawFlag++;
+}
+
+void UIHandler::setMessageRSSI(int rssi) {
+    _messageRSSI = rssi;
+    _redrawFlag++;
+}
+
+void UIHandler::clearMessageRSSI() {
+    _messageRSSI = -999;
+    _redrawFlag++;
 }
 
 void UIHandler::setXTIME(bool xtime) {
     _gotXTIME = xtime;
-    redraw();
+    _redrawFlag++;
 }
 
-int UIHandler::displayMessage(char message[32]) {
-    // constrains message to 32 characters
-    strncpy(_message, message, 32);
-    showMenu(0);
-    return 0;
+void UIHandler::displayMessage(const char *message, long timestamp) {
+    strncpy(_currentMessage, message, UI_MESSAGE_MAX - 1);
+    _currentMessage[UI_MESSAGE_MAX - 1] = '\0';
+    _currentMessageTimestamp = timestamp;
+    _msgDetailScroll = 0;
+    _msgDetailBackSelected = false;
+    _msgDetailAutoScrollPaused = false;
+    _msgDetailLastScrollMs = esp_timer_get_time() / 1000;
+    _redrawFlag++;
 }
 
-void UIHandler::setNewMessage(bool newMessage) {
-    _newMessage = newMessage;
-    redraw();
+void UIHandler::setLastMessagePreview(const char *preview) {
+    _hasLastMessage = preview != nullptr;
+    if (_hasLastMessage) {
+        strncpy(_lastMessagePreview, preview, sizeof(_lastMessagePreview) - 1);
+        _lastMessagePreview[sizeof(_lastMessagePreview) - 1] = 0;
+    } else {
+        _lastMessagePreview[0] = 0;
+    }
+    _redrawFlag++;
 }
 
-void UIHandler::drawRSSIbars(u8g2_t _u8g2, u8g2_uint_t x, u8g2_uint_t y, int rssi) {
-    switch (rssi) {
-    case -200 ... - 175:
-        u8g2_DrawBox(&_u8g2, x, y + 8, 3, 1);
-        u8g2_DrawBox(&_u8g2, x + 4, y + 8, 3, 1);
-        u8g2_DrawBox(&_u8g2, x + 8, y + 8, 3, 1);
-        u8g2_DrawBox(&_u8g2, x + 12, y + 8, 3, 1);
-        break;
-    case -174 ... - 151:
-        u8g2_DrawBox(&_u8g2, x, y + 8, 3, 1);
-        u8g2_DrawBox(&_u8g2, x + 4, y + 8, 3, 1);
-        u8g2_DrawBox(&_u8g2, x + 8, y + 8, 3, 1);
-        u8g2_DrawBox(&_u8g2, x + 12, y + 6, 3, 3);
-        break;
-    case -150 ... - 127:
-        u8g2_DrawBox(&_u8g2, x, y + 8, 3, 1);
-        u8g2_DrawBox(&_u8g2, x + 4, y + 8, 3, 1);
-        u8g2_DrawBox(&_u8g2, x + 8, y + 4, 3, 5);
-        u8g2_DrawBox(&_u8g2, x + 12, y + 6, 3, 3);
-        break;
-    case -126 ... - 103:
-        u8g2_DrawBox(&_u8g2, x, y + 8, 3, 1);
-        u8g2_DrawBox(&_u8g2, x + 4, y + 2, 3, 7);
-        u8g2_DrawBox(&_u8g2, x + 8, y + 4, 3, 5);
-        u8g2_DrawBox(&_u8g2, x + 12, y + 6, 3, 3);
-        break;
-    case -102 ... 0:
-        u8g2_DrawBox(&_u8g2, x, y, 3, 9);
-        u8g2_DrawBox(&_u8g2, x + 4, y + 2, 3, 7);
-        u8g2_DrawBox(&_u8g2, x + 8, y + 4, 3, 5);
-        u8g2_DrawBox(&_u8g2, x + 12, y + 6, 3, 3);
-        break;
-    default:
-        ESP_LOGW(TAG_UI, "RSSI draw failed");
-        break;
+void UIHandler::showMessagePopup(const char *message, int messageIndex) {
+    strncpy(_popupMessage, message, UI_MESSAGE_MAX - 1);
+    _popupMessage[UI_MESSAGE_MAX - 1] = '\0';
+    _popupMsgIndex = messageIndex;
+    _prevState = _state;
+    _state = UI_STATE_POPUP_MESSAGE;
+    _msgDetailScroll = 0;
+    _popupScrollOffset = 0;
+    _popupTotalLines = 0;
+    _popupLastScrollMs = esp_timer_get_time() / 1000;
+    _redrawFlag++;
+}
+
+void UIHandler::setMessageCount(int count) {
+    bool backSelected = _msgSelected == _msgCount;
+    _msgCount = count;
+    if (backSelected) {
+        _msgSelected = count;
+    } else if (_msgSelected >= count) {
+        _msgSelected = count > 0 ? count - 1 : 0;
     }
 }
 
-void UIHandler::createMenuBar(u8g2_t _u8g2, const char *title) {
-    u8g2_DrawLine(&_u8g2, 0, 12, 127, 12);
-    if (_newMessage) {
-        u8g2_DrawBitmap(&_u8g2, 94, 2, 2, 7, envelope);
-    }
-    drawRSSIbars(_u8g2, 110, 1, _rssi);
+void UIHandler::setMessageSummary(int index, bool isRead, int address, int rssi,
+                                   const char *comment, const char *preview, long timestamp) {
+    if (index < 0 || index >= UI_MSG_LIST_SIZE) return;
+    _messages[index].valid = true;
+    _messages[index].isRead = isRead;
+    _messages[index].address = address;
+    _messages[index].rssi = rssi;
+    _messages[index].timestamp = timestamp;
+    strncpy(_messages[index].comment, comment, 31);
+    _messages[index].comment[31] = 0;
+    strncpy(_messages[index].preview, preview, 63);
+    _messages[index].preview[63] = 0;
+}
 
-    if (_gotXTIME) {
+void UIHandler::setUnreadCount(int count) {
+    _unreadCount = count;
+    _redrawFlag++;
+}
+
+void UIHandler::setMsgNewestFirst(bool newestFirst) {
+    if (_msgNewestFirst != newestFirst) {
+        _msgSelected = 0;
+        _msgScrollOffset = 0;
+    }
+    _msgNewestFirst = newestFirst;
+    _redrawFlag++;
+}
+
+bool UIHandler::getMsgNewestFirst() {
+    return _msgNewestFirst;
+}
+
+void UIHandler::setDebugVerbose(int mode) {
+    _debugVerbose = mode >= 0 && mode <= 2 ? mode : 1;
+    _redrawFlag++;
+}
+
+int UIHandler::getDebugVerbose() {
+    return _debugVerbose;
+}
+
+void UIHandler::setRicCount(int count) {
+    if (count < 0) count = 0;
+    if (count > 32) count = 32;
+    bool backSelected = _ricSelected == _ricCount;
+    _ricCount = count;
+    if (backSelected) {
+        _ricSelected = count;
+    } else if (_ricSelected >= _ricCount) {
+        _ricSelected = _ricCount > 0 ? _ricCount - 1 : 0;
+    }
+    if (_ricScrollOffset > _ricCount) _ricScrollOffset = _ricCount > 0 ? _ricCount - 1 : 0;
+}
+
+void UIHandler::setRicSummary(int index, int address, bool enabled, const char *comment) {
+    if (index < 0 || index >= 32) return;
+    _rics[index].valid = true;
+    _rics[index].address = address;
+    _rics[index].enabled = enabled;
+    strncpy(_rics[index].comment, comment, 31);
+    _rics[index].comment[31] = 0;
+}
+
+bool UIHandler::getRicEnabled(int index) {
+    if (index < 0 || index >= 32 || index >= _ricCount) return false;
+    return _rics[index].enabled;
+}
+
+void UIHandler::setWifiState(int state) {
+    _wifiState = state;
+}
+
+void UIHandler::setWifiEnabled(bool enabled) {
+    _wifiEnabled = enabled;
+}
+
+bool UIHandler::getWifiEnabled() {
+    return _wifiEnabled;
+}
+
+const char *UIHandler::getEditedCallsign() {
+    return _editCallsign;
+}
+
+int UIHandler::getPendingAction(int *msgIndex) {
+    int action = _pendingAction;
+    if (msgIndex != nullptr) *msgIndex = _pendingMsgIndex;
+    _pendingAction = UI_ACTION_NONE;
+    _pendingMsgIndex = -1;
+    return action;
+}
+
+UIState UIHandler::getState() {
+    return _state;
+}
+
+bool UIHandler::isMessageDetailAutoScrollEnabled() {
+    return _state == UI_STATE_MESSAGE_DETAIL && !_msgDetailAutoScrollPaused;
+}
+
+void UIHandler::goIdle() {
+    if (_state != UI_STATE_IDLE && _state != UI_STATE_POPUP_MESSAGE) {
+        clearMessageRSSI();
+        _state = UI_STATE_IDLE;
+        _redrawFlag++;
+    }
+}
+
+void UIHandler::drawRSSIbars(u8g2_t *u8g2, u8g2_uint_t x, u8g2_uint_t y, int rssi) {
+    int bars = 0;
+    if (rssi > -102) bars = 4;
+    else if (rssi > -126) bars = 3;
+    else if (rssi > -150) bars = 2;
+    else if (rssi > -174) bars = 1;
+
+    for (int i = 0; i < 4; i++) {
+        int barHeight = 2 + i * 2;
+        int barY      = y + 8 - barHeight;
+        if (i < bars) {
+            u8g2_DrawBox(u8g2, x + i * 4, barY, 3, barHeight);
+        } else {
+            u8g2_DrawFrame(u8g2, x + i * 4, barY, 3, barHeight);
+        }
+    }
+}
+
+void UIHandler::createMenuBar(u8g2_t *u8g2, const char *title) {
+    u8g2_DrawLine(u8g2, 0, 14, 127, 14);
+    // WiFi status icon (x=84, 8px wide)
+    if (_wifiEnabled) {
+        if (_wifiState == 4) {
+            // Error state
+            u8g2_DrawBitmap(u8g2, 84, 3, 1, 8, wifi_error);
+        } else if ((_wifiState >= 1 && _wifiState <= 3) || _wifiState == 5) {
+            // Active: scanning/connecting/fetching/listening — draw filled
+            u8g2_DrawBitmap(u8g2, 84, 3, 1, 8, wifi_icon);
+        } else {
+            // Enabled but idle — draw outline only
+            u8g2_DrawFrame(u8g2, 85, 4, 6, 6);
+        }
+    }
+    // Envelope icon: driven solely by unread count (source of truth).
+    // _newMessage was redundant — set on arrival but never cleared.
+    if (_unreadCount > 0) {
+        u8g2_DrawBitmap(u8g2, 94, 2, 2, 7, envelope);
+    }
+    // Use message RSSI override when viewing a stored message, else live RSSI
+    int displayRSSI = (_messageRSSI != -999) ? _messageRSSI : _rssi;
+    drawRSSIbars(u8g2, 110, 1, displayRSSI);
+
+    if (_gotXTIME && _state != UI_STATE_POPUP_MESSAGE) {
         struct timeval tv;
         gettimeofday(&tv, NULL);
         struct tm *tm = localtime(&tv.tv_sec);
         char timeString[6];
-        sprintf(timeString, "%02d:%02d", tm->tm_hour, tm->tm_min);
-        u8g2_SetFont(&_u8g2, u8g2_font_6x13_mf);
-        u8g2_DrawStr(&_u8g2, 50, 10, timeString);
+        snprintf(timeString, sizeof(timeString), "%02d:%02d", tm->tm_hour, tm->tm_min);
+        u8g2_SetFont(u8g2, u8g2_font_6x13_mf);
+        u8g2_DrawStr(u8g2, 50, 10, timeString);
     }
-    u8g2_SetFont(&_u8g2, u8g2_font_6x13_mf);
-    u8g2_DrawStr(&_u8g2, 0, 10, title);
+    u8g2_SetFont(u8g2, u8g2_font_6x13_mf);
+    u8g2_DrawStr(u8g2, 0, 10, title);
 }
 
-int UIHandler::showMenu(int menu) {
-    _menu = menu;
-    ESP_LOGI(TAG_UI, "Displaying menu %d", _menu);
-    u8g2_ClearBuffer(&u8g2);
+// ============================================================
+// State dispatch
+// ============================================================
 
-    switch (_menu) {
-    case 0:
-        ESP_LOGI(TAG_UI, "main");
-        createMenuBar(u8g2, _callsign);
-        u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
-        // u8g2_SetFont(&u8g2, u8g2_font_inb16_mf);
-        u8g2_DrawStr(&u8g2, 0, 40, _message);
+void UIHandler::drawState() {
+    u8g2_ClearBuffer(&u8g2);
+    switch (_state) {
+    case UI_STATE_IDLE:            drawIdle(); break;
+    case UI_STATE_MENU:            drawMenu(); break;
+    case UI_STATE_MESSAGES:        drawMessages(); break;
+    case UI_STATE_MESSAGE_DETAIL:  drawMessageDetail(); break;
+    case UI_STATE_MESSAGE_OPTIONS: drawMessageOptions(); break;
+    case UI_STATE_MARK_READ:       drawMarkRead(); break;
+    case UI_STATE_CONFIRM_DELETE:  drawConfirmDelete(); break;
+    case UI_STATE_SETTINGS:        drawSettings(); break;
+    case UI_STATE_SET_CALLSIGN:    drawSetCallsign(); break;
+    case UI_STATE_SET_RICS:        drawSetRics(); break;
+    case UI_STATE_CONFIRM_ERASE:   drawConfirmErase(); break;
+    case UI_STATE_CONFIRM_FACTORY: drawConfirmFactory(); break;
+    case UI_STATE_ABOUT:           drawAbout(); break;
+    case UI_STATE_POPUP_MESSAGE:   drawPopupMessage(); break;
+    }
+    u8g2_SendBuffer(&u8g2);
+}
+
+bool UIHandler::handleButton(UIButton btn) {
+    bool handled = true;
+    switch (_state) {
+    case UI_STATE_IDLE:            btnIdle(btn); break;
+    case UI_STATE_MENU:            btnMenu(btn); break;
+    case UI_STATE_MESSAGES:        btnMessages(btn); break;
+    case UI_STATE_MESSAGE_DETAIL:  btnMessageDetail(btn); break;
+    case UI_STATE_MESSAGE_OPTIONS: btnMessageOptions(btn); break;
+    case UI_STATE_MARK_READ:       btnMarkRead(btn); break;
+    case UI_STATE_CONFIRM_DELETE:  btnConfirmDelete(btn); break;
+    case UI_STATE_SETTINGS:        btnSettings(btn); break;
+    case UI_STATE_SET_CALLSIGN:    btnSetCallsign(btn); break;
+    case UI_STATE_SET_RICS:        btnSetRics(btn); break;
+    case UI_STATE_CONFIRM_ERASE:   btnConfirmErase(btn); break;
+    case UI_STATE_CONFIRM_FACTORY: btnConfirmFactory(btn); break;
+    case UI_STATE_ABOUT:           btnAbout(btn); break;
+    case UI_STATE_POPUP_MESSAGE:   btnPopupMessage(btn); break;
+    default: handled = false; break;
+    }
+    if (handled) _redrawFlag++;
+    return handled;
+}
+
+// ============================================================
+// IDLE state (default screen)
+// ============================================================
+
+void UIHandler::drawIdle() {
+    createMenuBar(&u8g2, _callsign);
+
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+
+    // Unread count / status line
+    char status[32];
+    if (_unreadCount > 0) {
+        snprintf(status, sizeof(status), "%d unread", _unreadCount);
+    } else {
+        snprintf(status, sizeof(status), "No new messages");
+    }
+    u8g2_DrawStr(&u8g2, 0, 26, status);
+
+    // Last message preview
+    if (_hasLastMessage) {
+        u8g2_DrawStr(&u8g2, 0, 40, "Last:");
+        char preview[24];
+        strncpy(preview, _lastMessagePreview, 22);
+        preview[22] = 0;
+        u8g2_DrawStr(&u8g2, 0, 52, preview);
+    }
+}
+
+void UIHandler::btnIdle(UIButton btn) {
+    // UP/DOWN do nothing on idle — only OK opens the menu
+    if (btn == UI_BTN_OK) {
+        _state = UI_STATE_MENU;
+        _menuSelected = 0;
+        _menuScrollOffset = 0;
+    }
+}
+
+// ============================================================
+// MENU state (root menu)
+// ============================================================
+
+static const char *MENU_ITEMS[] = {
+    "Messages",
+    "Settings",
+    "About",
+    "Back",
+};
+#define MENU_COUNT 4
+
+void UIHandler::drawMenu() {
+    createMenuBar(&u8g2, "Menu");
+
+    const int visibleLines = 3;
+    if (_menuSelected < _menuScrollOffset) _menuScrollOffset = _menuSelected;
+    if (_menuSelected >= _menuScrollOffset + visibleLines) {
+        _menuScrollOffset = _menuSelected - visibleLines + 1;
+    }
+
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    for (int i = 0; i < visibleLines && (_menuScrollOffset + i) < MENU_COUNT; i++) {
+        int idx = _menuScrollOffset + i;
+        int y = 28 + i * LINE_HEIGHT;
+        if (idx == _menuSelected) {
+            u8g2_DrawBox(&u8g2, 0, y - 12, 110, LINE_HEIGHT);
+            u8g2_SetDrawColor(&u8g2, 0);
+            u8g2_DrawStr(&u8g2, 4, y, MENU_ITEMS[idx]);
+            u8g2_SetDrawColor(&u8g2, 1);
+        } else {
+            u8g2_DrawStr(&u8g2, 4, y, MENU_ITEMS[idx]);
+        }
+    }
+
+    if (_menuScrollOffset > 0) {
+        u8g2_DrawBitmap(&u8g2, 118, 20, 1, 8, arrow_up);
+    }
+    if (_menuScrollOffset + visibleLines < MENU_COUNT) {
+        u8g2_DrawBitmap(&u8g2, 118, 50, 1, 8, arrow_down);
+    }
+}
+
+void UIHandler::btnMenu(UIButton btn) {
+    switch (btn) {
+    case UI_BTN_UP:
+        _menuSelected = _menuSelected > 0 ? _menuSelected - 1 : MENU_COUNT - 1;
         break;
-    case 1:
-        ESP_LOGI(TAG_UI, "Menu 1");
-        createMenuBar(u8g2, "Menu 1");
-        u8g2_SetFont(&u8g2, u8g2_font_inb16_mf);
-        u8g2_DrawStr(&u8g2, 0, 40, "Item 1");
+    case UI_BTN_DOWN:
+        _menuSelected = _menuSelected < MENU_COUNT - 1 ? _menuSelected + 1 : 0;
         break;
-    case 2:
-        ESP_LOGI(TAG_UI, "Menu 2");
-        createMenuBar(u8g2, "Menu 2");
-        u8g2_SetFont(&u8g2, u8g2_font_inb16_mf);
-        u8g2_DrawStr(&u8g2, 0, 40, "Item 2");
-        break;
-    case 3:
-        ESP_LOGI(TAG_UI, "Menu 3");
-        createMenuBar(u8g2, "Menu 3");
-        u8g2_SetFont(&u8g2, u8g2_font_inb16_mf);
-        u8g2_DrawStr(&u8g2, 0, 40, "Item 3");
+    case UI_BTN_OK:
+        switch (_menuSelected) {
+        case 0: // Messages
+            _state = UI_STATE_MESSAGES;
+            _msgSelected = 0;
+            _msgScrollOffset = 0;
+            break;
+        case 1: // Settings
+            _state = UI_STATE_SETTINGS;
+            _settingsSelected = 0;
+            _settingsScrollOffset = 0;
+            break;
+        case 2: // About
+            _aboutReturnState = UI_STATE_MENU;
+            _state = UI_STATE_ABOUT;
+            break;
+        case 3: // Back
+            _state = UI_STATE_IDLE;
+            break;
+        }
         break;
     default:
-        ESP_LOGI(TAG_UI, "Unknown menu");
         break;
     }
-
-    u8g2_SendBuffer(&u8g2);
-    return 0;
 }
 
-int UIHandler::getRedrawFlag() {
-    int ret = _redrawFlag;
-    _redrawFlag--;
-    if (_redrawFlag < 0) {
-        _redrawFlag = 0;
+// ============================================================
+// MESSAGES state (list)
+// ============================================================
+
+void UIHandler::drawMessages() {
+    ESP_LOGW(TAG_UI, "drawMessages: _msgCount=%d _msgSelected=%d _msgScrollOffset=%d",
+             _msgCount, _msgSelected, _msgScrollOffset);
+    createMenuBar(&u8g2, "Messages");
+
+    if (_msgCount == 0) {
+        u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+        u8g2_DrawStr(&u8g2, 0, 28, "No messages");
+        if (_msgSelected == 0) {
+            u8g2_DrawBox(&u8g2, 0, 31, 110, LINE_HEIGHT);
+            u8g2_SetDrawColor(&u8g2, 0);
+            u8g2_DrawStr(&u8g2, 4, 43, "Back");
+            u8g2_SetDrawColor(&u8g2, 1);
+        } else {
+            u8g2_DrawStr(&u8g2, 4, 43, "Back");
+        }
+        return;
     }
+
+    // Adjust scroll to keep selection visible
+    const int visibleLines = 3;
+    if (_msgSelected < _msgScrollOffset) _msgScrollOffset = _msgSelected;
+    if (_msgSelected >= _msgScrollOffset + visibleLines) {
+        _msgScrollOffset = _msgSelected - visibleLines + 1;
+    }
+
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    for (int i = 0; i < visibleLines && (_msgScrollOffset + i) <= _msgCount; i++) {
+        int idx = _msgScrollOffset + i;
+        int y = 28 + i * LINE_HEIGHT;
+
+        if (idx == _msgCount) {
+            if (idx == _msgSelected) {
+                u8g2_DrawBox(&u8g2, 0, y - 12, 110, LINE_HEIGHT);
+                u8g2_SetDrawColor(&u8g2, 0);
+                u8g2_DrawStr(&u8g2, 10, y, "Back");
+                u8g2_SetDrawColor(&u8g2, 1);
+            } else {
+                u8g2_DrawStr(&u8g2, 10, y, "Back");
+            }
+            continue;
+        }
+
+        if (idx == _msgSelected) {
+            u8g2_DrawBox(&u8g2, 0, y - 12, 110, LINE_HEIGHT);
+            u8g2_SetDrawColor(&u8g2, 0);
+        }
+
+        // Read/unread indicator
+        if (!_messages[idx].isRead) {
+            u8g2_DrawBox(&u8g2, 2, y - 6, 4, 4);
+        }
+
+        // Comment or address (shorter to make room for RSSI)
+        char label[24];
+        if (_messages[idx].comment[0] != 0) {
+            snprintf(label, sizeof(label), "%.12s", _messages[idx].comment);
+        } else if (_messages[idx].address == -1) {
+            snprintf(label, sizeof(label), "_");
+        } else {
+            snprintf(label, sizeof(label), "%d", _messages[idx].address);
+        }
+        u8g2_DrawStr(&u8g2, 10, y, label);
+
+        // RSSI value on the right side
+        char rssiStr[8];
+        snprintf(rssiStr, sizeof(rssiStr), "%d", _messages[idx].rssi);
+        int rssiWidth = strlen(rssiStr) * 6;
+        u8g2_DrawStr(&u8g2, 106 - rssiWidth, y, rssiStr);
+
+        if (idx == _msgSelected) {
+            u8g2_SetDrawColor(&u8g2, 1);
+        }
+    }
+}
+
+void UIHandler::btnMessages(UIButton btn) {
+    switch (btn) {
+    case UI_BTN_UP:
+        _msgSelected = _msgSelected > 0 ? _msgSelected - 1 : _msgCount;
+        break;
+    case UI_BTN_DOWN:
+        _msgSelected = _msgSelected < _msgCount ? _msgSelected + 1 : 0;
+        break;
+    case UI_BTN_OK:
+        if (_msgSelected == _msgCount) {
+            _state = UI_STATE_MENU;
+        } else if (_msgCount > 0 && _messages[_msgSelected].valid) {
+            // Load full message text for detail view
+            // main.cpp will populate _currentMessage via displayMessage()
+            _state = UI_STATE_MESSAGE_DETAIL;
+            _msgDetailScroll = 0;
+            _msgDetailBackSelected = false;
+            _pendingAction = UI_ACTION_NONE;
+            _pendingMsgIndex = _msgSelected;
+            // Show this message's RSSI in the top bar
+            setMessageRSSI(_messages[_msgSelected].rssi);
+            // Signal main.cpp to load the full message
+            _pendingAction = 100; // Special: load message text
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+// ============================================================
+// MESSAGE_DETAIL state
+// ============================================================
+
+static int messageTextLine(const char *message, int wantedLine, char *output, size_t outputSize) {
+    int line = 0;
+    int lineLen = 0;
+    const char *p = message;
+    const char *start = p;
+
+    while (true) {
+        if (*p == '\n' || *p == '\0' || lineLen >= MESSAGE_TEXT_COLS) {
+            if (line == wantedLine && output != nullptr && outputSize > 0) {
+                size_t copyLen = (size_t)lineLen;
+                if (copyLen >= outputSize) copyLen = outputSize - 1;
+                memcpy(output, start, copyLen);
+                output[copyLen] = 0;
+            }
+            line++;
+            if (*p == '\0') break;
+            if (*p == '\n') {
+                p++;
+                start = p;
+                lineLen = 0;
+                continue;
+            }
+            start = p;
+            lineLen = 0;
+            continue;
+        }
+        p++;
+        lineLen++;
+    }
+    return line;
+}
+
+int UIHandler::messageDetailLine(int wantedLine, char *output, size_t outputSize) {
+    return messageTextLine(_currentMessage, wantedLine, output, outputSize);
+}
+
+void UIHandler::drawMessageDetail() {
+    int idx = _msgSelected;
+    char title[32];
+    if (_messages[idx].comment[0] != 0) {
+        snprintf(title, sizeof(title), "%.20s", _messages[idx].comment);
+    } else {
+        snprintf(title, sizeof(title), "RIC %d", _messages[idx].address);
+    }
+    createMenuBar(&u8g2, title);
+
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    char lineBuf[32];
+    int textLines = messageDetailLine(-1, lineBuf, sizeof(lineBuf));
+    _msgDetailTotalLines = textLines + 2;
+
+    const int visibleLines = MESSAGE_VISIBLE_LINES;
+    int maxScroll = _msgDetailTotalLines > visibleLines
+                        ? _msgDetailTotalLines - visibleLines
+                        : 0;
+    if (_msgDetailBackSelected) _msgDetailScroll = maxScroll;
+    if (_msgDetailScroll > maxScroll) _msgDetailScroll = maxScroll;
+    if (_msgDetailScroll < 0) _msgDetailScroll = 0;
+
+    for (int row = 0; row < visibleLines; row++) {
+        int lineIndex = _msgDetailScroll + row;
+        if (lineIndex >= _msgDetailTotalLines) break;
+        int y = 28 + row * LINE_HEIGHT;
+
+        if (lineIndex < textLines) {
+            messageDetailLine(lineIndex, lineBuf, sizeof(lineBuf));
+            u8g2_DrawStr(&u8g2, 0, y, lineBuf);
+        } else if (lineIndex == textLines) {
+            if (_currentMessageTimestamp > 0) {
+                time_t timestamp = (time_t)_currentMessageTimestamp;
+                struct tm timeInfo = {};
+                localtime_r(&timestamp, &timeInfo);
+                strftime(lineBuf, sizeof(lineBuf), "%Y-%m-%d %H:%M", &timeInfo);
+            } else {
+                snprintf(lineBuf, sizeof(lineBuf), "Time unknown");
+            }
+            u8g2_DrawStr(&u8g2, 0, y, lineBuf);
+        } else {
+            if (_msgDetailBackSelected) {
+                u8g2_DrawBox(&u8g2, 0, y - 12, 110, LINE_HEIGHT);
+                u8g2_SetDrawColor(&u8g2, 0);
+                u8g2_DrawStr(&u8g2, 10, y, "Back");
+                u8g2_SetDrawColor(&u8g2, 1);
+            } else {
+                u8g2_DrawStr(&u8g2, 10, y, "Back");
+            }
+        }
+    }
+
+    if (_msgDetailScroll > 0) {
+        u8g2_DrawBitmap(&u8g2, 118, 20, 1, 8, arrow_up);
+    }
+    if (_msgDetailScroll < maxScroll) {
+        u8g2_DrawBitmap(&u8g2, 118, 50, 1, 8, arrow_down);
+    }
+}
+
+void UIHandler::btnMessageDetail(UIButton btn) {
+    if (btn == UI_BTN_UP || btn == UI_BTN_DOWN) {
+        _msgDetailAutoScrollPaused = true;
+        _msgDetailLastScrollMs = esp_timer_get_time() / 1000;
+    }
+    switch (btn) {
+    case UI_BTN_UP:
+        if (_msgDetailBackSelected) {
+            _msgDetailBackSelected = false;
+        } else if (_msgDetailScroll > 0) {
+            _msgDetailScroll--;
+        } else {
+            clearMessageRSSI();
+            _state = UI_STATE_MESSAGES;
+        }
+        break;
+    case UI_BTN_DOWN: {
+        int maxScroll = _msgDetailTotalLines > MESSAGE_VISIBLE_LINES
+                            ? _msgDetailTotalLines - MESSAGE_VISIBLE_LINES
+                            : 0;
+        if (_msgDetailBackSelected) break;
+        if (_msgDetailScroll < maxScroll) {
+            _msgDetailScroll++;
+        } else {
+            _msgDetailBackSelected = true;
+        }
+        break;
+    }
+    case UI_BTN_OK:
+        if (_msgDetailBackSelected) {
+            _msgDetailBackSelected = false;
+            clearMessageRSSI();
+            _state = UI_STATE_MESSAGES;
+        } else {
+            _state = UI_STATE_MESSAGE_OPTIONS;
+            _settingsSelected = 0;
+            _settingsScrollOffset = 0;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+// ============================================================
+// MESSAGE_OPTIONS state
+// ============================================================
+
+void UIHandler::drawMessageOptions() {
+    createMenuBar(&u8g2, "Options");
+
+    // Scrollable — 3 visible items (4 options total, LINE_HEIGHT=15)
+    const int visibleLines = 3;
+    if (_settingsSelected < _settingsScrollOffset) _settingsScrollOffset = _settingsSelected;
+    if (_settingsSelected >= _settingsScrollOffset + visibleLines) {
+        _settingsScrollOffset = _settingsSelected - visibleLines + 1;
+    }
+
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    for (int i = 0; i < visibleLines && (_settingsScrollOffset + i) < MSG_OPTIONS_COUNT; i++) {
+        int idx = _settingsScrollOffset + i;
+        int y = 28 + i * LINE_HEIGHT;
+        if (idx == _settingsSelected) {
+            u8g2_DrawBox(&u8g2, 0, y - 12, 110, LINE_HEIGHT);
+            u8g2_SetDrawColor(&u8g2, 0);
+            u8g2_DrawStr(&u8g2, 4, y, MSG_OPTIONS[idx]);
+            u8g2_SetDrawColor(&u8g2, 1);
+        } else {
+            u8g2_DrawStr(&u8g2, 4, y, MSG_OPTIONS[idx]);
+        }
+    }
+
+    // Scroll indicators (bitmap arrows)
+    if (_settingsScrollOffset > 0) {
+        u8g2_DrawBitmap(&u8g2, 118, 20, 1, 8, arrow_up);
+    }
+    if (_settingsScrollOffset + visibleLines < MSG_OPTIONS_COUNT) {
+        u8g2_DrawBitmap(&u8g2, 118, 50, 1, 8, arrow_down);
+    }
+}
+
+void UIHandler::btnMessageOptions(UIButton btn) {
+    switch (btn) {
+    case UI_BTN_UP:
+        _settingsSelected = _settingsSelected > 0 ? _settingsSelected - 1 : MSG_OPTIONS_COUNT - 1;
+        break;
+    case UI_BTN_DOWN:
+        _settingsSelected = _settingsSelected < MSG_OPTIONS_COUNT - 1 ? _settingsSelected + 1 : 0;
+        break;
+    case UI_BTN_OK:
+        switch (_settingsSelected) {
+        case 0: // Mark as read
+            clearMessageRSSI();
+            _pendingAction = UI_ACTION_MARK_READ;
+            _pendingMsgIndex = _msgSelected;
+            _state = UI_STATE_MESSAGES;
+            break;
+        case 1: // Mark as unread
+            clearMessageRSSI();
+            _pendingAction = UI_ACTION_MARK_UNREAD;
+            _pendingMsgIndex = _msgSelected;
+            _state = UI_STATE_MESSAGES;
+            break;
+        case 2: // Delete
+            _state = UI_STATE_CONFIRM_DELETE;
+            _confirmYes = false;
+            break;
+        case 3: // Back
+            _state = UI_STATE_MESSAGE_DETAIL;
+            break;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+// ============================================================
+// MARK_READ state (popup confirmation)
+// ============================================================
+
+void UIHandler::drawMarkRead() {
+    createMenuBar(&u8g2, "New Message");
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    u8g2_DrawStr(&u8g2, 0, 30, "Mark as read?");
+
+    // Yes/No buttons
+    int y = 48;
+    if (_confirmYes) {
+        u8g2_DrawBox(&u8g2, 20, y - 12, 40, LINE_HEIGHT);
+        u8g2_SetDrawColor(&u8g2, 0);
+        u8g2_DrawStr(&u8g2, 30, y, "Yes");
+        u8g2_SetDrawColor(&u8g2, 1);
+        u8g2_DrawStr(&u8g2, 80, y, "No");
+    } else {
+        u8g2_DrawStr(&u8g2, 30, y, "Yes");
+        u8g2_DrawBox(&u8g2, 70, y - 12, 40, LINE_HEIGHT);
+        u8g2_SetDrawColor(&u8g2, 0);
+        u8g2_DrawStr(&u8g2, 80, y, "No");
+        u8g2_SetDrawColor(&u8g2, 1);
+    }
+}
+
+void UIHandler::btnMarkRead(UIButton btn) {
+    switch (btn) {
+    case UI_BTN_UP:
+    case UI_BTN_DOWN:
+        _confirmYes = !_confirmYes;
+        break;
+    case UI_BTN_OK:
+        if (_confirmYes) {
+            _pendingAction = UI_ACTION_MARK_READ;
+            _pendingMsgIndex = _msgSelected;
+        }
+        _state = UI_STATE_IDLE;
+        break;
+    default:
+        break;
+    }
+}
+
+// ============================================================
+// CONFIRM_DELETE state
+// ============================================================
+
+void UIHandler::drawConfirmDelete() {
+    createMenuBar(&u8g2, "Delete");
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    u8g2_DrawStr(&u8g2, 0, 30, "Delete message?");
+
+    int y = 48;
+    if (_confirmYes) {
+        u8g2_DrawBox(&u8g2, 20, y - 12, 40, LINE_HEIGHT);
+        u8g2_SetDrawColor(&u8g2, 0);
+        u8g2_DrawStr(&u8g2, 30, y, "Yes");
+        u8g2_SetDrawColor(&u8g2, 1);
+        u8g2_DrawStr(&u8g2, 80, y, "No");
+    } else {
+        u8g2_DrawStr(&u8g2, 30, y, "Yes");
+        u8g2_DrawBox(&u8g2, 70, y - 12, 40, LINE_HEIGHT);
+        u8g2_SetDrawColor(&u8g2, 0);
+        u8g2_DrawStr(&u8g2, 80, y, "No");
+        u8g2_SetDrawColor(&u8g2, 1);
+    }
+}
+
+void UIHandler::btnConfirmDelete(UIButton btn) {
+    switch (btn) {
+    case UI_BTN_UP:
+    case UI_BTN_DOWN:
+        _confirmYes = !_confirmYes;
+        break;
+    case UI_BTN_OK:
+        clearMessageRSSI();
+        if (_confirmYes) {
+            _pendingAction = UI_ACTION_DELETE_MSG;
+            _pendingMsgIndex = _msgSelected;
+        }
+        _state = UI_STATE_MESSAGES;
+        break;
+    default:
+        break;
+    }
+}
+
+// ============================================================
+// SETTINGS state
+// ============================================================
+
+void UIHandler::drawSettings() {
+    createMenuBar(&u8g2, "Settings");
+
+    // Scrollable list — 3 visible items max (LINE_HEIGHT=15, screen is 64px)
+    const int visibleLines = 3;
+    if (_settingsSelected < _settingsScrollOffset) _settingsScrollOffset = _settingsSelected;
+    if (_settingsSelected >= _settingsScrollOffset + visibleLines) {
+        _settingsScrollOffset = _settingsSelected - visibleLines + 1;
+    }
+
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    for (int i = 0; i < visibleLines && (_settingsScrollOffset + i) < SETTINGS_COUNT; i++) {
+        int idx = _settingsScrollOffset + i;
+        int y = 28 + i * LINE_HEIGHT;
+
+        // Build display string (WiFi shows on/off state)
+        char itemBuf[32];
+        if (idx == 1) {
+            snprintf(itemBuf, sizeof(itemBuf), "WiFi: %s", _wifiEnabled ? "On" : "Off");
+        } else if (idx == 2) {
+            snprintf(itemBuf, sizeof(itemBuf), "Order: %s", _msgNewestFirst ? "Newest" : "Oldest");
+        } else if (idx == 3) {
+            const char *mode = _debugVerbose == 0 ? "Off" : (_debugVerbose == 1 ? "RIC" : "Message");
+            snprintf(itemBuf, sizeof(itemBuf), "Debug: %s", mode);
+        } else {
+            snprintf(itemBuf, sizeof(itemBuf), "%s", SETTINGS_ITEMS[idx]);
+        }
+
+        if (idx == _settingsSelected) {
+            u8g2_DrawBox(&u8g2, 0, y - 12, 110, LINE_HEIGHT);
+            u8g2_SetDrawColor(&u8g2, 0);
+            u8g2_DrawStr(&u8g2, 4, y, itemBuf);
+            u8g2_SetDrawColor(&u8g2, 1);
+        } else {
+            u8g2_DrawStr(&u8g2, 4, y, itemBuf);
+        }
+    }
+
+    // Scroll indicators (bitmap arrows)
+    if (_settingsScrollOffset > 0) {
+        u8g2_DrawBitmap(&u8g2, 118, 20, 1, 8, arrow_up);
+    }
+    if (_settingsScrollOffset + visibleLines < SETTINGS_COUNT) {
+        u8g2_DrawBitmap(&u8g2, 118, 50, 1, 8, arrow_down);
+    }
+}
+
+void UIHandler::btnSettings(UIButton btn) {
+    switch (btn) {
+    case UI_BTN_UP:
+        _settingsSelected = _settingsSelected > 0 ? _settingsSelected - 1 : SETTINGS_COUNT - 1;
+        break;
+    case UI_BTN_DOWN:
+        _settingsSelected = _settingsSelected < SETTINGS_COUNT - 1 ? _settingsSelected + 1 : 0;
+        break;
+    case UI_BTN_OK:
+        switch (_settingsSelected) {
+        case 0: // RICs
+            _state = UI_STATE_SET_RICS;
+            _ricSelected = 0;
+            _ricScrollOffset = 0;
+            break;
+        case 1: // WiFi toggle
+            _wifiEnabled = !_wifiEnabled;
+            _pendingAction = UI_ACTION_WIFI_TOGGLED;
+            break;
+        case 2:
+            setMsgNewestFirst(!_msgNewestFirst);
+            _pendingAction = UI_ACTION_MSG_ORDER_TOGGLED;
+            break;
+        case 3:
+            setDebugVerbose((_debugVerbose + 1) % 3);
+            _pendingAction = UI_ACTION_DEBUG_VERBOSE_CHANGED;
+            break;
+        case 4: // Erase messages
+            _state = UI_STATE_CONFIRM_ERASE;
+            _confirmYes = false;
+            break;
+        case 5: // Factory reset
+            _state = UI_STATE_CONFIRM_FACTORY;
+            _confirmYes = false;
+            break;
+        case 6: // About
+            _aboutReturnState = UI_STATE_SETTINGS;
+            _state = UI_STATE_ABOUT;
+            break;
+        case 7: // Back
+            _state = UI_STATE_MENU;
+            break;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+// ============================================================
+// SET_CALLSIGN state (removed — edit via web UI only)
+// ============================================================
+
+void UIHandler::drawSetCallsign() {
+    createMenuBar(&u8g2, "Callsign");
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    u8g2_DrawStr(&u8g2, 0, 30, "Edit via web UI");
+}
+
+void UIHandler::btnSetCallsign(UIButton btn) {
+    if (btn != UI_BTN_NONE) {
+        _state = UI_STATE_SETTINGS;
+    }
+}
+
+// ============================================================
+// SET_RICS state
+// ============================================================
+
+void UIHandler::drawSetRics() {
+    createMenuBar(&u8g2, "RICs");
+
+    if (_ricCount == 0) {
+        u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+        u8g2_DrawStr(&u8g2, 0, 28, "No RICs configured");
+        if (_ricSelected == 0) {
+            u8g2_DrawBox(&u8g2, 0, 31, 110, LINE_HEIGHT);
+            u8g2_SetDrawColor(&u8g2, 0);
+            u8g2_DrawStr(&u8g2, 12, 43, "Back");
+            u8g2_SetDrawColor(&u8g2, 1);
+        } else {
+            u8g2_DrawStr(&u8g2, 12, 43, "Back");
+        }
+        return;
+    }
+
+    // Scrollable list — 3 visible items
+    const int visibleLines = 3;
+    if (_ricSelected < _ricScrollOffset) _ricScrollOffset = _ricSelected;
+    if (_ricSelected >= _ricScrollOffset + visibleLines) {
+        _ricScrollOffset = _ricSelected - visibleLines + 1;
+    }
+
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    for (int i = 0; i < visibleLines && (_ricScrollOffset + i) <= _ricCount; i++) {
+        int idx = _ricScrollOffset + i;
+        int y = 28 + i * LINE_HEIGHT;
+
+        if (idx == _ricCount) {
+            if (idx == _ricSelected) {
+                u8g2_DrawBox(&u8g2, 0, y - 12, 110, LINE_HEIGHT);
+                u8g2_SetDrawColor(&u8g2, 0);
+                u8g2_DrawStr(&u8g2, 12, y, "Back");
+                u8g2_SetDrawColor(&u8g2, 1);
+            } else {
+                u8g2_DrawStr(&u8g2, 12, y, "Back");
+            }
+            continue;
+        }
+        if (idx < 0 || idx >= 32) continue; // bounds check
+
+        if (idx == _ricSelected) {
+            u8g2_DrawBox(&u8g2, 0, y - 12, 110, LINE_HEIGHT);
+            u8g2_SetDrawColor(&u8g2, 0);
+        }
+
+        // Enabled indicator (filled/empty box)
+        if (_rics[idx].enabled) {
+            u8g2_DrawBox(&u8g2, 2, y - 7, 6, 6);
+        } else {
+            u8g2_DrawFrame(&u8g2, 2, y - 7, 6, 6);
+        }
+
+        // Comment, or RIC ID, or "_" for empty slots
+        char label[22];
+        if (_rics[idx].comment[0] != 0) {
+            snprintf(label, sizeof(label), "%.18s", _rics[idx].comment);
+        } else if (_rics[idx].address == -1) {
+            snprintf(label, sizeof(label), "_");
+        } else {
+            snprintf(label, sizeof(label), "%d", _rics[idx].address);
+        }
+        u8g2_DrawStr(&u8g2, 12, y, label);
+
+        if (idx == _ricSelected) {
+            u8g2_SetDrawColor(&u8g2, 1);
+        }
+    }
+
+    // Scroll indicators
+    if (_ricScrollOffset > 0) {
+        u8g2_DrawBitmap(&u8g2, 118, 20, 1, 8, arrow_up);
+    }
+    if (_ricScrollOffset + visibleLines <= _ricCount) {
+        u8g2_DrawBitmap(&u8g2, 118, 50, 1, 8, arrow_down);
+    }
+}
+
+void UIHandler::btnSetRics(UIButton btn) {
+    switch (btn) {
+    case UI_BTN_UP:
+        _ricSelected = _ricSelected > 0 ? _ricSelected - 1 : _ricCount;
+        break;
+    case UI_BTN_DOWN:
+        _ricSelected = _ricSelected < _ricCount ? _ricSelected + 1 : 0;
+        break;
+    case UI_BTN_OK:
+        if (_ricSelected == _ricCount) {
+            _state = UI_STATE_SETTINGS;
+            break;
+        }
+        // Report which RIC was pressed — main.cpp does the actual toggle
+        // on rics[] directly, then loadRicSummaries() refreshes our copy.
+        // This avoids a fragile round-trip through UIHandler's local state.
+        if (_ricSelected >= 0 && _ricSelected < _ricCount && _ricSelected < 32) {
+            _pendingAction = UI_ACTION_RIC_TOGGLED;
+            _pendingMsgIndex = _ricSelected;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+// ============================================================
+// CONFIRM_ERASE state
+// ============================================================
+
+void UIHandler::drawConfirmErase() {
+    createMenuBar(&u8g2, "Erase");
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    u8g2_DrawStr(&u8g2, 0, 26, "Erase ALL");
+    u8g2_DrawStr(&u8g2, 0, 38, "messages?");
+
+    int y = 54;
+    if (_confirmYes) {
+        u8g2_DrawBox(&u8g2, 20, y - 12, 40, LINE_HEIGHT);
+        u8g2_SetDrawColor(&u8g2, 0);
+        u8g2_DrawStr(&u8g2, 30, y, "Yes");
+        u8g2_SetDrawColor(&u8g2, 1);
+        u8g2_DrawStr(&u8g2, 80, y, "No");
+    } else {
+        u8g2_DrawStr(&u8g2, 30, y, "Yes");
+        u8g2_DrawBox(&u8g2, 70, y - 12, 40, LINE_HEIGHT);
+        u8g2_SetDrawColor(&u8g2, 0);
+        u8g2_DrawStr(&u8g2, 80, y, "No");
+        u8g2_SetDrawColor(&u8g2, 1);
+    }
+}
+
+void UIHandler::btnConfirmErase(UIButton btn) {
+    switch (btn) {
+    case UI_BTN_UP:
+    case UI_BTN_DOWN:
+        _confirmYes = !_confirmYes;
+        break;
+    case UI_BTN_OK:
+        if (_confirmYes) {
+            _pendingAction = UI_ACTION_ERASE_ALL;
+        }
+        _state = UI_STATE_SETTINGS;
+        break;
+    default:
+        break;
+    }
+}
+
+// ============================================================
+// CONFIRM_FACTORY state
+// ============================================================
+
+void UIHandler::drawConfirmFactory() {
+    createMenuBar(&u8g2, "Factory Reset");
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    u8g2_DrawStr(&u8g2, 0, 26, "Erase EVERYTHING?");
+    u8g2_DrawStr(&u8g2, 0, 38, "Config + msgs");
+
+    int y = 54;
+    if (_confirmYes) {
+        u8g2_DrawBox(&u8g2, 20, y - 12, 40, LINE_HEIGHT);
+        u8g2_SetDrawColor(&u8g2, 0);
+        u8g2_DrawStr(&u8g2, 30, y, "Yes");
+        u8g2_SetDrawColor(&u8g2, 1);
+        u8g2_DrawStr(&u8g2, 80, y, "No");
+    } else {
+        u8g2_DrawStr(&u8g2, 30, y, "Yes");
+        u8g2_DrawBox(&u8g2, 70, y - 12, 40, LINE_HEIGHT);
+        u8g2_SetDrawColor(&u8g2, 0);
+        u8g2_DrawStr(&u8g2, 80, y, "No");
+        u8g2_SetDrawColor(&u8g2, 1);
+    }
+}
+
+void UIHandler::btnConfirmFactory(UIButton btn) {
+    switch (btn) {
+    case UI_BTN_UP:
+    case UI_BTN_DOWN:
+        _confirmYes = !_confirmYes;
+        break;
+    case UI_BTN_OK:
+        if (_confirmYes) {
+            _pendingAction = UI_ACTION_FACTORY_RESET;
+        }
+        _state = UI_STATE_SETTINGS;
+        break;
+    default:
+        break;
+    }
+}
+
+// ============================================================
+// ABOUT state
+// ============================================================
+
+void UIHandler::drawAbout() {
+    createMenuBar(&u8g2, "About");
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    u8g2_DrawStr(&u8g2, 0, 26, "Waffle POCSAG");
+    u8g2_DrawStr(&u8g2, 0, 38, _code_rev);
+    char buf[32];
+    snprintf(buf, sizeof(buf), "RICs: %d  Msgs: %d", _ricCount, _msgCount);
+    u8g2_DrawStr(&u8g2, 0, 50, buf);
+}
+
+void UIHandler::btnAbout(UIButton btn) {
+    if (btn == UI_BTN_UP || btn == UI_BTN_OK || btn == UI_BTN_DOWN) {
+        _state = _aboutReturnState;
+    }
+}
+
+// ============================================================
+// POPUP_MESSAGE state (notification)
+// ============================================================
+
+void UIHandler::drawPopupMessage() {
+    createMenuBar(&u8g2, "NEW MESSAGE");
+
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+    char lineBuf[MESSAGE_TEXT_COLS + 1];
+    _popupTotalLines = messageTextLine(_popupMessage, -1, nullptr, 0);
+    int maxScroll = _popupTotalLines > MESSAGE_VISIBLE_LINES
+                        ? _popupTotalLines - MESSAGE_VISIBLE_LINES
+                        : 0;
+    if (_popupScrollOffset > maxScroll) _popupScrollOffset = maxScroll;
+    if (_popupScrollOffset < 0) _popupScrollOffset = 0;
+
+    for (int row = 0; row < MESSAGE_VISIBLE_LINES; row++) {
+        int lineIndex = _popupScrollOffset + row;
+        if (lineIndex >= _popupTotalLines) break;
+        messageTextLine(_popupMessage, lineIndex, lineBuf, sizeof(lineBuf));
+        u8g2_DrawStr(&u8g2, 0, 28 + row * LINE_HEIGHT, lineBuf);
+    }
+
+    if (_popupScrollOffset > 0) {
+        u8g2_DrawBitmap(&u8g2, 118, 20, 1, 8, arrow_up);
+    }
+    if (_popupScrollOffset < maxScroll) {
+        u8g2_DrawBitmap(&u8g2, 118, 50, 1, 8, arrow_down);
+    }
+}
+
+void UIHandler::btnPopupMessage(UIButton btn) {
+    // Any button press dismisses the popup
+    if (btn != UI_BTN_NONE) {
+        if (_popupMsgIndex >= 0 && _popupMsgIndex < _msgCount) {
+            _msgSelected = _popupMsgIndex;
+            _state = UI_STATE_MARK_READ;
+            _confirmYes = true;
+        } else {
+            _state = UI_STATE_IDLE;
+        }
+    }
+}
+
+// ============================================================
+// Public API
+// ============================================================
+
+int UIHandler::getRedrawFlag() {
+    if (_state == UI_STATE_POPUP_MESSAGE) {
+        int maxScroll = _popupTotalLines > MESSAGE_VISIBLE_LINES
+                            ? _popupTotalLines - MESSAGE_VISIBLE_LINES
+                            : 0;
+        int64_t nowMs = esp_timer_get_time() / 1000;
+        if (_popupScrollOffset < maxScroll &&
+            nowMs - _popupLastScrollMs >= MESSAGE_SCROLL_INTERVAL_MS) {
+            _popupScrollOffset++;
+            _popupLastScrollMs = nowMs;
+            _redrawFlag++;
+        }
+    } else if (_state == UI_STATE_MESSAGE_DETAIL && !_msgDetailAutoScrollPaused) {
+        int maxScroll = _msgDetailTotalLines > MESSAGE_VISIBLE_LINES
+                            ? _msgDetailTotalLines - MESSAGE_VISIBLE_LINES
+                            : 0;
+        int64_t nowMs = esp_timer_get_time() / 1000;
+        if (!_msgDetailBackSelected && _msgDetailScroll < maxScroll &&
+            nowMs - _msgDetailLastScrollMs >= MESSAGE_SCROLL_INTERVAL_MS) {
+            _msgDetailScroll++;
+            _msgDetailLastScrollMs = nowMs;
+            _redrawFlag++;
+        }
+    }
+    int ret = _redrawFlag;
+    _redrawFlag = 0;
     return ret;
 }
 
-void UIHandler::upButton(void *arg) {
-    // code for up
-    _menu--;
-    if (_menu < 0) {
-        _menu = _menuAmount;
-    }
-    _redrawFlag++;
+uint8_t *UIHandler::getFramebuffer() {
+    return u8g2_GetBufferPtr(&u8g2);
 }
 
-void UIHandler::okButton(void *arg) {
-    // code for ok
-    sleepFlag = !sleepFlag;
-    _redrawFlag++;
-}
-
-void UIHandler::downButton(void *arg) {
-    // code for down
-    _menu++;
-    if (_menu > _menuAmount) {
-        _menu = 0;
-    }
-    _redrawFlag++;
+size_t UIHandler::getFramebufferSize() {
+    return (size_t)u8g2_GetBufferTileHeight(&u8g2) * u8g2_GetBufferTileWidth(&u8g2) * 8;
 }

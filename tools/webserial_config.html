@@ -1,0 +1,1587 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Waffle POCSAG - Configuration Tool</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #1a1a2e;
+            color: #e0e0e0;
+            min-height: 100vh;
+            padding: 20px;
+        }
+        .container { max-width: 900px; margin: 0 auto; }
+        h1 { color: #ffd700; margin-bottom: 4px; font-size: 1.8em; }
+        .subtitle { color: #888; margin-bottom: 24px; font-size: 0.9em; }
+        .card {
+            background: #16213e;
+            border: 1px solid #0f3460;
+            border-radius: 8px;
+            padding: 20px;
+            margin-bottom: 16px;
+        }
+        .card h2 {
+            color: #ffd700;
+            font-size: 1.1em;
+            margin-bottom: 12px;
+            border-bottom: 1px solid #0f3460;
+            padding-bottom: 8px;
+        }
+        .collapsible-card > summary {
+            color: #ffd700;
+            font-size: 1.1em;
+            font-weight: 700;
+            cursor: pointer;
+            user-select: none;
+            list-style-position: inside;
+            padding: 2px 0;
+        }
+        .collapsible-card > summary:hover { color: #ffed4e; }
+        .collapsible-card > summary::marker { color: #ffd700; }
+        .collapsible-card[open] > summary {
+            margin-bottom: 12px;
+            border-bottom: 1px solid #0f3460;
+            padding-bottom: 8px;
+        }
+        button {
+            background: #0f3460;
+            color: #ffd700;
+            border: 1px solid #ffd700;
+            padding: 10px 20px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 0.95em;
+            margin: 4px 4px 4px 0;
+            transition: all 0.2s;
+        }
+        button:hover:not(:disabled) { background: #ffd700; color: #1a1a2e; }
+        button:disabled { opacity: 0.4; cursor: not-allowed; }
+        button.primary { background: #ffd700; color: #1a1a2e; }
+        button.primary:hover:not(:disabled) { background: #ffed4e; }
+        button.danger { border-color: #e74c3c; color: #e74c3c; }
+        button.danger:hover:not(:disabled) { background: #e74c3c; color: #fff; }
+        input, select {
+            background: #0f3460;
+            color: #e0e0e0;
+            border: 1px solid #1a1a2e;
+            padding: 8px 12px;
+            border-radius: 4px;
+            font-size: 0.95em;
+            width: 100%;
+            margin: 4px 0;
+        }
+        input:focus, select:focus { outline: none; border-color: #ffd700; }
+        label { display: block; color: #aaa; font-size: 0.85em; margin-top: 8px; }
+        .row { display: flex; gap: 12px; }
+        .row > div { flex: 1; }
+        table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+        th, td { padding: 6px 8px; text-align: left; border-bottom: 1px solid #0f3460; font-size: 0.9em; }
+        th { color: #ffd700; font-weight: 600; }
+        td input { margin: 0; padding: 4px 8px; font-size: 0.85em; }
+        #status {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            z-index: 1000;
+            padding: 12px 20px;
+            border-radius: 8px;
+            font-size: 0.9em;
+            display: none;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+            max-width: 320px;
+            pointer-events: none;
+        }
+        #status.ok { display: block; background: #1e4d2b; color: #7ee2a8; border: 1px solid #7ee2a8; }
+        #status.err { display: block; background: #4d1e1e; color: #e27e7e; border: 1px solid #e27e7e; }
+        #log {
+            background: #0d1b2a;
+            border: 1px solid #0f3460;
+            border-radius: 4px;
+            padding: 12px;
+            font-family: 'Courier New', monospace;
+            font-size: 0.8em;
+            max-height: 400px;
+            overflow-y: auto;
+            white-space: pre-wrap;
+            word-break: break-all;
+            margin-top: 8px;
+        }
+        .badge {
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 10px;
+            font-size: 0.75em;
+            margin-left: 8px;
+        }
+        .badge.connected { background: #1e4d2b; color: #7ee2a8; }
+        .badge.disconnected { background: #4d1e1e; color: #e27e7e; }
+        .hidden { display: none; }
+
+        /* Tabs */
+        .tab-nav {
+            display: flex;
+            gap: 4px;
+            margin-bottom: 16px;
+            border-bottom: 2px solid #0f3460;
+            padding-bottom: 0;
+        }
+        .tab-btn {
+            background: transparent;
+            border: none;
+            border-bottom: 2px solid transparent;
+            color: #888;
+            padding: 10px 20px;
+            cursor: pointer;
+            font-size: 0.95em;
+            margin: 0;
+            border-radius: 0;
+            transition: all 0.2s;
+        }
+        .tab-btn:hover { color: #ffd700; background: transparent; }
+        .tab-btn.active {
+            color: #ffd700;
+            border-bottom-color: #ffd700;
+            background: transparent;
+        }
+        .tab-panel { display: none; }
+        .tab-panel.active { display: block; }
+
+        /* Reboot overlay */
+        #rebootOverlay {
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(26, 26, 46, 0.95);
+            z-index: 2000;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            flex-direction: column;
+            gap: 20px;
+        }
+        #rebootOverlay.active { display: flex; }
+        .spinner {
+            width: 48px; height: 48px;
+            border: 4px solid #0f3460;
+            border-top-color: #ffd700;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        #rebootMessage {
+            color: #ffd700;
+            font-size: 1.2em;
+            text-align: center;
+        }
+        #rebootSubmessage {
+            color: #888;
+            font-size: 0.9em;
+            text-align: center;
+        }
+
+        /* Screen mirroring */
+        .screen-container {
+            display: flex;
+            gap: 24px;
+            align-items: flex-start;
+            flex-wrap: wrap;
+        }
+        #screenCanvas {
+            background: #000;
+            border: 2px solid #0f3460;
+            border-radius: 4px;
+            image-rendering: pixelated;
+            width: 256px;
+            height: 128px;
+        }
+        .virtual-buttons {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            align-items: center;
+            padding-top: 8px;
+        }
+        .virtual-buttons button {
+            width: 80px;
+            height: 44px;
+            font-size: 1.2em;
+            margin: 0;
+        }
+        .virtual-buttons .btn-row {
+            display: flex;
+            gap: 8px;
+        }
+        .screen-controls {
+            margin-top: 12px;
+            display: flex;
+            gap: 8px;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+        .screen-controls label {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            margin: 0;
+            cursor: pointer;
+            color: #aaa;
+            font-size: 0.85em;
+        }
+        .screen-controls input[type="checkbox"] {
+            width: auto;
+            margin: 0;
+        }
+        #messageFeed {
+            background: #0d1b2a;
+            border: 1px solid #0f3460;
+            border-radius: 4px;
+            padding: 12px;
+            font-family: 'Courier New', monospace;
+            font-size: 0.85em;
+            max-height: 300px;
+            overflow-y: auto;
+            margin-top: 8px;
+        }
+        .msg-entry {
+            padding: 6px 0;
+            border-bottom: 1px solid #0f3460;
+        }
+        .msg-entry:last-child { border-bottom: none; }
+        .msg-entry.msg-unread { border-left: 3px solid #ffd700; padding-left: 8px; }
+        .msg-entry.msg-read { opacity: 0.6; }
+        .msg-unread-dot { color: #ffd700; font-size: 0.8em; }
+        .msg-ric { color: #ffd700; font-weight: bold; }
+        .msg-comment { color: #7ee2a8; font-size: 0.85em; }
+        .msg-rssi { color: #888; font-size: 0.8em; }
+        .msg-text { color: #e0e0e0; margin-top: 2px; }
+        .msg-time { color: #666; font-size: 0.75em; }
+        .logging-controls {
+            display: grid;
+            grid-template-columns: minmax(190px, 0.8fr) 2fr;
+            gap: 16px;
+            align-items: start;
+        }
+        .logging-verbosity {
+            background: #0d1b2a;
+            border: 1px solid #0f3460;
+            border-radius: 6px;
+            padding: 12px;
+        }
+        .logging-verbosity label {
+            margin-top: 0;
+            color: #e0e0e0;
+            font-size: 0.85em;
+            font-weight: 600;
+        }
+        .logging-verbosity select { margin: 8px 0 0; }
+        .logging-help {
+            color: #777;
+            font-size: 0.75em;
+            line-height: 1.45;
+            margin-top: 8px;
+        }
+        .logger-grid {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 8px;
+        }
+        .logger-toggle {
+            position: relative;
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            min-height: 50px;
+            margin: 0;
+            padding: 9px 10px;
+            background: #0d1b2a;
+            border: 1px solid #0f3460;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: border-color 0.2s, background 0.2s;
+        }
+        .logger-toggle:hover { border-color: #ffd700; background: #102442; }
+        .logger-toggle input {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            margin: 0;
+            padding: 0;
+            border: 0;
+            opacity: 0;
+        }
+        .logger-switch {
+            position: relative;
+            flex: 0 0 30px;
+            width: 30px;
+            height: 17px;
+            border-radius: 10px;
+            background: #3a3a4a;
+            transition: background 0.2s;
+        }
+        .logger-switch::after {
+            content: '';
+            position: absolute;
+            top: 2px;
+            left: 2px;
+            width: 13px;
+            height: 13px;
+            border-radius: 50%;
+            background: #888;
+            transition: transform 0.2s, background 0.2s;
+        }
+        .logger-toggle input:checked + .logger-switch { background: #ffd700; }
+        .logger-toggle input:checked + .logger-switch::after {
+            transform: translateX(13px);
+            background: #1a1a2e;
+        }
+        .logger-toggle input:focus-visible + .logger-switch {
+            outline: 2px solid #ffd700;
+            outline-offset: 2px;
+        }
+        .logger-name {
+            color: #888;
+            font-size: 0.8em;
+            font-weight: 600;
+            line-height: 1.25;
+        }
+        .logger-name small {
+            display: block;
+            color: #666;
+            font-size: 0.85em;
+            font-weight: 400;
+        }
+        .logger-toggle input:checked ~ .logger-name { color: #e0e0e0; }
+        .logging-footer {
+            color: #666;
+            font-size: 0.75em;
+            line-height: 1.45;
+            margin-top: 12px;
+        }
+        @media (max-width: 700px) {
+            .logging-controls { grid-template-columns: 1fr; }
+            .logger-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @media (max-width: 380px) {
+            .logger-grid { grid-template-columns: 1fr; }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🧇 Waffle POCSAG</h1>
+        <div class="subtitle">
+            Configuration Tool
+            <span id="connBadge" class="badge disconnected">Disconnected</span>
+        </div>
+
+        <div class="card">
+            <h2>Connection</h2>
+            <button id="btnConnect" class="primary">Connect Device</button>
+            <button id="btnDisconnect" disabled>Disconnect</button>
+        </div>
+
+        <div id="status"></div>
+
+        <!-- Reboot overlay -->
+        <div id="rebootOverlay">
+            <div class="spinner"></div>
+            <div id="rebootMessage">Waiting for device reboot...</div>
+            <div id="rebootSubmessage">The device is restarting. This usually takes 5-10 seconds.</div>
+            <button id="btnRebootClose" style="display:none; margin-top:16px; padding:8px 24px; font-size:14px; cursor:pointer;">Close</button>
+        </div>
+
+        <div id="configPanel" class="hidden">
+            <!-- Tab navigation -->
+            <div class="tab-nav">
+                <button class="tab-btn active" data-tab="live">📺 Live</button>
+                <button class="tab-btn" data-tab="settings">⚙️ Settings</button>
+                <button class="tab-btn" data-tab="console">🐛 Debug</button>
+            </div>
+
+            <!-- === LIVE TAB === -->
+            <div id="tab-live" class="tab-panel active">
+                <!-- Screen Mirroring -->
+                <div class="card">
+                    <h2>📺 Live Screen Mirror</h2>
+                    <div class="screen-container">
+                        <canvas id="screenCanvas" width="128" height="64"></canvas>
+                        <div class="virtual-buttons">
+                            <button id="vBtnUp" title="Up (send BTN_UP)">▲</button>
+                            <div class="btn-row">
+                                <button id="vBtnDown" title="Down (send BTN_DOWN)">▼</button>
+                                <button id="vBtnOk" title="OK (send BTN_OK)">●</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="screen-controls">
+                        <button id="btnCapture">Capture Screen</button>
+                        <button id="btnSplash">✨ Show Splash</button>
+                        <span style="color:#666;font-size:0.8em;margin-left:8px">⚡ Auto-updates on change (push)</span>
+                    </div>
+                </div>
+
+                <!-- Live Message Feed -->
+                <div class="card">
+                    <h2>📨 Live Message Feed</h2>
+                    <div class="screen-controls" style="margin-top:0;margin-bottom:8px">
+                        <button id="btnPollMessages">Refresh Messages</button>
+                        <span style="color:#666;font-size:0.8em;margin-left:8px">⚡ Auto-updates on new message (push)</span>
+                        <button id="btnClearFeed" class="danger" style="margin-left:auto">Clear Feed</button>
+                    </div>
+                    <div id="messageFeed">
+                        <span style="color:#666">No messages yet.</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- === SETTINGS TAB === -->
+            <div id="tab-settings" class="tab-panel">
+                <!-- Device Settings (auto-loaded on connect) -->
+                <div class="card">
+                    <h2>Device Settings <span style="color:#666;font-size:0.7em;font-weight:normal">— auto-loaded on connect</span></h2>
+                    <div class="row">
+                        <div>
+                            <label>Callsign</label>
+                            <input type="text" id="callsign" maxlength="31" placeholder="N0CALL">
+                        </div>
+                        <div>
+                            <label>XTIME Address (RIC)</label>
+                            <input type="number" id="xtimeAddress" placeholder="208">
+                        </div>
+                    </div>
+                    <div class="row">
+                        <div>
+                            <label>Frequency (MHz)</label>
+                            <input type="number" id="frequency" value="439.98750" min="137" max="960" step="0.00001">
+                        </div>
+                        <div>
+                            <label>Offset (MHz)</label>
+                            <input type="number" id="frequencyOffset" value="0.00350" min="-1" max="1" step="0.00001">
+                        </div>
+                    </div>
+                    <div>
+                        <label for="messageOrder">Stored message order</label>
+                        <select id="messageOrder">
+                            <option value="newest">Newest first</option>
+                            <option value="oldest">Oldest first</option>
+                        </select>
+                    </div>
+                    <label style="font-size:0.8em;color:#666;">
+                        Effective frequency = frequency + offset. Use a range supported by your radio
+                        (SX1278: 137–525 MHz; SX1262: 150–960 MHz). Reboot after writing to apply.
+                    </label>
+                </div>
+
+                <!-- WiFi / DAPNET Handover -->
+                <details class="card collapsible-card" id="wifiHandoverCard">
+                    <summary>📡 WiFi / DAPNET</summary>
+                    <div class="row" style="align-items:center;">
+                        <div>
+                            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                                <input type="checkbox" id="wifiEnabled"> Enable WiFi handover
+                            </label>
+                        </div>
+                        <div>
+                            <label>Check interval (min)</label>
+                            <input type="number" id="wifiInterval" value="5" min="1" max="1440" style="width:80px;">
+                        </div>
+                        <div>
+                            <label>Timezone (UTC +/- hours)</label>
+                            <input type="number" id="timezoneOffset" value="0" min="-12" max="14" step="1" style="width:90px;">
+                        </div>
+                    </div>
+                    <div class="row" style="margin-top:8px;">
+                        <div>
+                            <label>DAPNET Username (callsign)</label>
+                            <input type="text" id="dapnetUser" maxlength="31" placeholder="on4pfd" autocomplete="off">
+                        </div>
+                        <div>
+                            <label>DAPNET Password</label>
+                            <input type="password" id="dapnetPass" maxlength="63" placeholder="••••••••" autocomplete="new-password">
+                        </div>
+                    </div>
+                    <h3 style="margin-top:16px;font-size:0.9em;">DAPNET Bridge Push Receiver</h3>
+                    <div class="row" style="align-items:center;">
+                        <div>
+                            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                                <input type="checkbox" id="pushEnabled" style="width:auto;margin:0;"> Enable bridge pushes
+                            </label>
+                        </div>
+                        <div>
+                            <label for="pushToken">Optional X-Api-Key token</label>
+                            <input type="password" id="pushToken" maxlength="64" placeholder="Shared with the bridge" autocomplete="new-password">
+                        </div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                        <button id="btnPushStatus" type="button">Check Push Status</button>
+                        <span id="pushStatus" style="color:#888;font-size:0.8em;">Disabled</span>
+                    </div>
+                    <label style="font-size:0.8em;color:#666;">
+                        When enabled, Waffle keeps a known WiFi network connected with modem sleep and accepts
+                        bridge webhooks at http://&lt;device-ip&gt;/page. Use the same optional token as X-Api-Key
+                        in the bridge subscriber. Write to Device to apply these settings.
+                    </label>
+                    <h3 style="margin-top:16px;font-size:0.9em;">Known WiFi Networks (up to 32)</h3>
+                    <table>
+                        <thead>
+                            <tr><th>#</th><th>SSID</th><th>Password</th></tr>
+                        </thead>
+                        <tbody id="wifiTable"></tbody>
+                    </table>
+                    <label style="margin-top:8px;font-size:0.8em;color:#666;">
+                        When enabled without bridge pushes, the pager periodically scans for these networks. If one is found,
+                        it connects, syncs time over NTP, fetches missed DAPNET messages via the API, then disconnects.
+                        Bridge push mode keeps the connection alive instead. The timezone is a fixed UTC offset in hours;
+                        daylight saving time is not automatic. DAPNET 401 means check the credentials; 403 means the
+                        account lacks read permission for /api/calls.
+                    </label>
+                </details>
+
+                <!-- POCSAG Addresses -->
+                <details class="card collapsible-card" id="pocsagAddressesCard">
+                    <summary>POCSAG Addresses (RICs)</summary>
+                    <table>
+                        <thead>
+                            <tr><th>#</th><th>Address</th><th>On</th><th>Notify</th><th>Vib</th><th>Buzz</th><th>Flash</th><th>Comment</th></tr>
+                        </thead>
+                        <tbody id="addressTable"></tbody>
+                    </table>
+                    <label id="ricRangeWarning" style="display:none; margin-top:8px; color:#ffb020;"></label>
+                    <label style="margin-top:8px">On=store messages · Notify=popup alert · Vib/Buzz/Flash=notification methods (active when Notify is on)</label>
+                </details>
+
+                <!-- Actions -->
+                <div class="card">
+                    <h2>Actions</h2>
+                    <button id="btnGetConfig">Read from Device</button>
+                    <button id="btnSetConfig" class="primary">Write to Device</button>
+                    <div id="configProgress" style="display:none; margin-top:8px;">
+                        <div style="background:#0f3460; border-radius:4px; height:20px; overflow:hidden;">
+                            <div id="configProgressBar" style="background:#ffd700; height:100%; width:0%; transition:width 0.2s;"></div>
+                        </div>
+                        <div id="configProgressText" style="font-size:0.85em; color:#aaa; margin-top:4px;"></div>
+                    </div>
+                    <button id="btnGetMessages">Read All Messages</button>
+                    <button id="btnSpiffsLs">List SPIFFS Files</button>
+                    <button id="btnClearMessages" class="danger">Clear Messages</button>
+                    <button id="btnReboot" class="danger">Reboot Device</button>
+                    <div id="fileList" style="margin-top:8px;font-family:monospace;font-size:0.85em;color:#aaa;white-space:pre-wrap"></div>
+                </div>
+            </div>
+
+            <!-- === CONSOLE TAB === -->
+            <div id="tab-console" class="tab-panel">
+                <div class="card">
+                    <h2>📡 Message Simulator</h2>
+                    <p style="color:#aaa; font-size:0.85em; margin-bottom:12px;">
+                        Inject a fake POCSAG message through the same code path as radio reception.
+                        Tests RIC matching, storage, notifications, and popup — no radio needed.
+                    </p>
+                    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:flex-end;">
+                        <div>
+                            <label style="font-size:0.8em; color:#aaa;">RIC Address</label><br>
+                            <input type="number" id="simRic" value="6205009" style="width:120px;">
+                        </div>
+                        <div>
+                            <label style="font-size:0.8em; color:#aaa;">RSSI (dBm)</label><br>
+                            <input type="number" id="simRssi" value="-69" style="width:80px;">
+                        </div>
+                        <div style="flex:1; min-width:200px;">
+                            <label style="font-size:0.8em; color:#aaa;">Message Text</label><br>
+                            <input type="text" id="simText" value="Hello from simulator!" style="width:100%;" maxlength="200">
+                        </div>
+                        <button id="btnSimMsg" class="primary">▶ Simulate</button>
+                    </div>
+                    <div style="margin-top:8px; font-size:0.8em; color:#666;">
+                        Tip: configure the RIC in Settings first, enable Notify + Buzzer/Flash to test alerts.
+                    </div>
+                </div>
+
+                <div class="card">
+                    <h2>Console <button id="btnClearLog" style="float:right; font-size:0.7em; padding:2px 10px;">Clear</button></h2>
+                    <div id="log"></div>
+                    <div style="color:#666; font-size:0.75em; margin-top:6px;">Log persists across disconnects and page reloads (saved in browser).</div>
+                </div>
+
+                <div class="card">
+                    <h2>📋 Logging</h2>
+                    <div class="logging-controls">
+                        <div class="logging-verbosity">
+                            <label for="debugVerbose">Received RIC logging</label>
+                            <select id="debugVerbose">
+                                <option value="0">Off</option>
+                                <option value="1" selected>RIC only</option>
+                                <option value="2">RIC + message</option>
+                            </select>
+                            <div class="logging-help">Controls decoded RIC and message detail, independently of the firmware loggers.</div>
+                        </div>
+                        <div class="logger-grid">
+                            <label class="logger-toggle">
+                                <input type="checkbox" id="logSystem" checked>
+                                <span class="logger-switch" aria-hidden="true"></span>
+                                <span class="logger-name">ESP-IDF<small>System</small></span>
+                            </label>
+                            <label class="logger-toggle">
+                                <input type="checkbox" id="logMain" checked>
+                                <span class="logger-switch" aria-hidden="true"></span>
+                                <span class="logger-name">Main<small>Firmware</small></span>
+                            </label>
+                            <label class="logger-toggle">
+                                <input type="checkbox" id="logRadio" checked>
+                                <span class="logger-switch" aria-hidden="true"></span>
+                                <span class="logger-name">Radio<small>POCSAG</small></span>
+                            </label>
+                            <label class="logger-toggle">
+                                <input type="checkbox" id="logWifi" checked>
+                                <span class="logger-switch" aria-hidden="true"></span>
+                                <span class="logger-name">WiFi<small>DAPNET</small></span>
+                            </label>
+                            <label class="logger-toggle">
+                                <input type="checkbox" id="logSpiffs" checked>
+                                <span class="logger-switch" aria-hidden="true"></span>
+                                <span class="logger-name">SPIFFS<small>Storage</small></span>
+                            </label>
+                            <label class="logger-toggle">
+                                <input type="checkbox" id="logUi" checked>
+                                <span class="logger-switch" aria-hidden="true"></span>
+                                <span class="logger-name">UI<small>Display</small></span>
+                            </label>
+                            <label class="logger-toggle">
+                                <input type="checkbox" id="logLed" checked>
+                                <span class="logger-switch" aria-hidden="true"></span>
+                                <span class="logger-name">LED<small>Notifications</small></span>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="logging-footer">Changes apply immediately and are saved to the device. RIC logging and firmware logger switches are independent.</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let port = null;
+        let reader = null;
+        let writer = null;
+        let readBuffer = '';
+        let screenCaptureActive = false;
+        let screenHexLines = [];
+        let messagePollActive = false;
+        let messageNewestFirst = true;
+        let filesPollActive = false;
+        let seenMessages = new Set();
+        let disconnecting = false;
+        let rebooting = false;
+
+        const $ = id => document.getElementById(id);
+        const SCREEN_W = 128;
+        const SCREEN_H = 64;
+        const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+        // ANSI escape code → HTML color mapping (ESP-IDF standard colors)
+        const ANSI_COLORS = {
+            '30': '#000000', '31': '#ff5555', '32': '#55ff55', '33': '#ffff55',
+            '34': '#5555ff', '35': '#ff55ff', '36': '#55ffff', '37': '#ffffff',
+            '90': '#555555', '91': '#ff5555', '92': '#55ff55', '93': '#ffff55',
+            '94': '#5555ff', '95': '#ff55ff', '96': '#55ffff', '97': '#ffffff',
+        };
+
+        // Convert ANSI escape sequences to HTML spans.
+        // Handles: \x1b[0;32m (green), \x1b[1;31m (bold red), \x1b[0m (reset)
+        function ansiToHtml(text) {
+            // First escape HTML entities
+            let html = text.replace(/[&<>"']/g, c => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            }[c]));
+
+            // Replace ANSI codes with span tags
+            let result = '';
+            let currentColor = null;
+            let currentBold = false;
+            const regex = /\x1b\[([0-9;]*)m/g;
+            let lastIndex = 0;
+            let match;
+
+            while ((match = regex.exec(html)) !== null) {
+                // Add text before this escape code
+                const before = html.substring(lastIndex, match.index);
+                if (before) {
+                    result += wrapAnsi(before, currentColor, currentBold);
+                }
+
+                // Parse the escape code — process EACH code individually.
+                // '0' resets, others set attributes. This handles \x1b[0;32m
+                // (reset+green) and \x1b[1;31m (bold+red) correctly.
+                const codes = match[1].split(';').filter(c => c !== '');
+                for (const code of codes) {
+                    if (code === '0') { currentColor = null; currentBold = false; }
+                    else if (code === '1') currentBold = true;
+                    else if (code === '22') currentBold = false;
+                    else if (code === '39') currentColor = null;
+                    else if (ANSI_COLORS[code]) currentColor = ANSI_COLORS[code];
+                }
+                lastIndex = regex.lastIndex;
+            }
+
+            // Add remaining text
+            const remaining = html.substring(lastIndex);
+            if (remaining) {
+                result += wrapAnsi(remaining, currentColor, currentBold);
+            }
+
+            return result;
+        }
+
+        function wrapAnsi(text, color, bold) {
+            if (!color && !bold) return text;
+            const styles = [];
+            if (color) styles.push(`color:${color}`);
+            if (bold) styles.push('font-weight:bold');
+            return `<span style="${styles.join(';')}">${text}</span>`;
+        }
+
+        const LOG_STORAGE_KEY = 'waffle_console_log';
+        const LOG_MAX_LINES = 1000;
+        let logLineCount = 0;
+
+        function formatLogTimestamp(epochMs) {
+            const date = new Date(epochMs);
+            if (Number.isNaN(date.getTime())) return '';
+            const pad = (value, width = 2) => String(value).padStart(width, '0');
+            return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`;
+        }
+
+        function logEntryToHtml(entry) {
+            const msg = typeof entry === 'string' ? entry :
+                (entry && typeof entry.m === 'string' ? entry.m : '');
+            const epochMs = entry && typeof entry === 'object' ? Number(entry.t) : NaN;
+            const timestamp = formatLogTimestamp(epochMs);
+            const prefix = timestamp ? `<span style="color:#666">[${timestamp}]</span> ` : '';
+            return prefix + ansiToHtml(msg) + '\n';
+        }
+
+        function log(msg) {
+            const entry = {t: Date.now(), m: String(msg)};
+            const el = $('log');
+            const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 10;
+            el.insertAdjacentHTML('beforeend', logEntryToHtml(entry));
+            if (atBottom) el.scrollTop = el.scrollHeight;
+
+            try {
+                let lines = JSON.parse(localStorage.getItem(LOG_STORAGE_KEY) || '[]');
+                lines.push(entry);
+                if (lines.length > LOG_MAX_LINES) lines = lines.slice(-LOG_MAX_LINES);
+                localStorage.setItem(LOG_STORAGE_KEY, JSON.stringify(lines));
+                logLineCount = lines.length;
+            } catch (e) { /* storage full or unavailable — non-fatal */ }
+        }
+
+        function restoreLog() {
+            try {
+                const lines = JSON.parse(localStorage.getItem(LOG_STORAGE_KEY) || '[]');
+                const el = $('log');
+                el.innerHTML = '';
+                for (const entry of lines) {
+                    el.insertAdjacentHTML('beforeend', logEntryToHtml(entry));
+                }
+                logLineCount = lines.length;
+                el.scrollTop = el.scrollHeight;
+                if (lines.length > 0) {
+                    el.insertAdjacentHTML('beforeend', logEntryToHtml({
+                        t: Date.now(),
+                        m: '--- log restored from previous session ---'
+                    }));
+                }
+            } catch (e) { /* ignore corrupt storage */ }
+        }
+
+        function clearLog() {
+            localStorage.removeItem(LOG_STORAGE_KEY);
+            logLineCount = 0;
+            $('log').innerHTML = '';
+        }
+
+        function showStatus(msg, isError) {
+            const el = $('status');
+            el.textContent = msg;
+            el.className = isError ? 'err' : 'ok';
+            setTimeout(() => { el.style.display = 'none'; }, 5000);
+            el.style.display = 'block';
+        }
+
+        function updateConnBadge(connected) {
+            const badge = $('connBadge');
+            badge.textContent = connected ? 'Connected' : 'Disconnected';
+            badge.className = 'badge ' + (connected ? 'connected' : 'disconnected');
+            $('btnConnect').disabled = connected;
+            $('btnDisconnect').disabled = !connected;
+            $('configPanel').classList.toggle('hidden', !connected);
+        }
+
+        // === Screen Canvas Rendering ===
+        // u8g2 buffer layout for 128x64: 16 tiles wide × 8 tiles tall,
+        // each tile is 8 bytes (8×8 pixels, column-major, LSB=top)
+        function renderScreen(hexData) {
+            const canvas = $('screenCanvas');
+            const ctx = canvas.getContext('2d');
+            const imgData = ctx.createImageData(SCREEN_W, SCREEN_H);
+            const bytes = hexToBytes(hexData);
+
+            for (let y = 0; y < SCREEN_H; y++) {
+                for (let x = 0; x < SCREEN_W; x++) {
+                    const tileX = Math.floor(x / 8);
+                    const tileY = Math.floor(y / 8);
+                    const byteInTile = x % 8;
+                    const bitInByte = y % 8;
+                    const bufIdx = (tileY * 16 + tileX) * 8 + byteInTile;
+                    const pixelOn = bytes[bufIdx] && (bytes[bufIdx] & (1 << bitInByte));
+                    const idx = (y * SCREEN_W + x) * 4;
+                    const val = pixelOn ? 255 : 0;
+                    imgData.data[idx] = val;
+                    imgData.data[idx + 1] = val;
+                    imgData.data[idx + 2] = val;
+                    imgData.data[idx + 3] = 255;
+                }
+            }
+            ctx.putImageData(imgData, 0, 0);
+        }
+
+        function hexToBytes(hex) {
+            const bytes = new Uint8Array(hex.length / 2);
+            for (let i = 0; i < bytes.length; i++) {
+                bytes[i] = parseInt(hex.substr(i * 2, 2), 16);
+            }
+            return bytes;
+        }
+
+        function clearScreen() {
+            const canvas = $('screenCanvas');
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, SCREEN_W, SCREEN_H);
+        }
+
+        // === Message Feed ===
+        function addMessageToFeed(ric, text, rssi, comment, isRead, timestamp = 0) {
+            const feed = $('messageFeed');
+            const placeholder = feed.querySelector(':scope > span');
+            if (placeholder) feed.innerHTML = '';
+
+            const key = ric + '|' + timestamp + '|' + text;
+            if (seenMessages.has(key)) return;
+            seenMessages.add(key);
+
+            const entry = document.createElement('div');
+            entry.className = 'msg-entry' + (isRead ? ' msg-read' : ' msg-unread');
+            const time = timestamp > 0 ? new Date(timestamp * 1000).toLocaleString() : 'Time unknown';
+            const commentHtml = comment ? ` <span class="msg-comment">[${escapeHtml(comment)}]</span>` : '';
+            const unreadDot = isRead ? '' : ' <span class="msg-unread-dot">●</span>';
+            entry.innerHTML = `
+                <span class="msg-ric">RIC ${ric}</span>${unreadDot}${commentHtml}
+                <span class="msg-rssi">${rssi !== '?' ? ' RSSI ' + rssi + 'dBm' : ''}</span>
+                <span class="msg-time"> ${time}</span>
+                <div class="msg-text">${escapeHtml(text)}</div>
+            `;
+            if (messageNewestFirst) {
+                feed.prepend(entry);
+            } else {
+                feed.append(entry);
+            }
+        }
+
+        function escapeHtml(str) {
+            return str.replace(/[&<>"']/g, c => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            }[c]));
+        }
+
+        function clearFeed() {
+            seenMessages.clear();
+            $('messageFeed').innerHTML = '<span style="color:#666">Feed cleared. Waiting for messages...</span>';
+        }
+
+        // === Push-based updates (no polling needed) ===
+        // Device sends EVT:SCREEN on redraw and EVT:MSG on new message.
+        // Manual capture/poll buttons remain for on-demand refresh.
+
+        // === Build address table ===
+        const MAX_RICS = 32;
+        const POCSAG_MAX_RIC = 2097151;
+        const MAX_WIFI_NETWORKS = 32;
+
+        function buildWiFiTable() {
+            const tbody = $('wifiTable');
+            tbody.innerHTML = '';
+            for (let i = 0; i < MAX_WIFI_NETWORKS; i++) {
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td>${i}</td>
+                    <td><input type="text" id="wifi_${i}_ssid" maxlength="31" placeholder="SSID" autocomplete="off"></td>
+                    <td><input type="password" id="wifi_${i}_pass" maxlength="63" placeholder="Password" autocomplete="new-password"></td>
+                `;
+                tbody.appendChild(tr);
+            }
+        }
+
+        function getWiFiNetworksFromTable() {
+            const nets = [];
+            for (let i = 0; i < MAX_WIFI_NETWORKS; i++) {
+                nets.push({
+                    ssid: $(`wifi_${i}_ssid`).value || '',
+                    pass: $(`wifi_${i}_pass`).value || ''
+                });
+            }
+            return nets;
+        }
+
+        function setWiFiNetworksToTable(nets) {
+            for (let i = 0; i < MAX_WIFI_NETWORKS; i++) {
+                if (nets && nets[i]) {
+                    $(`wifi_${i}_ssid`).value = nets[i].ssid || '';
+                    $(`wifi_${i}_pass`).value = nets[i].pass || '';
+                } else {
+                    $(`wifi_${i}_ssid`).value = '';
+                    $(`wifi_${i}_pass`).value = '';
+                }
+            }
+        }
+
+        function buildAddressTable() {
+            const tbody = $('addressTable');
+            tbody.innerHTML = '';
+            for (let i = 0; i < MAX_RICS; i++) {
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td>${i}</td>
+                    <td><input type="number" id="addr_${i}_a" value="-1" min="-1" max="${POCSAG_MAX_RIC}" style="width:80px"></td>
+                    <td><input type="checkbox" id="addr_${i}_en"></td>
+                    <td><input type="checkbox" id="addr_${i}_no"></td>
+                    <td><input type="checkbox" id="addr_${i}_vi"></td>
+                    <td><input type="checkbox" id="addr_${i}_bu"></td>
+                    <td><input type="checkbox" id="addr_${i}_fl"></td>
+                    <td><input type="text" id="addr_${i}_c" maxlength="31" placeholder="Comment"></td>
+                `;
+                tbody.appendChild(tr);
+                $(`addr_${i}_a`).addEventListener('input', validateRicRange);
+            }
+            validateRicRange();
+        }
+
+        function getInvalidRicSlots() {
+            const invalid = [];
+            for (let i = 0; i < MAX_RICS; i++) {
+                const raw = $(`addr_${i}_a`).value.trim();
+                if (raw === '') continue;
+                const value = Number(raw);
+                if (value !== -1 && (!Number.isInteger(value) || value < 0 || value > POCSAG_MAX_RIC)) {
+                    invalid.push(i);
+                }
+            }
+            return invalid;
+        }
+
+        function validateRicRange() {
+            const invalid = getInvalidRicSlots();
+            const warning = $('ricRangeWarning');
+            warning.style.display = invalid.length ? 'block' : 'none';
+            warning.textContent = invalid.length
+                ? `RIC slot(s) ${invalid.join(', ')} outside the 21-bit POCSAG RF range 0–${POCSAG_MAX_RIC}. Values are preserved, but they cannot match over-the-air messages.`
+                : '';
+            return invalid;
+        }
+
+        function getAddressesFromTable() {
+            const addrs = [];
+            for (let i = 0; i < MAX_RICS; i++) {
+                const value = parseInt($(`addr_${i}_a`).value);
+                addrs.push({
+                    a: Number.isFinite(value) ? value : -1,
+                    en: $(`addr_${i}_en`).checked ? 1 : 0,
+                    no: $(`addr_${i}_no`).checked ? 1 : 0,
+                    vi: $(`addr_${i}_vi`).checked ? 1 : 0,
+                    bu: $(`addr_${i}_bu`).checked ? 1 : 0,
+                    fl: $(`addr_${i}_fl`).checked ? 1 : 0,
+                    c: $(`addr_${i}_c`).value || ''
+                });
+            }
+            return addrs;
+        }
+
+        function setAddressesToTable(addrs) {
+            for (let i = 0; i < MAX_RICS; i++) {
+                if (addrs && addrs[i]) {
+                    const entry = addrs[i];
+                    if (Array.isArray(entry)) {
+                        // Legacy format: [address, priority, comment]
+                        const addr = entry[0];
+                        const prio = entry[1];
+                        $(`addr_${i}_a`).value = addr;
+                        $(`addr_${i}_en`).checked = addr !== -1;
+                        $(`addr_${i}_no`).checked = prio === 1;
+                        $(`addr_${i}_vi`).checked = false;
+                        $(`addr_${i}_bu`).checked = prio === 1;
+                        $(`addr_${i}_fl`).checked = prio === 1;
+                        $(`addr_${i}_c`).value = entry[2] || '';
+                    } else {
+                        // New object format: {a, en, no, vi, bu, fl, c}
+                        $(`addr_${i}_a`).value = entry.a !== undefined ? entry.a : -1;
+                        $(`addr_${i}_en`).checked = !!entry.en;
+                        $(`addr_${i}_no`).checked = !!entry.no;
+                        $(`addr_${i}_vi`).checked = !!entry.vi;
+                        $(`addr_${i}_bu`).checked = !!entry.bu;
+                        $(`addr_${i}_fl`).checked = !!entry.fl;
+                        $(`addr_${i}_c`).value = entry.c || '';
+                    }
+                } else {
+                    $(`addr_${i}_a`).value = -1;
+                    $(`addr_${i}_en`).checked = false;
+                    $(`addr_${i}_no`).checked = false;
+                    $(`addr_${i}_vi`).checked = false;
+                    $(`addr_${i}_bu`).checked = false;
+                    $(`addr_${i}_fl`).checked = false;
+                    $(`addr_${i}_c`).value = '';
+                }
+            }
+            validateRicRange();
+        }
+
+        // === Serial connection ===
+        async function connect() {
+            try {
+                port = await navigator.serial.requestPort();
+                await port.open({ baudRate: 115200 });
+                // Clear any stale reboot state from a previous session
+                rebooting = false;
+                $('rebootOverlay').classList.remove('active');
+                updateConnBadge(true);
+                showStatus('Connected to device', false);
+                log('Serial connection opened at 115200 baud');
+                startReading();
+                // Auto-load config, screen, and messages on connect.
+                // Screen capture is retried since display may not be ready yet.
+                setTimeout(() => {
+                    sendCommand('CONFIG_GET');
+                    sendCommand('MSG_GET');
+                    sendCommand('SCREEN_CAPTURE');
+                    // Retry screen capture in case display wasn't ready yet
+                    setTimeout(() => sendCommand('SCREEN_CAPTURE'), 2000);
+                    setTimeout(() => sendCommand('SCREEN_CAPTURE'), 5000);
+                }, 1500);
+            } catch (e) {
+                showStatus('Connection failed: ' + e.message, true);
+                log('ERROR: ' + e.message);
+            }
+        }
+
+        async function disconnect() {
+            if (disconnecting) return;
+            disconnecting = true;
+
+            rebooting = false;
+            $('rebootOverlay').classList.remove('active');
+
+            // Cancel the pending read — this causes reader.read() to return
+            // done:true or throw, which exits the startReading() loop.
+            if (reader) {
+                try { await reader.cancel(); } catch (e) { /* already closed */ }
+            }
+
+            // Give startReading()'s finally block time to releaseLock()
+            await new Promise(r => setTimeout(r, 150));
+
+            if (port) {
+                try { await port.close(); } catch (e) { log('Close error: ' + e.message); }
+                port = null;
+            }
+            reader = null;
+            disconnecting = false;
+            updateConnBadge(false);
+            log('Disconnected');
+        }
+
+        async function startReading() {
+            while (port && port.readable && !disconnecting) {
+                let localReader;
+                let readFailed = false;
+                let streamDone = false;
+                try {
+                    localReader = port.readable.getReader();
+                    reader = localReader;
+                    while (true) {
+                        const { value, done } = await localReader.read();
+                        if (done) { streamDone = true; break; }
+                        if (value) {
+                            readBuffer += new TextDecoder().decode(value);
+                            processBuffer();
+                        }
+                    }
+                } catch (e) {
+                    readFailed = true;
+                    if (!disconnecting) log('Read error: ' + e.name + ': ' + e.message);
+                } finally {
+                    try { if (localReader) localReader.releaseLock(); } catch (e) { /* already released */ }
+                    if (reader === localReader) reader = null;
+                }
+                // Exit outer loop on read error OR unexpected stream end.
+                // Some browsers return { done: true } instead of throwing
+                // when a USB device disconnects.
+                if (readFailed || (streamDone && !disconnecting)) {
+                    log(`Read loop exiting (readFailed=${readFailed}, streamDone=${streamDone})`);
+                    break;
+                }
+            }
+            // Loop exited — handle disconnection
+            if (!disconnecting && port) {
+                port = null;
+                updateConnBadge(false);
+                if (rebooting) {
+                    // Expected during reboot — update overlay to tell user to reconnect
+                    $('rebootMessage').textContent = 'Device rebooted';
+                    $('rebootSubmessage').textContent = 'Click Connect to reconnect to the device.';
+                    const spinner = $('rebootOverlay').querySelector('.spinner');
+                    if (spinner) spinner.style.display = 'none';
+                    $('btnRebootClose').style.display = '';
+                    log('Device disconnected (rebooting)');
+                } else {
+                    // Unexpected drop — usually a brownout, watchdog reset,
+                    // or cable pull. The USB device re-enumerates, so the
+                    // user must click Connect and re-select the port.
+                    showStatus('Connection lost — device may have reset (brownout/watchdog?). Click Connect to reconnect.', true);
+                    log('!!! Connection lost unexpectedly — device likely reset (brownout or watchdog).');
+                    log('!!! Scroll up in this console for the log leading up to the reset.');
+                    log('!!! Click Connect to reconnect (re-select the serial port).');
+                    // Surface the Debug tab so the user sees the log immediately
+                    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+                    document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+                    const dbgBtn = document.querySelector('.tab-btn[data-tab="console"]');
+                    const dbgPanel = $('tab-console');
+                    if (dbgBtn) dbgBtn.classList.add('active');
+                    if (dbgPanel) dbgPanel.classList.add('active');
+                }
+            } else if (!disconnecting && !port) {
+                log('Read loop exited but port was already null');
+            }
+        }
+
+        function processBuffer() {
+            let idx;
+            while ((idx = readBuffer.indexOf('\n')) >= 0) {
+                const line = readBuffer.substring(0, idx).trim();
+                readBuffer = readBuffer.substring(idx + 1);
+                if (line) handleLine(line);
+            }
+        }
+
+        function handleLine(line) {
+            if (line === 'EVT:SCREEN') {
+                // Device pushed a screen update — capture immediately
+                sendCommand('SCREEN_CAPTURE');
+            } else if (line.startsWith('EVT:MSG2,')) {
+                const parts = line.substring(9).split(',');
+                if (parts.length >= 5) {
+                    const ric = parts[0];
+                    const rssi = parts[1];
+                    const comment = parts[2];
+                    const timestamp = parseInt(parts[3]) || 0;
+                    const text = parts.slice(4).join(',');
+                    addMessageToFeed(ric, text, rssi, comment, false, timestamp);
+                }
+            } else if (line.startsWith('EVT:MSG,')) {
+                // Backward compat: EVT:MSG,<ric>,<rssi>,<comment>,<text>
+                const parts = line.substring(8).split(',');
+                const timestamp = Math.floor(Date.now() / 1000);
+                if (parts.length >= 4) {
+                    const ric = parts[0];
+                    const rssi = parts[1];
+                    const comment = parts[2];
+                    const text = parts.slice(3).join(',');
+                    addMessageToFeed(ric, text, rssi, comment, false, timestamp);
+                } else if (parts.length >= 3) {
+                    const ric = parts[0];
+                    const rssi = parts[1];
+                    const text = parts.slice(2).join(',');
+                    addMessageToFeed(ric, text, rssi, '', false, timestamp);
+                }
+            } else if (line === 'SCREEN_BEGIN') {
+                screenCaptureActive = true;
+                screenHexLines = [];
+            } else if (line === 'SCREEN_END') {
+                screenCaptureActive = false;
+                const hex = screenHexLines.join('');
+                if (hex.length >= SCREEN_W * SCREEN_H / 8 * 2) {
+                    renderScreen(hex);
+                }
+            } else if (screenCaptureActive) {
+                // Hex data line during screen capture
+                if (/^[0-9A-Fa-f]+$/.test(line)) {
+                    screenHexLines.push(line);
+                }
+            } else if (line.startsWith('CONFIG:')) {
+                try {
+                    const config = JSON.parse(line.substring(7));
+                    $('callsign').value = config.CALLSIGN || '';
+                    $('xtimeAddress').value = config.XTIME_ADDRESS || 208;
+                    $('frequency').value = config.FREQUENCY ?? 439.98750;
+                    $('frequencyOffset').value = config.OFFSET ?? 0.00350;
+                    messageNewestFirst = config.MSG_NEWEST_FIRST !== false;
+                    $('messageOrder').value = messageNewestFirst ? 'newest' : 'oldest';
+                    $('debugVerbose').value = String([0, 1, 2].includes(config.DEBUG_VERBOSE) ? config.DEBUG_VERBOSE : 1);
+                    const loggers = config.LOGGERS || {};
+                    $('logSystem').checked = loggers.SYSTEM !== false;
+                    $('logMain').checked = loggers.MAIN !== false;
+                    $('logRadio').checked = loggers.RADIO !== false;
+                    $('logWifi').checked = loggers.WIFI !== false;
+                    $('logSpiffs').checked = loggers.SPIFFS !== false;
+                    $('logUi').checked = loggers.UI !== false;
+                    $('logLed').checked = loggers.LED !== false;
+                    setAddressesToTable(config.ADDRESSES);
+                    $('wifiEnabled').checked = !!config.WIFI_ENABLED;
+                    $('wifiInterval').value = config.WIFI_CHECK_INTERVAL_MIN || 5;
+                    $('timezoneOffset').value = config.TIMEZONE_OFFSET_H ?? 0;
+                    $('dapnetUser').value = config.DAPNET_USER || '';
+                    $('dapnetPass').value = config.DAPNET_PASS || '';
+                    $('pushEnabled').checked = !!config.PUSH_ENABLED;
+                    $('pushToken').value = config.PUSH_TOKEN || '';
+                    $('pushStatus').textContent = config.PUSH_ENABLED ? 'Enabled; check status' : 'Disabled';
+                    $('pushStatus').style.color = '#888';
+                    setWiFiNetworksToTable(config.WIFI_NETWORKS || []);
+                    log('Config received from device');
+                    showStatus('Configuration loaded', false);
+                } catch (e) {
+                    log('Failed to parse config: ' + e.message);
+                }
+            } else if (line === 'MSGS_BEGIN') {
+                // Fresh message dump from device — clear feed and dedup set
+                // so "Refresh Messages" always shows current CSV contents
+                messagePollActive = true;
+                seenMessages.clear();
+                $('messageFeed').innerHTML = '';
+            } else if (line === 'MSGS_END') {
+                messagePollActive = false;
+            } else if (line === 'FILES_BEGIN') {
+                filesPollActive = true;
+                $('fileList').textContent = '';
+            } else if (line === 'FILES_END') {
+                filesPollActive = false;
+            } else if (filesPollActive) {
+                // File listing line: "filename size bytes"
+                const current = $('fileList').textContent;
+                $('fileList').textContent = current + line + '\n';
+            } else if (messagePollActive) {
+                const parts = line.split(',');
+                if (parts.length >= 3) {
+                    const isV2 = parts[0] === '2' && parts.length >= 6;
+                    const isV1 = (parts[0] === '0' || parts[0] === '1') && parts.length >= 4;
+                    if (isV2) {
+                        const isRead = parts[1] === '1';
+                        const ric = parts[2];
+                        const rssi = parts[3];
+                        const timestamp = parseInt(parts[4]) || 0;
+                        const text = parts.slice(5).join(',');
+                        addMessageToFeed(ric, text, rssi, '', isRead, timestamp);
+                    } else if (isV1) {
+                        const isRead = parts[0] === '1';
+                        const ric = parts[1];
+                        const rssi = parts[2];
+                        const text = parts.slice(3).join(',');
+                        addMessageToFeed(ric, text, rssi, '', isRead, 0);
+                    } else {
+                        // Legacy: address,message,rssi — trim quotes/spaces from text
+                        const ric = parts[0].trim();
+                        const rssi = parts.length >= 3 ? parts[2].trim() : '?';
+                        let text = parts.slice(1, parts.length >= 3 ? -1 : undefined).join(',');
+                        text = text.replace(/^[\s"]+|[\s"]+$/g, '');
+                        addMessageToFeed(ric, text, rssi, '', false, 0);
+                    }
+                }
+            } else if (line.startsWith('PUSH_STATUS:')) {
+                log(line);
+                const params = new URLSearchParams(line.substring(12).replace(/,/g, '&'));
+                const enabled = params.get('enabled') === '1';
+                const listening = params.get('listening') === '1';
+                const ip = params.get('ip') || 'unknown';
+                const path = params.get('path') || '/page';
+                $('pushStatus').textContent = listening
+                    ? `Listening at http://${ip}${path}`
+                    : enabled ? `Enabled; not listening (IP ${ip})` : 'Disabled';
+                $('pushStatus').style.color = listening ? '#7ee2a8' : '#888';
+            } else if (line.startsWith('OK:')) {
+                log(line);
+                // Don't show toast for expected button/config ACKs — only log them
+                if (!line.startsWith('OK:BTN_')) {
+                    showStatus(line.substring(3), false);
+                }
+            } else if (line.startsWith('ERR:')) {
+                log(line);
+                showStatus(line.substring(4), true);
+            } else if (line.startsWith('STATUS:')) {
+                log(line);
+            } else if (line === 'PONG') {
+                log('PONG received');
+            } else {
+                log('DEV: ' + line);
+            }
+        }
+
+        // Serialized write queue — prevents "WritableStream is locked" errors
+        // when multiple sendCommand() calls fire concurrently.
+        let writeQueue = Promise.resolve();
+
+        function sendCommand(cmd) {
+            if (!port || !port.writable || disconnecting || rebooting) {
+                if (!disconnecting && !rebooting) showStatus('Not connected', true);
+                return;
+            }
+            if (cmd.length < 100) log('>> ' + cmd);
+            // Chain onto the queue so writes happen one at a time
+            writeQueue = writeQueue.then(async () => {
+                if (!port || !port.writable || disconnecting) return;
+                let localWriter;
+                try {
+                    localWriter = port.writable.getWriter();
+                    writer = localWriter;
+                    await localWriter.write(new TextEncoder().encode(cmd + '\n'));
+                } catch (e) {
+                    if (!disconnecting) log('Write error: ' + e.message);
+                } finally {
+                    if (localWriter) {
+                        try { localWriter.releaseLock(); } catch (e) { /* already released */ }
+                        if (writer === localWriter) writer = null;
+                    }
+                }
+            }).catch(e => {
+                // Prevent a failed write from breaking the queue for all future writes
+                if (!disconnecting) log('Queue error: ' + e.message);
+            });
+        }
+
+        // === Tab switching ===
+        document.querySelectorAll('.tab-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const tabId = btn.dataset.tab;
+                document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+                document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+                btn.classList.add('active');
+                $('tab-' + tabId).classList.add('active');
+            });
+        });
+
+        // === Button handlers ===
+        $('btnConnect').addEventListener('click', connect);
+        $('btnDisconnect').addEventListener('click', disconnect);
+
+        $('btnGetConfig').addEventListener('click', () => sendCommand('CONFIG_GET'));
+        $('btnPushStatus').addEventListener('click', () => sendCommand('PUSH_STATUS'));
+        $('messageOrder').addEventListener('change', () => {
+            messageNewestFirst = $('messageOrder').value !== 'oldest';
+        });
+        const loggerControls = {
+            logSystem: 'SYSTEM',
+            logMain: 'MAIN',
+            logRadio: 'RADIO',
+            logWifi: 'WIFI',
+            logSpiffs: 'SPIFFS',
+            logUi: 'UI',
+            logLed: 'LED'
+        };
+        Object.entries(loggerControls).forEach(([id, logger]) => {
+            $(id).addEventListener('change', () => {
+                sendCommand('CONFIG_SET ' + JSON.stringify({
+                    LOGGERS: { [logger]: $(id).checked }
+                }));
+            });
+        });
+        $('debugVerbose').addEventListener('change', () => {
+            sendCommand('CONFIG_SET ' + JSON.stringify({
+                DEBUG_VERBOSE: parseInt($('debugVerbose').value, 10)
+            }));
+        });
+        $('btnSetConfig').addEventListener('click', async () => {
+            const btn = $('btnSetConfig');
+            btn.disabled = true;
+            const progress = $('configProgress');
+            const bar = $('configProgressBar');
+            const text = $('configProgressText');
+            progress.style.display = 'block';
+
+            const addrs = getAddressesFromTable();
+            const wifiNets = getWiFiNetworksFromTable();
+            const total = MAX_RICS + MAX_WIFI_NETWORKS + 4; // CONFIG_BEGIN + 32 RICs + CONFIG_END + WIFI_BEGIN + 32 WIFI_SETs + WIFI_END
+
+            try {
+                const frequency = parseFloat($('frequency').value);
+                const frequencyOffset = parseFloat($('frequencyOffset').value);
+                if (!Number.isFinite(frequency) || frequency < 137 || frequency > 960) {
+                    throw new Error('Frequency must be between 137 and 960 MHz');
+                }
+                if (!Number.isFinite(frequencyOffset) || frequencyOffset < -1 || frequencyOffset > 1) {
+                    throw new Error('Offset must be between -1 and +1 MHz');
+                }
+                const invalidRics = validateRicRange();
+
+                // Step 1: CONFIG_BEGIN with header
+                bar.style.width = '0%';
+                text.textContent = 'Starting config upload...';
+                messageNewestFirst = $('messageOrder').value !== 'oldest';
+                sendCommand('CONFIG_BEGIN ' + JSON.stringify({
+                    CALLSIGN: $('callsign').value,
+                    XTIME_ADDRESS: parseInt($('xtimeAddress').value) || 208,
+                    MSG_NEWEST_FIRST: messageNewestFirst,
+                    DEBUG_VERBOSE: parseInt($('debugVerbose').value, 10),
+                    LOGGERS: {
+                        SYSTEM: $('logSystem').checked,
+                        MAIN: $('logMain').checked,
+                        RADIO: $('logRadio').checked,
+                        WIFI: $('logWifi').checked,
+                        SPIFFS: $('logSpiffs').checked,
+                        UI: $('logUi').checked,
+                        LED: $('logLed').checked
+                    },
+                    FREQUENCY: frequency,
+                    OFFSET: frequencyOffset
+                }));
+                await sleep(200);
+
+                // Step 2: Send each RIC individually
+                for (let i = 0; i < MAX_RICS; i++) {
+                    const pct = Math.round((i + 1) / total * 100);
+                    bar.style.width = pct + '%';
+                    text.textContent = `Writing RIC ${i + 1}/${MAX_RICS}...`;
+                    sendCommand(`RIC_SET ${i} ${JSON.stringify(addrs[i])}`);
+                    await sleep(80); // small delay to avoid overwhelming serial
+                }
+
+                // Step 3: CONFIG_END to save RICs
+                text.textContent = 'Saving RIC config...';
+                sendCommand('CONFIG_END');
+                await sleep(300);
+
+                // Step 4: WIFI_BEGIN with header
+                let pct = Math.round((MAX_RICS + 1) / total * 100);
+                bar.style.width = pct + '%';
+                text.textContent = 'Writing WiFi settings...';
+                sendCommand('WIFI_BEGIN ' + JSON.stringify({
+                    enabled: $('wifiEnabled').checked,
+                    interval: parseInt($('wifiInterval').value) || 5,
+                    timezone: parseInt($('timezoneOffset').value) || 0,
+                    user: $('dapnetUser').value,
+                    pass: $('dapnetPass').value,
+                    pushEnabled: $('pushEnabled').checked,
+                    pushToken: $('pushToken').value
+                }));
+                await sleep(200);
+
+                // Step 5: Send each WiFi network individually
+                for (let i = 0; i < MAX_WIFI_NETWORKS; i++) {
+                    pct = Math.round((MAX_RICS + 2 + i) / total * 100);
+                    bar.style.width = pct + '%';
+                    text.textContent = `Writing WiFi network ${i + 1}/${MAX_WIFI_NETWORKS}...`;
+                    sendCommand(`WIFI_SET ${i} ${JSON.stringify(wifiNets[i])}`);
+                    await sleep(80);
+                }
+
+                // Step 6: WIFI_END to save
+                bar.style.width = '100%';
+                text.textContent = 'Saving WiFi config...';
+                sendCommand('WIFI_END');
+                await sleep(300);
+
+                text.textContent = 'Config written successfully!';
+                if (invalidRics.length) {
+                    showStatus(`Config written; RIC slot(s) ${invalidRics.join(', ')} cannot match over the air`, true);
+                } else {
+                    showStatus('Config written to device', false);
+                }
+                setTimeout(() => { progress.style.display = 'none'; }, 2000);
+            } catch (e) {
+                text.textContent = 'Error: ' + e.message;
+                showStatus('Config write failed: ' + e.message, true);
+            } finally {
+                btn.disabled = false;
+            }
+        });
+
+        $('btnGetMessages').addEventListener('click', () => sendCommand('MSG_GET'));
+        $('btnSpiffsLs').addEventListener('click', () => {
+            $('fileList').textContent = 'Loading...';
+            sendCommand('SPIFFS_LS');
+        });
+        $('btnClearMessages').addEventListener('click', () => {
+            if (confirm('Clear all stored messages on device?')) sendCommand('MSG_CLEAR');
+        });
+        $('btnReboot').addEventListener('click', async () => {
+            if (!confirm('Reboot device?\n\nThe USB connection will drop. You will need to click Connect to reconnect after the device restarts.')) return;
+
+            // Reset rebooting flag in case a previous attempt left it set
+            // (otherwise sendCommand's guard would block the REBOOT command)
+            rebooting = false;
+
+            // Send REBOOT first (before setting rebooting flag blocks sendCommand)
+            sendCommand('REBOOT');
+
+            // Now set rebooting state and show overlay
+            rebooting = true;
+            $('rebootOverlay').classList.add('active');
+            $('rebootMessage').textContent = 'Rebooting device...';
+            $('rebootSubmessage').textContent = 'Waiting for the device to disconnect...';
+            const spinner = $('rebootOverlay').querySelector('.spinner');
+            if (spinner) spinner.style.display = '';
+            $('btnRebootClose').style.display = 'none';
+
+            // Fallback: if no disconnect detected within 5s, the read loop
+            // may not have noticed. Show manual reconnect instructions.
+            setTimeout(() => {
+                if (rebooting && port) {
+                    log('Reboot timeout: no disconnect detected after 5s');
+                    $('rebootMessage').textContent = 'Reboot command sent';
+                    $('rebootSubmessage').textContent = 'If the device rebooted, close this and click Connect. If not, the command may not have been received.';
+                    if (spinner) spinner.style.display = 'none';
+                    $('btnRebootClose').style.display = '';
+                }
+            }, 5000);
+        });
+
+        $('btnRebootClose').addEventListener('click', () => {
+            rebooting = false;
+            $('rebootOverlay').classList.remove('active');
+        });
+
+        // Screen mirroring
+        $('btnCapture').addEventListener('click', () => sendCommand('SCREEN_CAPTURE'));
+        $('btnSplash').addEventListener('click', () => sendCommand('SPLASH'));
+
+        // Message simulator
+        $('btnSimMsg').addEventListener('click', () => {
+            const ric = parseInt($('simRic').value) || 0;
+            const rssi = parseInt($('simRssi').value) || -69;
+            const text = $('simText').value || 'Test message';
+            if (!ric) { showStatus('Enter a RIC address', true); return; }
+            sendCommand(`SIM_MSG ${ric} ${rssi} ${text}`);
+            log(`>>> Simulating message on RIC ${ric} (RSSI ${rssi}): "${text}"`);
+        });
+
+        // Virtual buttons
+        $('vBtnUp').addEventListener('click', () => sendCommand('BTN_UP'));
+        $('vBtnOk').addEventListener('click', () => sendCommand('BTN_OK'));
+        $('vBtnDown').addEventListener('click', () => sendCommand('BTN_DOWN'));
+
+        // Message feed
+        $('btnPollMessages').addEventListener('click', () => sendCommand('MSG_GET'));
+        $('btnClearFeed').addEventListener('click', clearFeed);
+
+        // Check Web Serial support
+        if (!('serial' in navigator)) {
+            showStatus('Web Serial API not supported. Use Chrome/Edge.', true);
+            $('btnConnect').disabled = true;
+        }
+
+        buildAddressTable();
+        buildWiFiTable();
+        clearScreen();
+        restoreLog();
+        $('btnClearLog').addEventListener('click', clearLog);
+    </script>
+</body>
+</html>
