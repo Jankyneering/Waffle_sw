@@ -257,6 +257,115 @@
         .msg-rssi { color: #888; font-size: 0.8em; }
         .msg-text { color: #e0e0e0; margin-top: 2px; }
         .msg-time { color: #666; font-size: 0.75em; }
+        .logging-controls {
+            display: grid;
+            grid-template-columns: minmax(190px, 0.8fr) 2fr;
+            gap: 16px;
+            align-items: start;
+        }
+        .logging-verbosity {
+            background: #0d1b2a;
+            border: 1px solid #0f3460;
+            border-radius: 6px;
+            padding: 12px;
+        }
+        .logging-verbosity label {
+            margin-top: 0;
+            color: #e0e0e0;
+            font-size: 0.85em;
+            font-weight: 600;
+        }
+        .logging-verbosity select { margin: 8px 0 0; }
+        .logging-help {
+            color: #777;
+            font-size: 0.75em;
+            line-height: 1.45;
+            margin-top: 8px;
+        }
+        .logger-grid {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 8px;
+        }
+        .logger-toggle {
+            position: relative;
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            min-height: 50px;
+            margin: 0;
+            padding: 9px 10px;
+            background: #0d1b2a;
+            border: 1px solid #0f3460;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: border-color 0.2s, background 0.2s;
+        }
+        .logger-toggle:hover { border-color: #ffd700; background: #102442; }
+        .logger-toggle input {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            margin: 0;
+            padding: 0;
+            border: 0;
+            opacity: 0;
+        }
+        .logger-switch {
+            position: relative;
+            flex: 0 0 30px;
+            width: 30px;
+            height: 17px;
+            border-radius: 10px;
+            background: #3a3a4a;
+            transition: background 0.2s;
+        }
+        .logger-switch::after {
+            content: '';
+            position: absolute;
+            top: 2px;
+            left: 2px;
+            width: 13px;
+            height: 13px;
+            border-radius: 50%;
+            background: #888;
+            transition: transform 0.2s, background 0.2s;
+        }
+        .logger-toggle input:checked + .logger-switch { background: #ffd700; }
+        .logger-toggle input:checked + .logger-switch::after {
+            transform: translateX(13px);
+            background: #1a1a2e;
+        }
+        .logger-toggle input:focus-visible + .logger-switch {
+            outline: 2px solid #ffd700;
+            outline-offset: 2px;
+        }
+        .logger-name {
+            color: #888;
+            font-size: 0.8em;
+            font-weight: 600;
+            line-height: 1.25;
+        }
+        .logger-name small {
+            display: block;
+            color: #666;
+            font-size: 0.85em;
+            font-weight: 400;
+        }
+        .logger-toggle input:checked ~ .logger-name { color: #e0e0e0; }
+        .logging-footer {
+            color: #666;
+            font-size: 0.75em;
+            line-height: 1.45;
+            margin-top: 12px;
+        }
+        @media (max-width: 700px) {
+            .logging-controls { grid-template-columns: 1fr; }
+            .logger-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @media (max-width: 380px) {
+            .logger-grid { grid-template-columns: 1fr; }
+        }
     </style>
 </head>
 <body>
@@ -352,41 +461,16 @@
                             <input type="number" id="frequencyOffset" value="0.00350" min="-1" max="1" step="0.00001">
                         </div>
                     </div>
-                    <div class="row">
-                        <div>
-                            <label>Stored message order</label>
-                            <select id="messageOrder">
-                                <option value="newest">Newest first</option>
-                                <option value="oldest">Oldest first</option>
-                            </select>
-                        </div>
-                        <div>
-                            <label>Debug log</label>
-                            <select id="debugVerbose">
-                                <option value="0">Off</option>
-                                <option value="1" selected>RIC only</option>
-                                <option value="2">RIC + message</option>
-                            </select>
-                        </div>
+                    <div>
+                        <label for="messageOrder">Stored message order</label>
+                        <select id="messageOrder">
+                            <option value="newest">Newest first</option>
+                            <option value="oldest">Oldest first</option>
+                        </select>
                     </div>
                     <label style="font-size:0.8em;color:#666;">
                         Effective frequency = frequency + offset. Use a range supported by your radio
                         (SX1278: 137–525 MHz; SX1262: 150–960 MHz). Reboot after writing to apply.
-                    </label>
-                    <h3 style="margin-bottom:8px;font-size:0.95em;">Serial loggers</h3>
-                    <div class="row">
-                        <div><label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="logSystem" checked> ESP-IDF system</label></div>
-                        <div><label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="logMain" checked> Main</label></div>
-                        <div><label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="logRadio" checked> Radio</label></div>
-                        <div><label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="logWifi" checked> WiFi</label></div>
-                    </div>
-                    <div class="row">
-                        <div><label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="logSpiffs" checked> SPIFFS</label></div>
-                        <div><label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="logUi" checked> UI</label></div>
-                        <div><label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" id="logLed" checked> LED</label></div>
-                    </div>
-                    <label style="font-size:0.8em;color:#666;">
-                        Logger toggles apply when writing the configuration. The RIC verbosity selector above is independent.
                     </label>
                 </div>
 
@@ -467,6 +551,59 @@
 
             <!-- === CONSOLE TAB === -->
             <div id="tab-console" class="tab-panel">
+                <div class="card">
+                    <h2>📋 Logging</h2>
+                    <div class="logging-controls">
+                        <div class="logging-verbosity">
+                            <label for="debugVerbose">Received RIC logging</label>
+                            <select id="debugVerbose">
+                                <option value="0">Off</option>
+                                <option value="1" selected>RIC only</option>
+                                <option value="2">RIC + message</option>
+                            </select>
+                            <div class="logging-help">Controls decoded RIC and message detail, independently of the firmware loggers.</div>
+                        </div>
+                        <div class="logger-grid">
+                            <label class="logger-toggle">
+                                <input type="checkbox" id="logSystem" checked>
+                                <span class="logger-switch" aria-hidden="true"></span>
+                                <span class="logger-name">ESP-IDF<small>System</small></span>
+                            </label>
+                            <label class="logger-toggle">
+                                <input type="checkbox" id="logMain" checked>
+                                <span class="logger-switch" aria-hidden="true"></span>
+                                <span class="logger-name">Main<small>Firmware</small></span>
+                            </label>
+                            <label class="logger-toggle">
+                                <input type="checkbox" id="logRadio" checked>
+                                <span class="logger-switch" aria-hidden="true"></span>
+                                <span class="logger-name">Radio<small>POCSAG</small></span>
+                            </label>
+                            <label class="logger-toggle">
+                                <input type="checkbox" id="logWifi" checked>
+                                <span class="logger-switch" aria-hidden="true"></span>
+                                <span class="logger-name">WiFi<small>DAPNET</small></span>
+                            </label>
+                            <label class="logger-toggle">
+                                <input type="checkbox" id="logSpiffs" checked>
+                                <span class="logger-switch" aria-hidden="true"></span>
+                                <span class="logger-name">SPIFFS<small>Storage</small></span>
+                            </label>
+                            <label class="logger-toggle">
+                                <input type="checkbox" id="logUi" checked>
+                                <span class="logger-switch" aria-hidden="true"></span>
+                                <span class="logger-name">UI<small>Display</small></span>
+                            </label>
+                            <label class="logger-toggle">
+                                <input type="checkbox" id="logLed" checked>
+                                <span class="logger-switch" aria-hidden="true"></span>
+                                <span class="logger-name">LED<small>Notifications</small></span>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="logging-footer">Apply with Settings → Actions → Write to Device. RIC logging and firmware logger switches are independent.</div>
+                </div>
+
                 <div class="card">
                     <h2>📡 Message Simulator</h2>
                     <p style="color:#aaa; font-size:0.85em; margin-bottom:12px;">
