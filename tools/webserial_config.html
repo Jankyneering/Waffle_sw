@@ -601,7 +601,7 @@
                             </label>
                         </div>
                     </div>
-                    <div class="logging-footer">Apply with Settings → Actions → Write to Device. RIC logging and firmware logger switches are independent.</div>
+                    <div class="logging-footer">Changes apply immediately and are saved to the device. RIC logging and firmware logger switches are independent.</div>
                 </div>
 
                 <div class="card">
@@ -1338,6 +1338,27 @@
         $('btnGetConfig').addEventListener('click', () => sendCommand('CONFIG_GET'));
         $('messageOrder').addEventListener('change', () => {
             messageNewestFirst = $('messageOrder').value !== 'oldest';
+        });
+        const loggerControls = {
+            logSystem: 'SYSTEM',
+            logMain: 'MAIN',
+            logRadio: 'RADIO',
+            logWifi: 'WIFI',
+            logSpiffs: 'SPIFFS',
+            logUi: 'UI',
+            logLed: 'LED'
+        };
+        Object.entries(loggerControls).forEach(([id, logger]) => {
+            $(id).addEventListener('change', () => {
+                sendCommand('CONFIG_SET ' + JSON.stringify({
+                    LOGGERS: { [logger]: $(id).checked }
+                }));
+            });
+        });
+        $('debugVerbose').addEventListener('change', () => {
+            sendCommand('CONFIG_SET ' + JSON.stringify({
+                DEBUG_VERBOSE: parseInt($('debugVerbose').value, 10)
+            }));
         });
         $('btnSetConfig').addEventListener('click', async () => {
             const btn = $('btnSetConfig');
