@@ -794,6 +794,8 @@
         let port = null;
         let reader = null;
         let writer = null;
+        let readLoopPromise = null;
+        let disconnectPromise = null;
         let readBuffer = '';
         let readDecoder = new TextDecoder();
         let screenCaptureActive = false;
@@ -1223,13 +1225,19 @@
 
         // === Serial connection ===
         async function connect() {
-            if (flashInProgress || connecting) return;
+            if (flashInProgress || connecting || disconnecting) return;
             connecting = true;
             $('btnConnect').disabled = true;
             try {
                 const selectedPort = await navigator.serial.requestPort();
+                if (disconnecting || flashInProgress) return;
                 await selectedPort.open({ baudRate: 115200 });
+                if (disconnecting || flashInProgress) {
+                    await selectedPort.close();
+                    return;
+                }
                 port = selectedPort;
+                writer = null;
                 writeQueue = Promise.resolve();
                 readBuffer = '';
                 readDecoder = new TextDecoder();
@@ -1238,7 +1246,7 @@
                 updateConnBadge(true);
                 showStatus('Waiting for the pager to answer PING…', false);
                 log('Serial connection opened at 115200 baud');
-                startReading();
+                readLoopPromise = startReading();
                 const ready = await waitForDeviceReady(15000);
                 if (!ready || !port || disconnecting) {
                     if (port && !disconnecting) {
@@ -1260,38 +1268,63 @@
                 log('ERROR: ' + e.message);
             } finally {
                 connecting = false;
-                $('btnConnect').disabled = false;
+                updateConnBadge(!!port);
             }
         }
 
         async function disconnect() {
-            if (disconnecting) return;
+            if (!disconnectPromise) {
+                disconnectPromise = performDisconnect().finally(() => {
+                    disconnectPromise = null;
+                });
+            }
+            return disconnectPromise;
+        }
+
+        async function performDisconnect() {
+            if (disconnecting) return false;
             disconnecting = true;
-            settlePing(false);
-            settleMessageExport(new Error('Disconnected during message export'), null);
-            settleMessageRestore(new Error('Disconnected during message restore'), '');
+            const targetPort = port;
+            const pendingRead = readLoopPromise;
+            const pendingWrites = writeQueue;
+            let closed = true;
+            try {
+                settlePing(false);
+                settleMessageExport(new Error('Disconnected during message export'), null);
+                settleMessageRestore(new Error('Disconnected during message restore'), '');
 
-            rebooting = false;
-            $('rebootOverlay').classList.remove('active');
+                rebooting = false;
+                $('rebootOverlay').classList.remove('active');
 
-            // Cancel the pending read — this causes reader.read() to return
-            // done:true or throw, which exits the startReading() loop.
-            if (reader) {
-                try { await reader.cancel(); } catch (e) { /* already closed */ }
+                if (writer) {
+                    try { await writer.abort(); } catch (e) {}
+                }
+                if (reader) {
+                    try { await reader.cancel(); } catch (e) {}
+                }
+                await Promise.allSettled([pendingRead, pendingWrites]);
+
+                if (targetPort) {
+                    try {
+                        await targetPort.close();
+                        if (port === targetPort) port = null;
+                    } catch (e) {
+                        closed = false;
+                        log('Close error: ' + e.message);
+                        showStatus('Could not close the serial port. Close other serial programs or browser tabs, then retry.', true);
+                    }
+                }
+                reader = null;
+                writer = null;
+                readLoopPromise = null;
+                writeQueue = Promise.resolve();
+                updateConnBadge(!!port);
+                if (closed) log('Disconnected');
+                return closed;
+            } finally {
+                disconnecting = false;
+                updateConnBadge(!!port);
             }
-
-            // Give startReading()'s finally block time to releaseLock()
-            await new Promise(r => setTimeout(r, 150));
-
-            if (port) {
-                try { await port.close(); } catch (e) { log('Close error: ' + e.message); }
-                port = null;
-            }
-            reader = null;
-            writeQueue = Promise.resolve();
-            disconnecting = false;
-            updateConnBadge(false);
-            log('Disconnected');
         }
 
         async function startReading() {
@@ -1579,12 +1612,12 @@
 
         function sendCommand(cmd) {
             const targetPort = port;
-            if (!targetPort || !targetPort.writable || disconnecting || rebooting) {
-                if (!disconnecting && !rebooting) showStatus('Not connected', true);
+            if (!targetPort || !targetPort.writable || disconnecting || rebooting || flashInProgress) {
+                if (!disconnecting && !rebooting && !flashInProgress) showStatus('Not connected', true);
                 return Promise.resolve(false);
             }
             writeQueue = writeQueue.then(async () => {
-                if (port !== targetPort || !targetPort.writable || disconnecting || rebooting) return false;
+                if (port !== targetPort || !targetPort.writable || disconnecting || rebooting || flashInProgress) return false;
                 let localWriter;
                 let writeTimer = null;
                 try {
@@ -2161,22 +2194,43 @@
 
         async function runWithLoader(task) {
             let transport = null;
+            let flashPort = null;
+            let taskError = null;
             try {
                 updateLog('Loading esptool-js…');
-                const { ESPLoader, Transport } = await loadEsptool();
-                let flashPort = port;
+                const {
+                    ESPLoader, Transport, UsbJtagSerialReset,
+                    ESPRESSIF_VID = 0x303a, USB_JTAG_SERIAL_PID = 0x1001
+                } = await loadEsptool();
+                flashPort = port;
                 if (!flashPort) flashPort = await navigator.serial.requestPort();
-                if (port) await disconnect();
+                if (port && !await disconnect()) {
+                    throw new Error('The WebUI serial port is still open; close other serial programs and try again');
+                }
                 transport = new Transport(flashPort, true);
+                const info = typeof flashPort.getInfo === 'function' ? flashPort.getInfo() : {};
+                const nativeUsbJtag = info.usbVendorId === ESPRESSIF_VID && info.usbProductId === USB_JTAG_SERIAL_PID;
+                if (nativeUsbJtag && !UsbJtagSerialReset) {
+                    throw new Error('The loaded esptool-js version does not provide the USB-JTAG reset sequence');
+                }
                 const loader = new ESPLoader({
                     transport,
                     baudrate: 115200,
+                    resetConstructors: nativeUsbJtag ? {
+                        hardReset: resetTransport => ({
+                            reset: async () => {
+                                await new UsbJtagSerialReset(resetTransport).reset();
+                                await sleep(250);
+                            }
+                        })
+                    } : {},
                     terminal: {
                         clean: () => { $('updateLog').textContent = ''; },
                         writeLine: data => updateLog(data),
                         write: data => updateLog(data)
                     }
                 });
+                if (nativeUsbJtag) updateLog('Native USB-Serial/JTAG detected; using the USB-JTAG reset sequence.');
                 const chipName = await loader.main();
                 updateLog(`Detected ${chipName}`);
                 if (!chipName.includes(UPDATE_LAYOUT.chipFamily)) {
@@ -2188,9 +2242,20 @@
                     throw new Error(`Wrong flash size: expected ${UPDATE_LAYOUT.flashSize}, got ${flashSize || 'unknown'}`);
                 }
                 await task(loader);
+            } catch (e) {
+                taskError = e;
+                throw e;
             } finally {
                 if (transport) {
-                    try { await transport.disconnect(); } catch (e) { updateLog(`Disconnect: ${e.message}`); }
+                    try {
+                        await transport.disconnect();
+                    } catch (e) {
+                        port = flashPort;
+                        updateConnBadge(true);
+                        const message = `Flash operation ended, but the serial port could not be closed: ${e.message}. Click Disconnect before reconnecting; if that fails, close this tab and reopen the WebUI.`;
+                        updateLog(message);
+                        if (!taskError) throw new Error(message);
+                    }
                 }
             }
         }

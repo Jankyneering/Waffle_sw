@@ -61,7 +61,7 @@ The RadioLib dependency (and the broken `RadioLib_esp32_hal`) has been replaced 
 
 ### WebSerial configuration tool
 
-`tools/webserial_config.html` — open in Chrome/Edge, connect to the device over USB serial.
+`tools/webserial_config.html` — serve it with `tools/serve_webui.py`, then open it in Chrome/Edge and connect over USB serial.
 
 **Features:**
 - **📺 Live screen mirror** — see the device's LCD in real-time on an HTML canvas. Auto-refresh every 2s.
@@ -198,7 +198,9 @@ pio run -e "$ENV" --upload-port "$PORT" -t uploadfs
 
 ### WebSerial Configuration Tool
 
-Open `tools/webserial_config.html` in Chrome or Edge. Click "Connect Device", select the ESP32 serial port, and use the UI to read/write configuration. The WebUI retries `PING` for up to 15 seconds after connecting and does not auto-load settings until it receives `PONG`. Serial write failures and timeouts are shown in the console; if one occurs, disconnect and reconnect before retrying.
+From an up-to-date checkout, run `python3 tools/serve_webui.py` and open [the WebUI](http://127.0.0.1:8000/webserial_config.html) in Chrome or Edge. Do not open an older saved HTML file directly. Close VSCode/PlatformIO Monitor, esptool, and other browser tabs using the pager before clicking **Connect Device**; only one program can own the serial port.
+
+Select the ESP32 serial port and use the UI to read/write configuration. The current WebUI sends `PING` first and retries for up to 15 seconds; it does not auto-load settings until it receives `PONG`. A log that begins with `VERSION` instead of `PING` is from an older cached WebUI. Serial write failures and timeouts are shown in the console; if one occurs, disconnect and reconnect before retrying.
 
 Supported commands (also usable from any serial terminal at 115200 baud):
 
@@ -275,7 +277,7 @@ Serve the tool from a secure local context:
 python3 tools/serve_webui.py
 ```
 
-Open [the WebUI](http://127.0.0.1:8000/webserial_config.html) in Chrome or Edge. The server binds only to `127.0.0.1` and proxies the allowlisted Waffle release assets same-origin, so manifests and firmware images download automatically without browser CORS errors. Internet access is required for the GitHub release list, release assets, and the pinned `esptool-js` module. **VSCode, PlatformIO, and manual firmware downloads are not required.**
+Open [the WebUI](http://127.0.0.1:8000/webserial_config.html) in Chrome or Edge. The server binds only to `127.0.0.1`, disables caching of the HTML, and proxies the allowlisted Waffle release assets same-origin, so manifests and firmware images download automatically without browser CORS errors. Internet access is required for the GitHub release list, release assets, and the pinned `esptool-js` module. **VSCode, PlatformIO, and manual firmware downloads are not required.**
 
 #### Normal update or rollback
 
@@ -284,7 +286,7 @@ Open [the WebUI](http://127.0.0.1:8000/webserial_config.html) in Chrome or Edge.
 3. Click **Install Selected Release** and confirm. Keep the device connected and do not reset or unplug it during the write.
 4. After the reset, click **Connect Device** and **Check Device Version** again.
 
-Normal updates write only `firmware.bin` at `0x10000` with `eraseAll: false`. The bootloader, NVS, otadata, and SPIFFS configuration/messages are preserved.
+Normal updates write only `firmware.bin` at `0x10000` with `eraseAll: false`. The bootloader, NVS, otadata, and SPIFFS configuration/messages are preserved. On the Lolin S3 Mini's native USB-Serial/JTAG port, the updater uses Espressif's USB-JTAG reset sequence after flashing instead of the generic UART reset.
 
 The provided server downloads manifests and firmware automatically. **Emergency local file fallback** is available only when the page is served by a different web server. The WebUI validates the manifest against the selected release and verifies the firmware SHA-256 before opening the serial port.
 
