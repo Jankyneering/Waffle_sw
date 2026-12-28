@@ -655,6 +655,7 @@
                         <code>eraseAll: false</code>, preserving SPIFFS configuration and messages. Do not unplug
                         or reset the device while flashing.
                     </p>
+                    <div id="installStatus" style="color:#ffb020;font-size:0.85em;margin-bottom:8px;">Select a release and load its manifest first.</div>
                     <button id="btnFlashRelease" class="primary" disabled>Install Selected Release</button>
                     <progress id="updateProgress" max="100" value="0" style="display:none;width:100%;margin-top:10px;"></progress>
                     <pre id="updateLog" style="display:none;max-height:240px;overflow:auto;white-space:pre-wrap;text-align:left;background:#111;padding:8px;font-size:0.78em;"></pre>
@@ -1706,7 +1707,19 @@
         }
 
         function setInstallReady() {
-            $('btnFlashRelease').disabled = flashInProgress || !currentManifest || !currentRelease;
+            const ready = !flashInProgress && !!currentManifest && !!currentRelease;
+            $('btnFlashRelease').disabled = !ready;
+            const status = $('installStatus');
+            if (flashInProgress) {
+                status.textContent = 'Flash operation in progress…';
+            } else if (!currentRelease) {
+                status.textContent = 'Select a release first.';
+            } else if (!currentManifest) {
+                status.textContent = 'Manifest required: wait for automatic loading or select a valid manifest.json under Local update files.';
+            } else {
+                status.textContent = 'Manifest validated. Firmware will be downloaded automatically or read from the selected local file.';
+            }
+            status.style.color = ready ? '#7ee2a8' : '#ffb020';
         }
 
         function updateFactoryAvailability() {
@@ -1973,7 +1986,12 @@
         }
 
         async function flashSelectedRelease() {
-            if (flashInProgress || !currentManifest || !currentRelease) return;
+            if (flashInProgress) return;
+            if (!currentManifest || !currentRelease) {
+                setInstallReady();
+                showStatus($('installStatus').textContent, true);
+                return;
+            }
             if (disconnecting) {
                 showStatus('Wait for the current serial disconnect to finish', true);
                 return;
