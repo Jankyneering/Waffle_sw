@@ -381,6 +381,7 @@
             <h2>Connection</h2>
             <button id="btnConnect" class="primary">Connect Device</button>
             <button id="btnDisconnect" disabled>Disconnect</button>
+            <button id="btnOpenUpdate">Firmware Update / Recovery</button>
         </div>
 
         <div id="status"></div>
@@ -632,6 +633,22 @@
                 </div>
 
                 <div class="card">
+                    <h3>Local update files</h3>
+                    <p style="color:#aaa;font-size:0.85em;">
+                        GitHub binary downloads can be blocked by browser CORS. If automatic loading fails,
+                        download <code>manifest.json</code> and <code>firmware.bin</code> using the release links,
+                        then select them here. No VSCode installation is needed.
+                    </p>
+                    <label style="display:block;margin-top:8px;">manifest.json
+                        <input type="file" id="manifestFile" accept=".json,application/json" style="display:block;margin-top:4px;">
+                    </label>
+                    <label style="display:block;margin-top:8px;">firmware.bin
+                        <input type="file" id="firmwareFile" accept=".bin,application/octet-stream" style="display:block;margin-top:4px;">
+                    </label>
+                    <div id="localFileStatus" style="color:#aaa;font-size:0.8em;margin-top:8px;"></div>
+                </div>
+
+                <div class="card">
                     <h3>Install selected release</h3>
                     <p style="color:#ffb020;font-size:0.85em;">
                         Alpha firmware may be unstable. The updater writes only the app partition with
@@ -644,6 +661,27 @@
                     <label style="display:block;color:#666;font-size:0.8em;margin-top:8px;">
                         After installation, click Connect Device, then Check Device Version to confirm the new version.
                     </label>
+                </div>
+
+                <div class="card">
+                    <h3>Factory recovery / virgin ESP32</h3>
+                    <p style="color:#ffb020;font-size:0.85em;">
+                        This erases the entire chip, then installs the bootloader, partition table, initial otadata,
+                        application, and default SPIFFS image. All configuration, messages, and NVS data are erased.
+                        Download all five binary images from the selected release and select them together below.
+                    </p>
+                    <input type="file" id="factoryFiles" accept=".bin,application/octet-stream" multiple>
+                    <div id="factoryFileStatus" style="color:#aaa;font-size:0.8em;margin-top:8px;"></div>
+                    <button id="btnFactoryFlash" class="danger" disabled style="margin-top:8px;">Erase &amp; Factory Flash</button>
+                </div>
+
+                <div class="card">
+                    <h3>Erase entire flash</h3>
+                    <p style="color:#ffb020;font-size:0.85em;">
+                        Completely wipe the 4MB flash, including firmware, bootloader, NVS, otadata, and SPIFFS.
+                        No release files are needed. The device will not boot Waffle until it is factory flashed again.
+                    </p>
+                    <button id="btnEraseFlash" class="danger">Erase Entire Flash</button>
                 </div>
             </div>
 
@@ -759,6 +797,8 @@
         let manifestRequest = 0;
         let esptoolModulePromise = null;
         let versionRequestTimer = null;
+        let localFirmwareFile = null;
+        let localFactoryFiles = new Map();
 
         const $ = id => document.getElementById(id);
         const SCREEN_W = 128;
@@ -775,6 +815,14 @@
             flashFreq: '80m',
             flashSize: '4MB'
         });
+        const FACTORY_FLASH_SIZE = 0x400000;
+        const FACTORY_FILES = Object.freeze([
+            { name: 'bootloader.bin', offset: 0x0, maxSize: 0x8000 },
+            { name: 'partitions.bin', offset: 0x8000, maxSize: 0x1000 },
+            { name: 'ota_data_initial.bin', offset: 0xe000, exactSize: 0x2000 },
+            { name: 'firmware.bin', offset: 0x10000, maxSize: 0x200000 },
+            { name: 'spiffs.bin', offset: 0x210000, exactSize: 0xF0000 }
+        ]);
         const sleep = ms => new Promise(r => setTimeout(r, ms));
 
         // ANSI escape code → HTML color mapping (ESP-IDF standard colors)
@@ -914,6 +962,7 @@
             badge.className = 'badge ' + (connected ? 'connected' : 'disconnected');
             $('btnConnect').disabled = connected || flashInProgress;
             $('btnDisconnect').disabled = !connected || flashInProgress;
+            $('btnOpenUpdate').disabled = flashInProgress;
             $('configPanel').classList.toggle('hidden', !connected && !updateMode);
         }
 
@@ -1559,9 +1608,11 @@
                     select.appendChild(new Option('No releases with updater manifests found', ''));
                     currentRelease = null;
                     currentManifest = null;
+                    clearLocalFiles();
                     $('selectedReleaseName').textContent = 'No release selected';
                     $('releaseNotes').textContent = 'No compatible releases were found.';
-                    $('btnFlashRelease').disabled = true;
+                    setInstallReady();
+                    updateFactoryAvailability();
                     return;
                 }
                 for (const release of releaseCache) {
@@ -1608,22 +1659,118 @@
             }
         }
 
+        function validateFactoryManifest(manifest, release) {
+            validateManifest(manifest, release);
+            if (!Array.isArray(manifest.factoryImages) || manifest.factoryImages.length !== FACTORY_FILES.length) {
+                throw new Error('Selected release has no complete factory recovery image set');
+            }
+            const seen = new Set();
+            let previousEnd = 0;
+            for (const expected of FACTORY_FILES) {
+                const image = manifest.factoryImages.find(item => item && item.name === expected.name);
+                if (!image || seen.has(expected.name)) throw new Error(`Missing or duplicate factory image ${expected.name}`);
+                seen.add(expected.name);
+                if (image.offset !== expected.offset) {
+                    throw new Error(`Unsupported offset for ${expected.name}: ${image.offset}`);
+                }
+                if (!Number.isInteger(image.size) || image.size <= 0) {
+                    throw new Error(`Invalid size for ${expected.name}`);
+                }
+                if (expected.exactSize !== undefined && image.size !== expected.exactSize) {
+                    throw new Error(`Wrong size for ${expected.name}: expected ${expected.exactSize}, got ${image.size}`);
+                }
+                if (expected.maxSize !== undefined && image.size > expected.maxSize) {
+                    throw new Error(`${expected.name} exceeds its flash region`);
+                }
+                if (!/^[0-9a-f]{64}$/i.test(image.sha256)) throw new Error(`Invalid SHA-256 for ${expected.name}`);
+                const asset = releaseAsset(release, expected.name);
+                if (!asset || image.url !== asset.browser_download_url) {
+                    throw new Error(`Manifest URL for ${expected.name} does not match the selected release`);
+                }
+                if (new URL(image.url).protocol !== 'https:') throw new Error('Factory image downloads must use HTTPS');
+                if (image.offset < previousEnd) throw new Error(`Factory image ${expected.name} overlaps another image`);
+                previousEnd = image.offset + image.size;
+            }
+            if (previousEnd > FACTORY_FLASH_SIZE) throw new Error('Factory images exceed the 4MB flash');
+        }
+
+        function clearLocalFiles() {
+            localFirmwareFile = null;
+            localFactoryFiles = new Map();
+            for (const id of ['manifestFile', 'firmwareFile', 'factoryFiles']) {
+                const input = $(id);
+                if (input) input.value = '';
+            }
+            $('localFileStatus').textContent = '';
+            $('factoryFileStatus').textContent = '';
+        }
+
+        function setInstallReady() {
+            $('btnFlashRelease').disabled = flashInProgress || !currentManifest || !currentRelease;
+        }
+
+        function updateFactoryAvailability() {
+            const button = $('btnFactoryFlash');
+            if (flashInProgress) {
+                button.disabled = true;
+                return;
+            }
+            if (!currentManifest || !currentRelease) {
+                button.disabled = true;
+                $('factoryFileStatus').textContent = 'Select a release and load its manifest first.';
+                return;
+            }
+            try {
+                validateFactoryManifest(currentManifest, currentRelease);
+            } catch (e) {
+                button.disabled = true;
+                $('factoryFileStatus').textContent = e.message;
+                return;
+            }
+            const missing = FACTORY_FILES
+                .map(file => file.name)
+                .filter(name => !localFactoryFiles.has(name));
+            if (missing.length > 0) {
+                button.disabled = true;
+                $('factoryFileStatus').textContent = `Select these downloaded files: ${missing.join(', ')}`;
+                return;
+            }
+            button.disabled = false;
+            $('factoryFileStatus').textContent = 'All five factory images are selected. Hashes will be verified before erasing.';
+        }
+
+        function updateReleaseLinks() {
+            if (!currentRelease) {
+                $('releaseLinks').style.display = 'none';
+                return;
+            }
+            const firmwareAsset = releaseAsset(currentRelease, 'firmware.bin');
+            const manifestAsset = releaseAsset(currentRelease, 'manifest.json');
+            $('releasePage').href = currentRelease.html_url;
+            $('firmwareDownload').href = firmwareAsset.browser_download_url;
+            $('manifestDownload').href = manifestAsset.browser_download_url;
+            $('releaseLinks').style.display = 'block';
+        }
+
         async function selectRelease() {
             if (flashInProgress) return;
             const request = ++manifestRequest;
             currentManifest = null;
             currentRelease = releaseCache.find(release => release.tag_name === $('releaseSelect').value) || null;
-            $('btnFlashRelease').disabled = true;
-            $('releaseLinks').style.display = 'none';
+            clearLocalFiles();
+            setInstallReady();
+            updateFactoryAvailability();
             $('updateProgress').style.display = 'none';
             if (!currentRelease) {
                 $('selectedReleaseName').textContent = 'No release selected';
                 $('releaseNotes').textContent = '';
+                updateReleaseLinks();
                 updateReleaseMatch();
                 return;
             }
             $('selectedReleaseName').textContent = currentRelease.tag_name;
             $('releaseNotes').textContent = currentRelease.body || 'No release notes.';
+            updateReleaseLinks();
             updateReleaseMatch();
             try {
                 const asset = releaseAsset(currentRelease, 'manifest.json');
@@ -1631,16 +1778,60 @@
                 if (request !== manifestRequest || flashInProgress) return;
                 validateManifest(manifest, currentRelease);
                 currentManifest = manifest;
-                $('releasePage').href = currentRelease.html_url;
-                $('firmwareDownload').href = manifest.firmwareUrl;
-                $('manifestDownload').href = asset.browser_download_url;
-                $('releaseLinks').style.display = 'block';
-                $('btnFlashRelease').disabled = false;
+                setInstallReady();
+                updateFactoryAvailability();
+                $('localFileStatus').textContent = 'Manifest loaded automatically. Select firmware.bin locally if its automatic download is blocked.';
             } catch (e) {
                 if (request !== manifestRequest || flashInProgress) return;
-                $('releaseNotes').textContent = `${currentRelease.body || ''}\n\nUpdater error: ${e.message}`;
-                showStatus(`Release validation failed: ${e.message}`, true);
+                currentManifest = null;
+                setInstallReady();
+                updateFactoryAvailability();
+                const message = `Automatic manifest download failed: ${e.message}. Download manifest.json using the link above and select it under Local update files.`;
+                $('releaseNotes').textContent = `${currentRelease.body || ''}\n\n${message}`;
+                $('localFileStatus').textContent = message;
+                showStatus('Use the local manifest and firmware file selectors if GitHub downloads are blocked', false);
             }
+        }
+
+        async function useLocalManifest() {
+            if (flashInProgress || !currentRelease) return;
+            const file = $('manifestFile').files[0];
+            if (!file) return;
+            const release = currentRelease;
+            const request = ++manifestRequest;
+            currentManifest = null;
+            setInstallReady();
+            updateFactoryAvailability();
+            try {
+                const manifest = JSON.parse(await file.text());
+                if (request !== manifestRequest || release !== currentRelease || flashInProgress) return;
+                validateManifest(manifest, release);
+                currentManifest = manifest;
+                setInstallReady();
+                updateFactoryAvailability();
+                $('localFileStatus').textContent = `Loaded and validated ${file.name}.`;
+            } catch (e) {
+                if (request !== manifestRequest || release !== currentRelease || flashInProgress) return;
+                currentManifest = null;
+                setInstallReady();
+                updateFactoryAvailability();
+                $('localFileStatus').textContent = `Manifest rejected: ${e.message}`;
+                showStatus(`Local manifest rejected: ${e.message}`, true);
+            }
+        }
+
+        function selectLocalFirmware() {
+            if (flashInProgress) return;
+            localFirmwareFile = $('firmwareFile').files[0] || null;
+            $('localFileStatus').textContent = localFirmwareFile
+                ? `${localFirmwareFile.name} selected. Its SHA-256 will be verified before flashing.`
+                : '';
+        }
+
+        function selectFactoryFiles() {
+            if (flashInProgress) return;
+            localFactoryFiles = new Map(Array.from($('factoryFiles').files).map(file => [file.name, file]));
+            updateFactoryAvailability();
         }
 
         async function sha256Hex(data) {
@@ -1661,22 +1852,64 @@
             return esptoolModulePromise;
         }
 
-        async function flashSelectedRelease() {
-            if (flashInProgress || !currentManifest || !currentRelease) return;
-            if (disconnecting) {
-                showStatus('Wait for the current serial disconnect to finish', true);
-                return;
+        async function readFileBytes(file) {
+            return new Uint8Array(await file.arrayBuffer());
+        }
+
+        async function loadFirmwareImage(manifest, file) {
+            let data;
+            if (file) {
+                data = await readFileBytes(file);
+            } else {
+                try {
+                    const response = await fetch(manifest.firmwareUrl);
+                    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                    const declaredSize = Number(response.headers.get('content-length')) || 0;
+                    if (declaredSize > UPDATE_LAYOUT.appSize) throw new Error('Firmware exceeds the app partition');
+                    data = new Uint8Array(await response.arrayBuffer());
+                } catch (e) {
+                    throw new Error(`Automatic firmware download failed: ${e.message}. Download firmware.bin using the release link and select it under Local update files.`);
+                }
             }
-            const manifest = currentManifest;
-            const release = currentRelease;
-            if (!confirm(`Install ${release.tag_name}? Only the app partition will be written; SPIFFS will be preserved.`)) return;
+            if (data.byteLength === 0 || data.byteLength > UPDATE_LAYOUT.appSize) {
+                throw new Error('Firmware is empty or exceeds the app partition');
+            }
+            if (manifest.firmwareOffset + data.byteLength > manifest.spiffsOffset) {
+                throw new Error('Firmware would overlap SPIFFS');
+            }
+            updateLog('Verifying firmware SHA-256…');
+            const digest = await sha256Hex(data);
+            if (digest !== manifest.sha256.toLowerCase()) {
+                throw new Error(`SHA-256 mismatch: expected ${manifest.sha256}, got ${digest}`);
+            }
+            return data;
+        }
+
+        async function loadFactoryImages(manifest, files) {
+            const images = [];
+            for (const image of manifest.factoryImages.slice().sort((a, b) => a.offset - b.offset)) {
+                const file = files.get(image.name);
+                if (!file) throw new Error(`Missing factory image ${image.name}`);
+                const data = await readFileBytes(file);
+                if (data.byteLength !== image.size) {
+                    throw new Error(`${image.name} size mismatch: expected ${image.size}, got ${data.byteLength}`);
+                }
+                const digest = await sha256Hex(data);
+                if (digest !== image.sha256.toLowerCase()) {
+                    throw new Error(`${image.name} SHA-256 mismatch: expected ${image.sha256}, got ${digest}`);
+                }
+                images.push({ data, address: image.offset });
+                updateLog(`Verified ${image.name} (${data.byteLength} bytes)`);
+            }
+            return images;
+        }
+
+        function beginFlashOperation() {
             flashInProgress = true;
             manifestRequest++;
             updateMode = true;
-            $('btnFlashRelease').disabled = true;
             $('updateLog').textContent = '';
             $('updateProgress').value = 0;
-            updateConnBadge(!!port);
             if (versionRequestTimer) {
                 clearTimeout(versionRequestTimer);
                 versionRequestTimer = null;
@@ -1684,31 +1917,33 @@
             $('releaseSelect').disabled = true;
             $('btnRefreshReleases').disabled = true;
             $('btnCheckVersion').disabled = true;
+            $('btnEraseFlash').disabled = true;
+            for (const id of ['manifestFile', 'firmwareFile', 'factoryFiles']) $(id).disabled = true;
+            setInstallReady();
+            updateFactoryAvailability();
+            updateConnBadge(!!port);
+        }
+
+        function endFlashOperation() {
+            flashInProgress = false;
+            for (const id of ['manifestFile', 'firmwareFile', 'factoryFiles']) $(id).disabled = false;
+            $('releaseSelect').disabled = releaseCache.length === 0;
+            $('btnRefreshReleases').disabled = false;
+            $('btnCheckVersion').disabled = false;
+            $('btnEraseFlash').disabled = false;
+            setInstallReady();
+            updateFactoryAvailability();
+            updateConnBadge(!!port);
+        }
+
+        async function runWithLoader(task) {
             let transport = null;
             try {
-                validateManifest(manifest, release);
+                updateLog('Loading esptool-js…');
+                const { ESPLoader, Transport } = await loadEsptool();
                 let flashPort = port;
                 if (!flashPort) flashPort = await navigator.serial.requestPort();
                 if (port) await disconnect();
-                updateLog(`Preparing ${release.tag_name}…`);
-                const response = await fetch(manifest.firmwareUrl);
-                if (!response.ok) throw new Error(`Firmware download failed: HTTP ${response.status}`);
-                const declaredSize = Number(response.headers.get('content-length')) || 0;
-                if (declaredSize > UPDATE_LAYOUT.appSize) throw new Error('Firmware exceeds the app partition');
-                const data = new Uint8Array(await response.arrayBuffer());
-                if (data.byteLength === 0 || data.byteLength > UPDATE_LAYOUT.appSize) {
-                    throw new Error('Firmware is empty or exceeds the app partition');
-                }
-                if (manifest.firmwareOffset + data.byteLength > manifest.spiffsOffset) {
-                    throw new Error('Firmware would overlap SPIFFS');
-                }
-                updateLog('Verifying firmware SHA-256…');
-                const digest = await sha256Hex(data);
-                if (digest !== manifest.sha256.toLowerCase()) {
-                    throw new Error(`SHA-256 mismatch: expected ${manifest.sha256}, got ${digest}`);
-                }
-                updateLog('Loading esptool-js…');
-                const { ESPLoader, Transport } = await loadEsptool();
                 transport = new Transport(flashPort, true);
                 const loader = new ESPLoader({
                     transport,
@@ -1724,18 +1959,48 @@
                 if (!chipName.includes(UPDATE_LAYOUT.chipFamily)) {
                     throw new Error(`Wrong chip: expected ${UPDATE_LAYOUT.chipFamily}, got ${chipName}`);
                 }
-                updateLog(`Flashing ${data.byteLength} bytes at 0x${manifest.firmwareOffset.toString(16)}…`);
-                await loader.writeFlash({
-                    fileArray: [{ data, address: manifest.firmwareOffset }],
-                    flashMode: manifest.flashMode,
-                    flashFreq: manifest.flashFreq,
-                    flashSize: manifest.flashSize,
-                    eraseAll: false,
-                    compress: true,
-                    reportProgress: (fileIndex, written, total) => updateProgress(written, total)
+                const flashSize = await loader.detectFlashSize();
+                updateLog(`Detected flash size: ${flashSize || 'unknown'}`);
+                if (flashSize !== UPDATE_LAYOUT.flashSize) {
+                    throw new Error(`Wrong flash size: expected ${UPDATE_LAYOUT.flashSize}, got ${flashSize || 'unknown'}`);
+                }
+                await task(loader);
+            } finally {
+                if (transport) {
+                    try { await transport.disconnect(); } catch (e) { updateLog(`Disconnect: ${e.message}`); }
+                }
+            }
+        }
+
+        async function flashSelectedRelease() {
+            if (flashInProgress || !currentManifest || !currentRelease) return;
+            if (disconnecting) {
+                showStatus('Wait for the current serial disconnect to finish', true);
+                return;
+            }
+            const manifest = currentManifest;
+            const release = currentRelease;
+            const firmwareFile = localFirmwareFile;
+            if (!confirm(`Install ${release.tag_name}? Only the app partition will be written; SPIFFS will be preserved.`)) return;
+            beginFlashOperation();
+            try {
+                validateManifest(manifest, release);
+                updateLog(`Preparing ${release.tag_name}…`);
+                const data = await loadFirmwareImage(manifest, firmwareFile);
+                await runWithLoader(async loader => {
+                    updateLog(`Flashing ${data.byteLength} bytes at 0x${manifest.firmwareOffset.toString(16)}…`);
+                    await loader.writeFlash({
+                        fileArray: [{ data, address: manifest.firmwareOffset }],
+                        flashMode: manifest.flashMode,
+                        flashFreq: manifest.flashFreq,
+                        flashSize: manifest.flashSize,
+                        eraseAll: false,
+                        compress: true,
+                        reportProgress: (fileIndex, written, total) => updateProgress(written, total)
+                    });
+                    updateLog('Flash write and verification complete. Resetting device…');
+                    await loader.after('hard_reset');
                 });
-                updateLog('Flash write and verification complete. Resetting device…');
-                await loader.after('hard_reset');
                 currentVersion = 'Unknown';
                 $('currentVersion').textContent = 'Unknown (reconnect to verify)';
                 updateReleaseMatch();
@@ -1745,16 +2010,93 @@
                 updateLog(`ERROR: ${e.message}`);
                 showStatus(`Update failed: ${e.message}`, true);
             } finally {
-                if (transport) {
-                    try { await transport.disconnect(); } catch (e) { updateLog(`Disconnect: ${e.message}`); }
-                }
-                flashInProgress = false;
-                $('btnFlashRelease').disabled = !currentManifest;
-                $('releaseSelect').disabled = releaseCache.length === 0;
-                $('btnRefreshReleases').disabled = false;
-                $('btnCheckVersion').disabled = false;
-                updateConnBadge(!!port);
+                endFlashOperation();
             }
+        }
+
+        async function flashFactoryRelease() {
+            if (flashInProgress || !currentManifest || !currentRelease) return;
+            if (disconnecting) {
+                showStatus('Wait for the current serial disconnect to finish', true);
+                return;
+            }
+            const manifest = currentManifest;
+            const release = currentRelease;
+            const files = new Map(localFactoryFiles);
+            try {
+                validateFactoryManifest(manifest, release);
+            } catch (e) {
+                showStatus(`Factory recovery is unavailable: ${e.message}`, true);
+                return;
+            }
+            const answer = prompt(`Factory flash ${release.tag_name} will ERASE THE ENTIRE 4MB FLASH and replace SPIFFS with defaults. Type FACTORY to continue.`);
+            if (answer !== 'FACTORY') return;
+            beginFlashOperation();
+            try {
+                const images = await loadFactoryImages(manifest, files);
+                await runWithLoader(async loader => {
+                    updateLog('Erasing the entire 4MB flash…');
+                    await loader.eraseFlash();
+                    updateLog('Writing verified factory images…');
+                    await loader.writeFlash({
+                        fileArray: images,
+                        flashMode: manifest.flashMode,
+                        flashFreq: manifest.flashFreq,
+                        flashSize: manifest.flashSize,
+                        eraseAll: false,
+                        compress: true,
+                        reportProgress: (fileIndex, written, total) => updateProgress(written, total)
+                    });
+                    updateLog('Factory images written and verified. Resetting device…');
+                    await loader.after('hard_reset');
+                });
+                currentVersion = 'Unknown';
+                $('currentVersion').textContent = 'Unknown (reconnect to verify)';
+                updateReleaseMatch();
+                updateLog(`Factory recovery installed ${release.tag_name}. Click Connect Device, then Check Device Version.`);
+                showStatus('Factory recovery completed successfully', false);
+            } catch (e) {
+                updateLog(`ERROR: ${e.message}`);
+                showStatus(`Factory recovery failed: ${e.message}`, true);
+            } finally {
+                endFlashOperation();
+            }
+        }
+
+        async function eraseEntireFlash() {
+            if (flashInProgress) return;
+            if (disconnecting) {
+                showStatus('Wait for the current serial disconnect to finish', true);
+                return;
+            }
+            const answer = prompt('This will ERASE THE ENTIRE 4MB FLASH, including firmware, NVS, otadata, and SPIFFS. Type ERASE to continue.');
+            if (answer !== 'ERASE') return;
+            beginFlashOperation();
+            try {
+                await runWithLoader(async loader => {
+                    updateLog('Erasing the entire 4MB flash…');
+                    await loader.eraseFlash();
+                });
+                currentVersion = 'Unknown';
+                $('currentVersion').textContent = 'Erased (no firmware installed)';
+                updateReleaseMatch();
+                $('updateProgress').value = 100;
+                updateLog('Full erase complete. The device is blank; use Factory recovery to install firmware.');
+                showStatus('Entire flash erased successfully', false);
+            } catch (e) {
+                updateLog(`ERROR: ${e.message}`);
+                showStatus(`Full erase failed: ${e.message}`, true);
+            } finally {
+                endFlashOperation();
+            }
+        }
+
+        function openUpdatePanel() {
+            if (flashInProgress) return;
+            updateMode = true;
+            $('configPanel').classList.remove('hidden');
+            const button = document.querySelector('.tab-btn[data-tab="update"]');
+            if (button) button.click();
         }
 
         // === Tab switching ===
@@ -1777,6 +2119,7 @@
         // === Button handlers ===
         $('btnConnect').addEventListener('click', connect);
         $('btnDisconnect').addEventListener('click', disconnect);
+        $('btnOpenUpdate').addEventListener('click', openUpdatePanel);
 
         $('btnGetConfig').addEventListener('click', () => sendCommand('CONFIG_GET'));
         $('btnNtfyStatus').addEventListener('click', () => sendCommand('NTFY_STATUS'));
@@ -1784,6 +2127,11 @@
         $('btnRefreshReleases').addEventListener('click', loadReleases);
         $('releaseSelect').addEventListener('change', selectRelease);
         $('btnFlashRelease').addEventListener('click', flashSelectedRelease);
+        $('manifestFile').addEventListener('change', useLocalManifest);
+        $('firmwareFile').addEventListener('change', selectLocalFirmware);
+        $('factoryFiles').addEventListener('change', selectFactoryFiles);
+        $('btnFactoryFlash').addEventListener('click', flashFactoryRelease);
+        $('btnEraseFlash').addEventListener('click', eraseEntireFlash);
         $('messageOrder').addEventListener('change', () => {
             messageNewestFirst = $('messageOrder').value !== 'oldest';
         });

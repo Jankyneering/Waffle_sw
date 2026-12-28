@@ -40,6 +40,9 @@ jobs:
       - name: Compile lolin-s3-mini-sx1278-debug
         run: pio run --project-dir waffle_platformio -e lolin-s3-mini-sx1278-debug
 
+      - name: Build default SPIFFS image
+        run: pio run --project-dir waffle_platformio -e lolin-s3-mini-sx1278-debug -t buildfs
+
       - name: Package release
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -57,7 +60,11 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           gh release create "$VERSION" \
+            release/bootloader.bin \
+            release/partitions.bin \
+            release/ota_data_initial.bin \
             release/firmware.bin \
+            release/spiffs.bin \
             release/manifest.json \
             release/sdkconfig.lolin-s3-mini-sx1278-debug \
             release/partitions.csv \

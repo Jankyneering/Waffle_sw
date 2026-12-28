@@ -29,6 +29,7 @@ Open-source POCSAG receiver built on ESP32 + SX1278/SX1262 + LCD + 3 buttons.
 - **Memory leaks**: `readConfig()` now frees `fileContent` and calls `cJSON_Delete()`. Static buffers replace heap-allocated globals.
 - **Stack sizes**: Reduced from 100KB (UI) / 50KB (radio) to 8KB each. LED task reduced to 2KB.
 - **Log spam**: Removed `esp_log_level_set("*", ESP_LOG_VERBOSE)` which set all tags to verbose.
+- **I2C driver**: Replaced the legacy I2C API with the ESP-IDF master driver and dynamically sized display transfers.
 - **Watchdog**: All tasks now subscribe to and feed the task watchdog (10s timeout).
 - **Buffer overflow**: `displayMessage()` now properly null-terminates. Message buffer enlarged to 128 bytes.
 - **u8g2 pass-by-value**: `drawRSSIbars()` and `createMenuBar()` now take `u8g2_t*` instead of copying the struct.
@@ -153,6 +154,23 @@ source ~/.zshrc
 
 The VSCode **PlatformIO IDE** extension (`platformio.platformio-ide`) can also manage PlatformIO Core itself.
 
+Update PlatformIO Core and the Espressif platform packages with:
+
+```bash
+source "$HOME/.platformio-venv/bin/activate"
+python -m pip install --upgrade platformio
+pio pkg update --global --platform espressif32
+pio --version
+pio pkg list --global
+```
+
+Clean and rebuild after updating so old objects and generated configuration are not reused:
+
+```bash
+pio run --project-dir waffle_platformio -e lolin-s3-mini-sx1278-debug -t clean
+pio run --project-dir waffle_platformio -e lolin-s3-mini-sx1278-debug
+```
+
 ### Erase and reflash
 
 Some PlatformIO espressif32 versions do not provide an `erase_flash` project target. Use esptool directly instead:
@@ -202,30 +220,49 @@ Stored messages use versioned CSV rows: `2,read,address,rssi,unix_timestamp,mess
 
 ### Firmware updates
 
-The **Nightly Alpha** workflow (`.github/workflows/nightly-alpha.yml`) compiles `lolin-s3-mini-sx1278-debug` using `sdkconfig.lolin-s3-mini-sx1278-debug`. It runs at 03:00 UTC on the default branch and can also be started manually from GitHub Actions. Each successful build creates an immutable `alpha-YYYYMMDD-HHMMSS` prerelease containing:
+The **Nightly Alpha** workflow (`.github/workflows/nightly-alpha.yml`) compiles `lolin-s3-mini-sx1278-debug` using `sdkconfig.lolin-s3-mini-sx1278-debug`. It runs at 03:00 UTC on the default branch and can also be started manually from GitHub Actions. Each successful build creates an `alpha-YYYYMMDD-HHMMSS` prerelease containing:
 
-- `firmware.bin`
-- `manifest.json` with the version, commit, app offset, partition bounds, flash settings, and SHA-256
+- `firmware.bin` for normal app-only updates
+- `bootloader.bin`, `partitions.bin`, `ota_data_initial.bin`, and `spiffs.bin` for factory recovery
+- `manifest.json` with the version, commit, image offsets, sizes, flash settings, and SHA-256 hashes
 - The exact sdkconfig and `partitions.csv` used for the build
 
-The selected Lolin S3 Mini environment uses 4MB flash, DIO mode, and 80MHz flash frequency. The release helper rejects incompatible partition layouts or flash settings before publishing.
+The selected Lolin S3 Mini environment uses 4MB flash, DIO mode, and 80MHz flash frequency. The release helper rejects incompatible partition layouts, flash settings, overlaps, and oversized images before publishing.
 
-To update or roll back through the WebUI:
+Serve the tool from a secure local context:
 
-1. Serve the tool from a secure local context, for example:
+```bash
+python3 -m http.server 8000 --bind 127.0.0.1 --directory tools
+```
 
-   ```bash
-   python3 -m http.server 8000 --bind 127.0.0.1 --directory tools
-   ```
+Open [the WebUI](http://localhost:8000/webserial_config.html) in Chrome or Edge. Internet access is required for the GitHub release list and the pinned `esptool-js` module. **VSCode and a local PlatformIO installation are not required for WebUI flashing.**
 
-   Open [the WebUI](http://localhost:8000/webserial_config.html) in Chrome or Edge. Internet access is required for GitHub releases and the pinned `esptool-js` module.
+#### Normal update or rollback
 
-2. Click **Connect Device**, open **Update**, and click **Check Device Version**. Firmware older than the `VERSION` command reports `Unknown` but can still be updated.
-3. Click **Refresh Releases** and select the latest release, or select an older alpha to roll back. Review the release notes and manifest links.
-4. Click **Install Selected Release** and confirm. Keep the device connected and do not reset or unplug it during the write.
-5. After the reset, click **Connect Device** and **Check Device Version** again to confirm the installed version.
+1. Click **Connect Device**, open **Update**, and click **Check Device Version**. Older firmware reports `Unknown (no VERSION response)`; this does not prevent updating.
+2. Click **Refresh Releases** and select the latest release or an older alpha to roll back.
+3. Click **Install Selected Release** and confirm. Keep the device connected and do not reset or unplug it during the write.
+4. After the reset, click **Connect Device** and **Check Device Version** again.
 
-The updater accepts only manifests for `lolin-s3-mini-sx1278-debug`, ESP32-S3, 4MB flash, DIO at 80MHz, and the expected app/SPIFFS layout. It verifies the firmware SHA-256 against the selected release manifest and checks the detected chip before writing. Flashing writes only `firmware.bin` at `0x10000` with `eraseAll: false`; the bootloader, NVS, otadata, and SPIFFS configuration/messages are preserved. Only releases containing both `firmware.bin` and `manifest.json` appear in the selector.
+Normal updates write only `firmware.bin` at `0x10000` with `eraseAll: false`. The bootloader, NVS, otadata, and SPIFFS configuration/messages are preserved.
+
+GitHub binary download URLs do not provide browser CORS headers. If automatic manifest or firmware loading fails, use the release links to download `manifest.json` and `firmware.bin`, then select them under **Local update files**. The WebUI validates the manifest against the selected release and verifies the firmware SHA-256 before opening the serial port.
+
+#### Factory recovery or a virgin ESP32
+
+Factory recovery erases the **entire 4MB flash**, then writes the bootloader, partition table, initial otadata, application, and default SPIFFS image. It permanently removes all configuration, messages, and NVS data. The default SPIFFS image is built from `waffle_platformio/data`.
+
+1. Click **Firmware Update / Recovery** in the Connection card. This works without a bootable device or an existing serial firmware connection.
+2. Select a release with factory images and load its manifest automatically or through **Local update files**.
+3. Download `bootloader.bin`, `partitions.bin`, `ota_data_initial.bin`, `firmware.bin`, and `spiffs.bin` from that release. Select all five files together in **Factory recovery / virgin ESP32**.
+4. Click **Erase & Factory Flash** and type `FACTORY` to confirm.
+5. After the reset, connect and check the device version.
+
+Every factory image is checked for its expected name, offset, size, release URL, and SHA-256 before the serial port is opened or the chip is erased. The updater also verifies the detected chip is ESP32-S3 with 4MB flash.
+
+#### Erase the entire flash
+
+Open **Firmware Update / Recovery**, click **Erase Entire Flash**, and type `ERASE`. No release files are needed. This wipes firmware, bootloader, NVS, otadata, and SPIFFS. The device remains blank and will not boot Waffle until factory recovery is performed.
 
 ### config.json
 

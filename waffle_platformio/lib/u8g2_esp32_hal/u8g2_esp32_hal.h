@@ -13,12 +13,7 @@
 
 #include "driver/gpio.h"
 
-#if defined(ESP_IDF_VERSION) && defined(ESP_IDF_VERSION_VAL) && (ESP_IDF_VERSION >= ((5 << 16) | (2 << 8) | (0)))
-#define U8G2_ESP32_HAL_USE_V2_I2C_API
 #include "driver/i2c_master.h"
-#else
-#include "driver/i2c.h"
-#endif
 
 #include "driver/spi_master.h"
 
@@ -30,11 +25,7 @@
 #define I2C_MASTER_NUM I2C_NUM_0 //  I2C port number for master dev
 #endif
 
-#define I2C_MASTER_TX_BUF_DISABLE 0 //  I2C master do not need buffer
-#define I2C_MASTER_RX_BUF_DISABLE 0 //  I2C master do not need buffer
 #define I2C_MASTER_FREQ_HZ 50000    //  I2C master clock frequency
-#define ACK_CHECK_EN 0x1            //  I2C master will check ack from slave
-#define ACK_CHECK_DIS 0x0           //  I2C master will not check ack from slave
 
 #ifdef __cplusplus
 extern "C" {
