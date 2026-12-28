@@ -2099,7 +2099,8 @@ void vWifiTask(void *pvParameters) {
             for (int i = 0; i < NTFY_POLL_INTERVAL_SEC; i++) {
                 EventBits_t bits = xEventGroupWaitBits(wifiEventGroup,
                     WIFI_CONFIG_BIT | WIFI_FAIL_BIT, pdFALSE, pdFALSE, pdMS_TO_TICKS(1000));
-                if (bits != 0 || !WIFI_ENABLED || !NTFY_ENABLED || !wifiConnected) {
+                if ((bits & (WIFI_CONFIG_BIT | WIFI_FAIL_BIT)) != 0 ||
+                    !WIFI_ENABLED || !NTFY_ENABLED || !wifiConnected) {
                     interrupted = true;
                     break;
                 }
