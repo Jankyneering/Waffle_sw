@@ -13,7 +13,7 @@ Open-source POCSAG receiver built on ESP32 + SX1278/SX1262 + LCD + 3 buttons.
   - [Erase and reflash](#erase-and-reflash)
   - [WebSerial Configuration Tool](#webserial-configuration-tool)
   - [config.json](#configjson)
-  - [DAPNET bridge push receiver](#dapnet-bridge-push-receiver)
+  - [ntfy notifications](#ntfy-notifications)
   - [TTGO LoRa32](#ttgo-lora32)
 - [Architecture](#architecture)
 - [Serial Command Reference](#serial-command-reference)
@@ -191,7 +191,7 @@ Supported commands (also usable from any serial terminal at 115200 baud):
 | `MSG_GET` | Dumps stored messages |
 | `MSG_CLEAR` | Clears message storage |
 | `STATUS` | Returns uptime, RSSI, heap info |
-| `PUSH_STATUS` | Returns bridge receiver state and IP address |
+| `NTFY_STATUS` | Returns ntfy connection and polling state |
 | `SCREEN_CAPTURE` | Sends framebuffer as hex (`SCREEN_BEGIN`…`SCREEN_END`) |
 | `BTN_UP` / `BTN_OK` / `BTN_DOWN` | Simulate button presses |
 | `REBOOT` | Restarts the device |
@@ -240,43 +240,45 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
   - `priority` : Alert priority (-1: ignore, 0: store, 1: vibrate+screen, 2: buzzer+vibrate+screen)
   - `comment` : Optional description string (max 31 chars), shown in the web UI message feed
 
-### DAPNET bridge push receiver
+### ntfy notifications
 
-Waffle can receive instant pushes from an external DAPNET bridge instead of waiting for the periodic DAPNET API fetch. The bridge handles subscriber allowlists, function filters, deduplication, and retries. Waffle applies its own enabled-RIC filter and uses the same storage, display, and alert path as radio messages.
+Waffle can poll an ntfy topic through the internet instead of receiving LAN-only webhooks. This replaces the earlier webhook receiver; the old `PUSH_*` settings are no longer used. The bridge publishes to ntfy, and Waffle reads new publications through its configured WiFi networks. No inbound port or public IP address is required on Waffle.
 
-1. In the Web UI, open **Settings → WiFi / DAPNET**.
-2. Enable WiFi and configure at least one known network.
-3. Enable **bridge pushes** and optionally set an `X-Api-Key` token.
-4. Click **Write to Device**, then **Check Push Status** to get the device IP address.
-5. Configure a bridge subscriber with webhook URL `http://<device-ip>/page`.
+1. In the Web UI, open **Settings → WiFi / DAPNET / ntfy**.
+2. Enable WiFi and configure every network SSID/password that Waffle may use. Waffle can only join configured networks; it does not join arbitrary unknown networks.
+3. Enable **ntfy polling** and enter the same server URL, topic, username, and password used by the bridge's ntfy target.
+4. Set the polling interval and click **Write to Device**.
+5. Use **Check ntfy Status** to inspect the connection and latest polling error.
 
-Example `subscribers.json` (replace the address, RICs, and token):
+Example Waffle configuration (replace all placeholder values):
 
 ```json
-[
-  {
-    "name": "waffle",
-    "rics": [1004, 4520],
-    "push": {
-      "target": "webhook",
-      "webhook_url": "http://192.168.1.50/page",
-      "webhook_header_name": "X-Api-Key",
-      "webhook_header_value": "replace-with-your-token"
-    }
-  }
-]
+{
+  "NTFY_ENABLED": true,
+  "NTFY_URL": "https://ntfy.example.com",
+  "NTFY_USER": "your-username",
+  "NTFY_PASS": "your-password",
+  "NTFY_TOPIC": "your-long-random-topic",
+  "NTFY_POLL_INTERVAL_SEC": 30
+}
 ```
 
-If `PUSH_TOKEN` is empty, omit `webhook_header_name` and `webhook_header_value`. The accepted JSON fields are `message` and `extra.ric`; `extra.received_at` is optional. Messages up to 255 characters and requests up to 2047 bytes are accepted. Valid pushes for RICs that are not enabled on Waffle are acknowledged but ignored.
+The bridge must include the RIC in a form Waffle can read. Waffle accepts structured `extra.ric` metadata when present; otherwise it looks for `RIC <address>` in the ntfy title, footer, or message body. The documented DAPNET title format, `DAPNET → RIC 1004 (func 3)`, is supported. Waffle still applies its own enabled-RIC filter after reading the publication.
 
-Push mode keeps WiFi connected using minimum modem sleep where supported, which uses more power than periodic handover. DAPNET API credentials are optional in this mode; when present, API fetching continues at the configured interval. Disable bridge pushes to restore periodic connect/fetch/disconnect behavior.
+Polling uses ntfy's `poll=1` API with Basic Auth when credentials are configured. The last message ID and an initial timestamp baseline are persisted in `/spiffs/ntfy_last.txt`, preventing cached messages from being displayed again after a restart. Changing the server, topic, or username resets the cursor. On the first run, Waffle starts at the current time after NTP synchronization rather than displaying the topic's old cache. Messages missed while offline can be recovered if the ntfy server still has them cached.
 
-The endpoint uses plain HTTP. Use it only on a trusted LAN or through an appropriately secured tunnel; do not expose it directly to the internet. The optional token is sent as `X-Api-Key` and is not included in status responses.
+The default polling interval is 30 seconds; allowed values are 5–3600 seconds. Delivery can therefore be delayed by the polling interval and network conditions. ntfy mode keeps WiFi connected using minimum modem sleep where supported, which uses more power than periodic handover. Disable ntfy to restore periodic DAPNET API connect/fetch/disconnect behavior.
+
+HTTPS is required whenever a username or password is set, and the ESP-IDF CA certificate bundle verifies the server certificate. Anonymous plain HTTP is supported for trusted local servers but is not recommended. Credentials are stored in `config.json`, like the existing DAPNET and WiFi credentials; protect configuration exports and SPIFFS images. Use a long, random, private topic as an additional precaution. Status responses do not include the server URL, topic, username, password, or message cursor.
 
 Configuration keys:
 
-- `PUSH_ENABLED` : Enables the bridge webhook receiver and persistent WiFi listening. Defaults to `false`.
-- `PUSH_TOKEN` : Optional shared token required in the `X-Api-Key` request header. Defaults to empty.
+- `NTFY_ENABLED` : Enables ntfy polling and persistent WiFi connection. Defaults to `false`.
+- `NTFY_URL` : ntfy server base URL, such as `https://ntfy.sh` or a self-hosted server. Defaults to `https://ntfy.sh`.
+- `NTFY_USER` : Optional Basic Auth username. Defaults to empty.
+- `NTFY_PASS` : Optional Basic Auth password. Defaults to empty.
+- `NTFY_TOPIC` : Topic to poll. Required when ntfy is enabled.
+- `NTFY_POLL_INTERVAL_SEC` : Delay between polls, from 5 to 3600 seconds. Defaults to 30.
 
 ### TTGO LoRa32
 
@@ -350,7 +352,7 @@ CONFIG_SET {"CALLSIGN":..} -> OK:Config saved
 MSG_GET                   -> MSGS_BEGIN\n<csv lines>\nMSGS_END
 MSG_CLEAR                 -> OK:Messages cleared
 STATUS                    -> STATUS:uptime=123,rssi=-95,xtime=1,free_heap=180000
-PUSH_STATUS               -> PUSH_STATUS:enabled=1,listening=1,ip=192.168.1.50,path=/page
+NTFY_STATUS               -> NTFY_STATUS:enabled=1,connected=1,state=NTFY,last_poll=1760000000,last_error=0,messages=4
 REBOOT                    -> OK:Rebooting
 ```
 

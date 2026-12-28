@@ -474,9 +474,9 @@
                     </label>
                 </div>
 
-                <!-- WiFi / DAPNET Handover -->
+                <!-- WiFi / DAPNET / ntfy -->
                 <details class="card collapsible-card" id="wifiHandoverCard">
-                    <summary>📡 WiFi / DAPNET</summary>
+                    <summary>📡 WiFi / DAPNET / ntfy</summary>
                     <div class="row" style="align-items:center;">
                         <div>
                             <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
@@ -502,26 +502,46 @@
                             <input type="password" id="dapnetPass" maxlength="63" placeholder="••••••••" autocomplete="new-password">
                         </div>
                     </div>
-                    <h3 style="margin-top:16px;font-size:0.9em;">DAPNET Bridge Push Receiver</h3>
+                    <h3 style="margin-top:16px;font-size:0.9em;">ntfy Notifications</h3>
                     <div class="row" style="align-items:center;">
                         <div>
                             <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
-                                <input type="checkbox" id="pushEnabled" style="width:auto;margin:0;"> Enable bridge pushes
+                                <input type="checkbox" id="ntfyEnabled" style="width:auto;margin:0;"> Enable ntfy polling
                             </label>
                         </div>
                         <div>
-                            <label for="pushToken">Optional X-Api-Key token</label>
-                            <input type="password" id="pushToken" maxlength="64" placeholder="Shared with the bridge" autocomplete="new-password">
+                            <label for="ntfyPollInterval">Poll interval (seconds)</label>
+                            <input type="number" id="ntfyPollInterval" value="30" min="5" max="3600" style="width:90px;">
+                        </div>
+                    </div>
+                    <div class="row" style="margin-top:8px;">
+                        <div>
+                            <label for="ntfyUrl">Server URL</label>
+                            <input type="url" id="ntfyUrl" maxlength="255" value="https://ntfy.sh" placeholder="https://ntfy.sh" autocomplete="off">
+                        </div>
+                        <div>
+                            <label for="ntfyTopic">Topic</label>
+                            <input type="text" id="ntfyTopic" maxlength="127" placeholder="your-private-topic" autocomplete="off">
+                        </div>
+                    </div>
+                    <div class="row" style="margin-top:8px;">
+                        <div>
+                            <label for="ntfyUser">Username</label>
+                            <input type="text" id="ntfyUser" maxlength="63" autocomplete="off">
+                        </div>
+                        <div>
+                            <label for="ntfyPass">Password</label>
+                            <input type="password" id="ntfyPass" maxlength="127" autocomplete="new-password">
                         </div>
                     </div>
                     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;">
-                        <button id="btnPushStatus" type="button">Check Push Status</button>
-                        <span id="pushStatus" style="color:#888;font-size:0.8em;">Disabled</span>
+                        <button id="btnNtfyStatus" type="button">Check ntfy Status</button>
+                        <span id="ntfyStatus" style="color:#888;font-size:0.8em;">Disabled</span>
                     </div>
                     <label style="font-size:0.8em;color:#666;">
-                        When enabled, Waffle keeps a known WiFi network connected with modem sleep and accepts
-                        bridge webhooks at http://&lt;device-ip&gt;/page. Use the same optional token as X-Api-Key
-                        in the bridge subscriber. Write to Device to apply these settings.
+                        Waffle polls this topic through any configured WiFi network with internet access.
+                        Use the same server, topic, and credentials in the bridge's ntfy target. HTTPS is required
+                        to protect credentials. Write to Device to apply these settings.
                     </label>
                     <h3 style="margin-top:16px;font-size:0.9em;">Known WiFi Networks (up to 32)</h3>
                     <table>
@@ -531,11 +551,11 @@
                         <tbody id="wifiTable"></tbody>
                     </table>
                     <label style="margin-top:8px;font-size:0.8em;color:#666;">
-                        When enabled without bridge pushes, the pager periodically scans for these networks. If one is found,
+                        When enabled without ntfy, the pager periodically scans for these networks. If one is found,
                         it connects, syncs time over NTP, fetches missed DAPNET messages via the API, then disconnects.
-                        Bridge push mode keeps the connection alive instead. The timezone is a fixed UTC offset in hours;
-                        daylight saving time is not automatic. DAPNET 401 means check the credentials; 403 means the
-                        account lacks read permission for /api/calls.
+                        ntfy mode keeps the connection alive and polls the configured topic instead. The timezone is a
+                        fixed UTC offset in hours; daylight saving time is not automatic. DAPNET 401 means check the
+                        credentials; 403 means the account lacks read permission for /api/calls.
                     </label>
                 </details>
 
@@ -1242,10 +1262,14 @@
                     $('timezoneOffset').value = config.TIMEZONE_OFFSET_H ?? 0;
                     $('dapnetUser').value = config.DAPNET_USER || '';
                     $('dapnetPass').value = config.DAPNET_PASS || '';
-                    $('pushEnabled').checked = !!config.PUSH_ENABLED;
-                    $('pushToken').value = config.PUSH_TOKEN || '';
-                    $('pushStatus').textContent = config.PUSH_ENABLED ? 'Enabled; check status' : 'Disabled';
-                    $('pushStatus').style.color = '#888';
+                    $('ntfyEnabled').checked = !!config.NTFY_ENABLED;
+                    $('ntfyUrl').value = config.NTFY_URL || 'https://ntfy.sh';
+                    $('ntfyUser').value = config.NTFY_USER || '';
+                    $('ntfyPass').value = config.NTFY_PASS || '';
+                    $('ntfyTopic').value = config.NTFY_TOPIC || '';
+                    $('ntfyPollInterval').value = config.NTFY_POLL_INTERVAL_SEC || 30;
+                    $('ntfyStatus').textContent = config.NTFY_ENABLED ? 'Enabled; check status' : 'Disabled';
+                    $('ntfyStatus').style.color = '#888';
                     setWiFiNetworksToTable(config.WIFI_NETWORKS || []);
                     log('Config received from device');
                     showStatus('Configuration loaded', false);
@@ -1296,17 +1320,27 @@
                         addMessageToFeed(ric, text, rssi, '', false, 0);
                     }
                 }
-            } else if (line.startsWith('PUSH_STATUS:')) {
+            } else if (line.startsWith('NTFY_STATUS:')) {
                 log(line);
                 const params = new URLSearchParams(line.substring(12).replace(/,/g, '&'));
                 const enabled = params.get('enabled') === '1';
-                const listening = params.get('listening') === '1';
-                const ip = params.get('ip') || 'unknown';
-                const path = params.get('path') || '/page';
-                $('pushStatus').textContent = listening
-                    ? `Listening at http://${ip}${path}`
-                    : enabled ? `Enabled; not listening (IP ${ip})` : 'Disabled';
-                $('pushStatus').style.color = listening ? '#7ee2a8' : '#888';
+                const connected = params.get('connected') === '1';
+                const state = params.get('state') || 'OFFLINE';
+                const lastError = parseInt(params.get('last_error')) || 0;
+                const messages = parseInt(params.get('messages')) || 0;
+                if (!enabled) {
+                    $('ntfyStatus').textContent = 'Disabled';
+                    $('ntfyStatus').style.color = '#888';
+                } else if (state === 'ERROR') {
+                    $('ntfyStatus').textContent = `Error ${lastError}; ${connected ? 'retrying' : 'offline'}`;
+                    $('ntfyStatus').style.color = '#ff8080';
+                } else if (connected) {
+                    $('ntfyStatus').textContent = `Connected; ${messages} message${messages === 1 ? '' : 's'} received`;
+                    $('ntfyStatus').style.color = '#7ee2a8';
+                } else {
+                    $('ntfyStatus').textContent = 'Enabled; not connected';
+                    $('ntfyStatus').style.color = '#ffb020';
+                }
             } else if (line.startsWith('OK:')) {
                 log(line);
                 // Don't show toast for expected button/config ACKs — only log them
@@ -1373,7 +1407,7 @@
         $('btnDisconnect').addEventListener('click', disconnect);
 
         $('btnGetConfig').addEventListener('click', () => sendCommand('CONFIG_GET'));
-        $('btnPushStatus').addEventListener('click', () => sendCommand('PUSH_STATUS'));
+        $('btnNtfyStatus').addEventListener('click', () => sendCommand('NTFY_STATUS'));
         $('messageOrder').addEventListener('change', () => {
             messageNewestFirst = $('messageOrder').value !== 'oldest';
         });
@@ -1420,6 +1454,24 @@
                     throw new Error('Offset must be between -1 and +1 MHz');
                 }
                 const invalidRics = validateRicRange();
+                const ntfyUrl = $('ntfyUrl').value.trim();
+                const ntfyTopic = $('ntfyTopic').value.trim();
+                const ntfyPollIntervalRaw = String($('ntfyPollInterval').value).trim();
+                const ntfyPollInterval = ntfyPollIntervalRaw === '' ? 30 : Number(ntfyPollIntervalRaw);
+                if ($('ntfyEnabled').checked) {
+                    if (!/^https?:\/\//.test(ntfyUrl)) {
+                        throw new Error('ntfy server URL must start with http:// or https://');
+                    }
+                    if (!ntfyTopic) {
+                        throw new Error('ntfy topic is required');
+                    }
+                    if (ntfyUrl.startsWith('http://') && ($('ntfyUser').value || $('ntfyPass').value)) {
+                        throw new Error('Use HTTPS when ntfy username or password is set');
+                    }
+                    if (!Number.isInteger(ntfyPollInterval) || ntfyPollInterval < 5 || ntfyPollInterval > 3600) {
+                        throw new Error('ntfy poll interval must be between 5 and 3600 seconds');
+                    }
+                }
 
                 // Step 1: CONFIG_BEGIN with header
                 bar.style.width = '0%';
@@ -1468,8 +1520,12 @@
                     timezone: parseInt($('timezoneOffset').value) || 0,
                     user: $('dapnetUser').value,
                     pass: $('dapnetPass').value,
-                    pushEnabled: $('pushEnabled').checked,
-                    pushToken: $('pushToken').value
+                    ntfyEnabled: $('ntfyEnabled').checked,
+                    ntfyUrl: ntfyUrl,
+                    ntfyUser: $('ntfyUser').value,
+                    ntfyPass: $('ntfyPass').value,
+                    ntfyTopic: ntfyTopic,
+                    ntfyPollInterval: ntfyPollInterval
                 }));
                 await sleep(200);
 

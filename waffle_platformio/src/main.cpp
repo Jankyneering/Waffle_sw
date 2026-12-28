@@ -10,11 +10,11 @@
 #include <esp_wifi.h>
 #include <esp_event.h>
 #include <esp_http_client.h>
-#include <esp_http_server.h>
+#include <esp_crt_bundle.h>
 #include <esp_netif.h>
 #include <esp_netif_sntp.h>
-#include <lwip/ip4_addr.h>
 #include <nvs_flash.h>
+#include <ctype.h>
 #include <fcntl.h>
 #include <math.h>
 #include <freertos/FreeRTOS.h>
@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <time.h>
@@ -112,16 +113,18 @@ double FREQUENCY_MHZ = FREQUENCY;
 double OFFSET_MHZ = OFFSET;
 RicEntry rics[MAX_RICS];
 
-// === WiFi / DAPNET Handover Configuration ===
+// === WiFi / DAPNET / ntfy Configuration ===
 #define MAX_WIFI_NETWORKS 32
 #define WIFI_SSID_MAX 32
 #define WIFI_PASS_MAX 64
 #define DAPNET_USER_MAX 32
 #define DAPNET_PASS_MAX 64
-#define PUSH_TOKEN_MAX 65
-#define PUSH_HTTP_PORT 80
-#define PUSH_HTTP_PATH "/page"
-#define PUSH_BODY_MAX 2048
+#define NTFY_URL_MAX 256
+#define NTFY_USER_MAX 64
+#define NTFY_PASS_MAX 128
+#define NTFY_TOPIC_MAX 128
+#define NTFY_ID_MAX 128
+#define NTFY_RESP_MAX 8192
 
 typedef struct {
     char ssid[WIFI_SSID_MAX];
@@ -132,8 +135,12 @@ bool WIFI_ENABLED = false;
 int WIFI_CHECK_INTERVAL_MIN = 5;  // minutes between DAPNET fetch attempts
 char DAPNET_USER[DAPNET_USER_MAX] = "";
 char DAPNET_PASS[DAPNET_PASS_MAX] = "";
-bool PUSH_ENABLED = false;
-char PUSH_TOKEN[PUSH_TOKEN_MAX] = "";
+bool NTFY_ENABLED = false;
+char NTFY_URL[NTFY_URL_MAX] = "https://ntfy.sh";
+char NTFY_USER[NTFY_USER_MAX] = "";
+char NTFY_PASS[NTFY_PASS_MAX] = "";
+char NTFY_TOPIC[NTFY_TOPIC_MAX] = "";
+int NTFY_POLL_INTERVAL_SEC = 30;
 WiFiNetwork wifiNetworks[MAX_WIFI_NETWORKS];
 
 // WiFi runtime state (for status icon and task coordination)
@@ -141,22 +148,28 @@ typedef enum {
     WIFI_STATE_OFF = 0,      // WiFi disabled or idle between checks
     WIFI_STATE_SCANNING,     // Scanning for known networks
     WIFI_STATE_CONNECTING,   // Connecting to a known network
-    WIFI_STATE_FETCHING,     // Fetching DAPNET messages
+    WIFI_STATE_FETCHING,     // Fetching DAPNET or ntfy messages
     WIFI_STATE_ERROR,        // Last attempt failed
-    WIFI_STATE_LISTENING,
+    WIFI_STATE_NTFY,
 } WiFiState;
 
 static volatile WiFiState wifiState = WIFI_STATE_OFF;
 static volatile bool wifiConnected = false;
 static time_t lastDapnetFetch = 0;  // Unix timestamp of last successful fetch
 static EventGroupHandle_t wifiEventGroup = NULL;
-static httpd_handle_t pushServer = NULL;
+static char ntfyLastId[NTFY_ID_MAX] = "";
+static time_t ntfyBaseline = 0;
+static uint32_t ntfyStateHash = 0;
+static time_t ntfyLastPoll = 0;
+static int ntfyLastError = 0;
+static unsigned long ntfyMessageCount = 0;
 static const int WIFI_CONNECTED_BIT = BIT0;
 static const int WIFI_FAIL_BIT = BIT1;
 static const int WIFI_CONFIG_BIT = BIT2;
 
 #define DAPNET_API_URL "http://hampager.de/api/calls"
 #define DAPNET_LAST_FILE "/spiffs/dapnet_last.txt"
+#define NTFY_LAST_FILE "/spiffs/ntfy_last.txt"
 #define WIFI_NTP_SERVER "pool.ntp.org"
 
 static const UBaseType_t UITaskPriority    = 2;
@@ -380,8 +393,12 @@ void readConfig() {
     resetLoggerConfig();
     DAPNET_USER[0] = 0;
     DAPNET_PASS[0] = 0;
-    PUSH_ENABLED = false;
-    PUSH_TOKEN[0] = 0;
+    NTFY_ENABLED = false;
+    snprintf(NTFY_URL, sizeof(NTFY_URL), "https://ntfy.sh");
+    NTFY_USER[0] = 0;
+    NTFY_PASS[0] = 0;
+    NTFY_TOPIC[0] = 0;
+    NTFY_POLL_INTERVAL_SEC = 30;
     for (int i = 0; i < MAX_WIFI_NETWORKS; i++) {
         wifiNetworks[i].ssid[0] = 0;
         wifiNetworks[i].password[0] = 0;
@@ -500,7 +517,7 @@ void readConfig() {
         }
     }
 
-    // === WiFi / DAPNET settings ===
+    // === WiFi / DAPNET / ntfy settings ===
     cJSON *wifiEnabled = cJSON_GetObjectItem(root, "WIFI_ENABLED");
     if (wifiEnabled != NULL && cJSON_IsBool(wifiEnabled)) {
         WIFI_ENABLED = cJSON_IsTrue(wifiEnabled);
@@ -524,15 +541,40 @@ void readConfig() {
         DAPNET_PASS[DAPNET_PASS_MAX - 1] = 0;
     }
 
-    cJSON *pushEnabled = cJSON_GetObjectItem(root, "PUSH_ENABLED");
-    if (pushEnabled != NULL && cJSON_IsBool(pushEnabled)) {
-        PUSH_ENABLED = cJSON_IsTrue(pushEnabled);
+    cJSON *ntfyEnabled = cJSON_GetObjectItem(root, "NTFY_ENABLED");
+    if (ntfyEnabled != NULL && cJSON_IsBool(ntfyEnabled)) {
+        NTFY_ENABLED = cJSON_IsTrue(ntfyEnabled);
     }
 
-    cJSON *pushToken = cJSON_GetObjectItem(root, "PUSH_TOKEN");
-    if (pushToken != NULL && cJSON_IsString(pushToken)) {
-        strncpy(PUSH_TOKEN, pushToken->valuestring, PUSH_TOKEN_MAX - 1);
-        PUSH_TOKEN[PUSH_TOKEN_MAX - 1] = 0;
+    cJSON *ntfyUrl = cJSON_GetObjectItem(root, "NTFY_URL");
+    if (ntfyUrl != NULL && cJSON_IsString(ntfyUrl)) {
+        strncpy(NTFY_URL, ntfyUrl->valuestring, NTFY_URL_MAX - 1);
+        NTFY_URL[NTFY_URL_MAX - 1] = 0;
+    }
+
+    cJSON *ntfyUser = cJSON_GetObjectItem(root, "NTFY_USER");
+    if (ntfyUser != NULL && cJSON_IsString(ntfyUser)) {
+        strncpy(NTFY_USER, ntfyUser->valuestring, NTFY_USER_MAX - 1);
+        NTFY_USER[NTFY_USER_MAX - 1] = 0;
+    }
+
+    cJSON *ntfyPass = cJSON_GetObjectItem(root, "NTFY_PASS");
+    if (ntfyPass != NULL && cJSON_IsString(ntfyPass)) {
+        strncpy(NTFY_PASS, ntfyPass->valuestring, NTFY_PASS_MAX - 1);
+        NTFY_PASS[NTFY_PASS_MAX - 1] = 0;
+    }
+
+    cJSON *ntfyTopic = cJSON_GetObjectItem(root, "NTFY_TOPIC");
+    if (ntfyTopic != NULL && cJSON_IsString(ntfyTopic)) {
+        strncpy(NTFY_TOPIC, ntfyTopic->valuestring, NTFY_TOPIC_MAX - 1);
+        NTFY_TOPIC[NTFY_TOPIC_MAX - 1] = 0;
+    }
+
+    cJSON *ntfyPollInterval = cJSON_GetObjectItem(root, "NTFY_POLL_INTERVAL_SEC");
+    if (ntfyPollInterval != NULL && cJSON_IsNumber(ntfyPollInterval)) {
+        NTFY_POLL_INTERVAL_SEC = ntfyPollInterval->valueint;
+        if (NTFY_POLL_INTERVAL_SEC < 5) NTFY_POLL_INTERVAL_SEC = 5;
+        if (NTFY_POLL_INTERVAL_SEC > 3600) NTFY_POLL_INTERVAL_SEC = 3600;
     }
 
     cJSON *wifiNets = cJSON_GetObjectItem(root, "WIFI_NETWORKS");
@@ -1146,7 +1188,7 @@ static bool processIncomingMessage(int addr, int rssi, const char *incomingMessa
 }
 
 // ============================================================
-// WiFi / DAPNET Handover
+// WiFi / DAPNET / ntfy
 // ============================================================
 
 static void wifiEventHandler(void *arg, esp_event_base_t eventBase,
@@ -1216,159 +1258,407 @@ static time_t parseIso8601(const char *str) {
     return 0;
 }
 
-static bool getWifiIpAddress(char *buf, size_t bufSize) {
-    esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-    if (netif == NULL) return false;
-    esp_netif_ip_info_t ipInfo;
-    if (esp_netif_get_ip_info(netif, &ipInfo) != ESP_OK || ipInfo.ip.addr == 0) {
-        return false;
+static uint32_t hashNtfyConfig() {
+    uint32_t hash = 2166136261u;
+    const char *fields[] = { NTFY_URL, NTFY_TOPIC, NTFY_USER };
+    for (int i = 0; i < 3; i++) {
+        for (const unsigned char *p = (const unsigned char *)fields[i]; *p; p++) {
+            hash ^= *p;
+            hash *= 16777619u;
+        }
+        hash ^= 0xffu;
+        hash *= 16777619u;
     }
-    snprintf(buf, bufSize, IPSTR, IP2STR(&ipInfo.ip));
+    return hash;
+}
+
+static void saveNtfyState() {
+    FILE *f = fopen(NTFY_LAST_FILE, "w");
+    if (f == NULL) return;
+    fprintf(f, "%08x\n%s\n%ld\n", (unsigned int)ntfyStateHash, ntfyLastId, (long)ntfyBaseline);
+    fclose(f);
+}
+
+static void loadNtfyState() {
+    ntfyStateHash = hashNtfyConfig();
+    ntfyLastId[0] = 0;
+    ntfyBaseline = 0;
+    bool valid = false;
+    FILE *f = fopen(NTFY_LAST_FILE, "r");
+    if (f != NULL) {
+        char line[NTFY_ID_MAX];
+        unsigned int storedHash = 0;
+        if (fgets(line, sizeof(line), f) != NULL && sscanf(line, "%x", &storedHash) == 1 &&
+            storedHash == ntfyStateHash) {
+            valid = true;
+            if (fgets(ntfyLastId, sizeof(ntfyLastId), f) != NULL) {
+                ntfyLastId[strcspn(ntfyLastId, "\r\n")] = 0;
+            }
+            if (fgets(line, sizeof(line), f) != NULL) {
+                ntfyBaseline = (time_t)atol(line);
+            }
+        }
+        fclose(f);
+    }
+    if (!valid) {
+        ntfyLastId[0] = 0;
+        ntfyBaseline = 0;
+        saveNtfyState();
+    }
+}
+
+static void resetNtfyStateForConfig() {
+    uint32_t hash = hashNtfyConfig();
+    if (hash == ntfyStateHash) return;
+    ntfyStateHash = hash;
+    ntfyLastId[0] = 0;
+    ntfyBaseline = 0;
+    saveNtfyState();
+}
+
+static bool urlEncodeComponent(const char *input, char *output, size_t outputSize) {
+    static const char hex[] = "0123456789ABCDEF";
+    size_t out = 0;
+    for (const unsigned char *p = (const unsigned char *)input; *p; p++) {
+        unsigned char c = *p;
+        bool unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                          (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~';
+        size_t needed = unreserved ? 1 : 3;
+        if (out + needed + 1 > outputSize) return false;
+        if (unreserved) {
+            output[out++] = (char)c;
+        } else {
+            output[out++] = '%';
+            output[out++] = hex[c >> 4];
+            output[out++] = hex[c & 0x0f];
+        }
+    }
+    if (out + 1 > outputSize) return false;
+    output[out] = 0;
     return true;
+}
+
+static bool findRicInText(const char *text, int *ric) {
+    if (text == NULL) return false;
+    for (const char *p = text; *p; p++) {
+        if (p > text && (isalnum((unsigned char)p[-1]) || p[-1] == '_')) continue;
+        if (strncasecmp(p, "RIC", 3) != 0) continue;
+        const char *q = p + 3;
+        while (*q == ' ' || *q == '\t' || *q == ':' || *q == '#') q++;
+        if (!isdigit((unsigned char)*q)) continue;
+        char *end = NULL;
+        long value = strtol(q, &end, 10);
+        if (end == q || value <= 0 || value > POCSAG_MAX_RIC) continue;
+        *ric = (int)value;
+        return true;
+    }
+    return false;
 }
 
 typedef enum {
-    PUSH_MESSAGE_OK,
-    PUSH_MESSAGE_INVALID,
-    PUSH_MESSAGE_TOO_LARGE,
-} PushMessageStatus;
+    NTFY_PARSE_OK,
+    NTFY_PARSE_INVALID,
+    NTFY_PARSE_TOO_LARGE,
+    NTFY_PARSE_NO_RIC,
+} NtfyParseStatus;
 
-static PushMessageStatus parsePushMessage(cJSON *root, int *ric, char *text,
-                                          size_t textSize, time_t *timestamp) {
-    if (root == NULL || !cJSON_IsObject(root)) return PUSH_MESSAGE_INVALID;
-    cJSON *messageJson = cJSON_GetObjectItem(root, "message");
-    cJSON *extra = cJSON_GetObjectItem(root, "extra");
-    if (messageJson == NULL || !cJSON_IsString(messageJson) ||
-        messageJson->valuestring == NULL || extra == NULL || !cJSON_IsObject(extra)) {
-        return PUSH_MESSAGE_INVALID;
-    }
-    cJSON *ricJson = cJSON_GetObjectItem(extra, "ric");
-    if (ricJson == NULL || !cJSON_IsNumber(ricJson)) return PUSH_MESSAGE_INVALID;
-    int parsedRic = ricJson->valueint;
-    if (parsedRic <= 0 || parsedRic > POCSAG_MAX_RIC ||
-        ricJson->valuedouble != (double)parsedRic) {
-        return PUSH_MESSAGE_INVALID;
-    }
-    size_t messageLen = strlen(messageJson->valuestring);
-    if (messageLen >= textSize || messageLen >= STORED_MESSAGE_TEXT_MAX) {
-        return PUSH_MESSAGE_TOO_LARGE;
-    }
-    memcpy(text, messageJson->valuestring, messageLen + 1);
-    *ric = parsedRic;
-    *timestamp = 0;
-    cJSON *receivedAt = cJSON_GetObjectItem(extra, "received_at");
-    if (receivedAt != NULL && cJSON_IsString(receivedAt) && receivedAt->valuestring != NULL) {
-        *timestamp = parseIso8601(receivedAt->valuestring);
-    }
-    return PUSH_MESSAGE_OK;
-}
-
-static esp_err_t pushHttpError(httpd_req_t *req, const char *status, const char *message) {
-    httpd_resp_set_status(req, status);
-    httpd_resp_set_type(req, "text/plain");
-    return httpd_resp_send(req, message, HTTPD_RESP_USE_STRLEN);
-}
-
-static esp_err_t pushHttpHandler(httpd_req_t *req) {
-    if (req->method != HTTP_POST) {
-        httpd_resp_set_hdr(req, "Allow", "POST");
-        return pushHttpError(req, "405 Method Not Allowed", "POST only");
-    }
-    if (PUSH_TOKEN[0] != 0) {
-        char token[PUSH_TOKEN_MAX];
-        esp_err_t headerErr = httpd_req_get_hdr_value_str(req, "X-Api-Key", token, sizeof(token));
-        if (headerErr != ESP_OK || strcmp(token, PUSH_TOKEN) != 0) {
-            return pushHttpError(req, "401 Unauthorized", "Unauthorized");
-        }
-    }
-    if (req->content_len == 0) {
-        return pushHttpError(req, "400 Bad Request", "Empty request");
-    }
-    if (req->content_len >= PUSH_BODY_MAX) {
-        return pushHttpError(req, "413 Payload Too Large", "Request too large");
-    }
-
-    char body[PUSH_BODY_MAX];
-    size_t received = 0;
-    while (received < req->content_len) {
-        int ret = httpd_req_recv(req, body + received, req->content_len - received);
-        if (ret == HTTPD_SOCK_ERR_TIMEOUT) continue;
-        if (ret <= 0) return pushHttpError(req, "400 Bad Request", "Incomplete request");
-        received += ret;
-    }
-    body[received] = 0;
-
-    cJSON *root = cJSON_Parse(body);
-    int ric = 0;
+typedef struct {
+    char id[NTFY_ID_MAX];
     char text[STORED_MESSAGE_TEXT_MAX];
-    time_t timestamp = 0;
-    PushMessageStatus parseStatus = parsePushMessage(root, &ric, text, sizeof(text), &timestamp);
-    if (root != NULL) cJSON_Delete(root);
-    if (parseStatus == PUSH_MESSAGE_TOO_LARGE) {
-        return pushHttpError(req, "413 Payload Too Large", "Message too long");
-    }
-    if (parseStatus != PUSH_MESSAGE_OK) {
-        return pushHttpError(req, "400 Bad Request", "Expected message and extra.ric");
-    }
+    int ric;
+    time_t timestamp;
+} NtfyMessage;
 
-    bool matched = processIncomingMessage(ric, -1, text, timestamp);
-    ESP_LOGI(TAG_WIFI, "Bridge push RIC %d: %s", ric, matched ? "matched" : "ignored");
-    httpd_resp_set_type(req, "application/json");
-    return httpd_resp_send(req, "{}", 2);
+static const char *jsonStringValue(cJSON *root, const char *key) {
+    cJSON *item = cJSON_GetObjectItem(root, key);
+    if (item == NULL || !cJSON_IsString(item) || item->valuestring == NULL) return NULL;
+    return item->valuestring;
 }
 
-static bool startPushServer() {
-    if (pushServer != NULL) return true;
-    if (!PUSH_ENABLED || !wifiConnected) return false;
-
-    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.server_port = PUSH_HTTP_PORT;
-    config.stack_size = 12288;
-    config.max_uri_handlers = 4;
-    config.lru_purge_enable = true;
-    esp_err_t err = httpd_start(&pushServer, &config);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG_WIFI, "Push HTTP server start failed: %d", err);
-        pushServer = NULL;
-        return false;
-    }
-
-    httpd_uri_t page = {};
-    page.uri = PUSH_HTTP_PATH;
-    page.method = HTTP_POST;
-    page.handler = pushHttpHandler;
-    err = httpd_register_uri_handler(pushServer, &page);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG_WIFI, "Push URI registration failed: %d", err);
-        httpd_stop(pushServer);
-        pushServer = NULL;
-        return false;
-    }
-
-    char ip[16];
-    if (getWifiIpAddress(ip, sizeof(ip))) {
-        ESP_LOGI(TAG_WIFI, "Bridge push receiver: http://%s%s", ip, PUSH_HTTP_PATH);
-    }
+static bool jsonRicValue(cJSON *root, int *ric) {
+    cJSON *extra = cJSON_GetObjectItem(root, "extra");
+    if (extra == NULL || !cJSON_IsObject(extra)) return false;
+    cJSON *item = cJSON_GetObjectItem(extra, "ric");
+    if (item == NULL || !cJSON_IsNumber(item)) return false;
+    int value = item->valueint;
+    if (value <= 0 || value > POCSAG_MAX_RIC || item->valuedouble != (double)value) return false;
+    *ric = value;
     return true;
 }
 
-static void stopPushServer() {
-    if (pushServer != NULL) {
-        httpd_stop(pushServer);
-        pushServer = NULL;
+static NtfyParseStatus parseNtfyMessage(cJSON *root, NtfyMessage *out) {
+    memset(out, 0, sizeof(*out));
+    out->ric = -1;
+    if (root == NULL || !cJSON_IsObject(root)) return NTFY_PARSE_INVALID;
+    const char *event = jsonStringValue(root, "event");
+    if (event == NULL || strcmp(event, "message") != 0) return NTFY_PARSE_INVALID;
+    const char *id = jsonStringValue(root, "id");
+    if (id == NULL || id[0] == 0 || strlen(id) >= sizeof(out->id)) return NTFY_PARSE_INVALID;
+    strcpy(out->id, id);
+
+    cJSON *timeItem = cJSON_GetObjectItem(root, "time");
+    if (timeItem != NULL && cJSON_IsNumber(timeItem)) {
+        out->timestamp = (time_t)timeItem->valuedouble;
     }
+
+    const char *body = jsonStringValue(root, "message");
+    if (body == NULL) return NTFY_PARSE_INVALID;
+    const char *trimmed = body;
+    while (isspace((unsigned char)*trimmed)) trimmed++;
+    cJSON *nested = NULL;
+    cJSON *payload = root;
+    const char *text = body;
+    if (*trimmed == '{') {
+        nested = cJSON_Parse(trimmed);
+        if (nested != NULL && cJSON_IsObject(nested)) {
+            const char *nestedText = jsonStringValue(nested, "message");
+            if (nestedText != NULL) {
+                payload = nested;
+                text = nestedText;
+            }
+        }
+    }
+    if (text == NULL) {
+        if (nested != NULL) cJSON_Delete(nested);
+        return NTFY_PARSE_INVALID;
+    }
+    size_t textLen = strlen(text);
+    if (textLen >= sizeof(out->text)) {
+        if (nested != NULL) cJSON_Delete(nested);
+        return NTFY_PARSE_TOO_LARGE;
+    }
+    memcpy(out->text, text, textLen + 1);
+
+    if (!jsonRicValue(payload, &out->ric) && payload != root) {
+        jsonRicValue(root, &out->ric);
+    }
+
+    cJSON *extra = cJSON_GetObjectItem(payload, "extra");
+    const char *receivedAt = extra != NULL ? jsonStringValue(extra, "received_at") : NULL;
+    if (receivedAt != NULL) {
+        time_t parsedTime = parseIso8601(receivedAt);
+        if (parsedTime > 0) out->timestamp = parsedTime;
+    }
+
+    if (out->ric < 0) {
+        const char *keys[] = { "title", "footer" };
+        for (int i = 0; i < 2 && out->ric < 0; i++) {
+            if (findRicInText(jsonStringValue(payload, keys[i]), &out->ric)) break;
+            if (payload != root) findRicInText(jsonStringValue(root, keys[i]), &out->ric);
+        }
+    }
+    if (out->ric < 0) findRicInText(out->text, &out->ric);
+    if (nested != NULL) cJSON_Delete(nested);
+    return out->ric > 0 ? NTFY_PARSE_OK : NTFY_PARSE_NO_RIC;
 }
 
-static bool pushPowerSaveAttempted = false;
+static char ntfyRespBuf[NTFY_RESP_MAX];
+static int ntfyRespLen = 0;
+static bool ntfyRespOverflow = false;
 
-static void configurePushPowerSave() {
-    if (pushPowerSaveAttempted) return;
-    pushPowerSaveAttempted = true;
+static esp_err_t ntfyHttpEventHandler(esp_http_client_event_t *evt) {
+    if (evt->event_id == HTTP_EVENT_ON_DATA) {
+        int remaining = NTFY_RESP_MAX - 1 - ntfyRespLen;
+        int copyLen = evt->data_len;
+        if (copyLen > remaining) {
+            copyLen = remaining;
+            ntfyRespOverflow = true;
+        }
+        if (copyLen > 0) {
+            memcpy(ntfyRespBuf + ntfyRespLen, evt->data, copyLen);
+            ntfyRespLen += copyLen;
+            ntfyRespBuf[ntfyRespLen] = 0;
+        }
+        if (evt->data_len > remaining) ntfyRespOverflow = true;
+    }
+    return ESP_OK;
+}
+
+static int processNtfyResponse(char *buffer) {
+    int processed = 0;
+    bool stateChanged = false;
+    char *saveptr = NULL;
+    char *line = strtok_r(buffer, "\n", &saveptr);
+    while (line != NULL) {
+        size_t lineLen = strlen(line);
+        if (lineLen > 0 && line[lineLen - 1] == '\r') line[lineLen - 1] = 0;
+        if (line[0] != 0) {
+            cJSON *root = cJSON_Parse(line);
+            if (root == NULL) {
+                ESP_LOGW(TAG_WIFI, "Invalid JSON line in ntfy response");
+            } else {
+                NtfyMessage msg;
+                NtfyParseStatus status = parseNtfyMessage(root, &msg);
+                if (status == NTFY_PARSE_OK && strcmp(msg.id, ntfyLastId) != 0) {
+                    bool matched = processIncomingMessage(msg.ric, -1, msg.text, msg.timestamp);
+                    ntfyMessageCount++;
+                    processed++;
+                    ESP_LOGI(TAG_WIFI, "ntfy RIC %d: %s", msg.ric, matched ? "matched" : "ignored");
+                } else if (status != NTFY_PARSE_OK && msg.id[0] != 0) {
+                    ESP_LOGW(TAG_WIFI, "Skipping ntfy message %.32s (status %d)", msg.id, status);
+                }
+                if (msg.id[0] != 0 && strcmp(msg.id, ntfyLastId) != 0) {
+                    strcpy(ntfyLastId, msg.id);
+                    stateChanged = true;
+                }
+                cJSON_Delete(root);
+            }
+        }
+        line = strtok_r(NULL, "\n", &saveptr);
+    }
+    if (stateChanged) saveNtfyState();
+    return processed;
+}
+
+static bool base64Encode(const char *input, char *output, size_t outputSize) {
+    static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t inputLen = strlen(input);
+    size_t out = 0;
+    for (size_t i = 0; i < inputLen; i += 3) {
+        uint32_t triple = (uint8_t)input[i] << 16;
+        if (i + 1 < inputLen) triple |= (uint8_t)input[i + 1] << 8;
+        if (i + 2 < inputLen) triple |= (uint8_t)input[i + 2];
+        char encoded[4] = {
+            alphabet[(triple >> 18) & 0x3f],
+            alphabet[(triple >> 12) & 0x3f],
+            (i + 1 < inputLen) ? alphabet[(triple >> 6) & 0x3f] : '=',
+            (i + 2 < inputLen) ? alphabet[triple & 0x3f] : '='
+        };
+        if (out + 5 > outputSize) return false;
+        memcpy(output + out, encoded, 4);
+        out += 4;
+    }
+    if (out + 1 > outputSize) return false;
+    output[out] = 0;
+    return true;
+}
+
+static esp_err_t setNtfyBasicAuth(esp_http_client_handle_t client) {
+    if (NTFY_USER[0] == 0 && NTFY_PASS[0] == 0) return ESP_OK;
+    char auth[NTFY_USER_MAX + NTFY_PASS_MAX + 2];
+    snprintf(auth, sizeof(auth), "%s:%s", NTFY_USER, NTFY_PASS);
+    char encoded[((NTFY_USER_MAX + NTFY_PASS_MAX + 2) * 4) / 3 + 8];
+    if (!base64Encode(auth, encoded, sizeof(encoded))) return ESP_FAIL;
+    char header[sizeof(encoded) + 8];
+    snprintf(header, sizeof(header), "Basic %s", encoded);
+    return esp_http_client_set_header(client, "Authorization", header);
+}
+
+static char ntfyRequestUrl[NTFY_URL_MAX + NTFY_TOPIC_MAX * 3 + NTFY_ID_MAX * 3 + 64];
+
+static int fetchNtfyMessages() {
+    ntfyLastError = 0;
+    resetNtfyStateForConfig();
+    if (!NTFY_ENABLED || !wifiConnected) return -1;
+    if ((strncmp(NTFY_URL, "http://", 7) != 0 && strncmp(NTFY_URL, "https://", 8) != 0) ||
+        NTFY_TOPIC[0] == 0) {
+        ESP_LOGE(TAG_WIFI, "ntfy URL and topic are required");
+        ntfyLastError = -1;
+        return -1;
+    }
+    if ((NTFY_USER[0] != 0 || NTFY_PASS[0] != 0) && strncmp(NTFY_URL, "https://", 8) != 0) {
+        ESP_LOGE(TAG_WIFI, "ntfy credentials require HTTPS");
+        ntfyLastError = -1;
+        return -1;
+    }
+    if (ntfyLastId[0] == 0 && ntfyBaseline <= 0) {
+        if (!clockValid) {
+            ESP_LOGW(TAG_WIFI, "Valid time is required for the initial ntfy baseline");
+            ntfyLastError = -1;
+            return -1;
+        }
+        ntfyBaseline = time(NULL);
+        saveNtfyState();
+    }
+
+    char topic[NTFY_TOPIC_MAX * 3];
+    char since[NTFY_ID_MAX * 3];
+    if (!urlEncodeComponent(NTFY_TOPIC, topic, sizeof(topic))) {
+        ntfyLastError = -1;
+        return -1;
+    }
+    if (ntfyLastId[0] != 0) {
+        if (!urlEncodeComponent(ntfyLastId, since, sizeof(since))) {
+            ntfyLastError = -1;
+            return -1;
+        }
+    } else {
+        snprintf(since, sizeof(since), "%ld", (long)ntfyBaseline);
+    }
+
+    size_t baseLen = strlen(NTFY_URL);
+    while (baseLen > 0 && NTFY_URL[baseLen - 1] == '/') baseLen--;
+    int urlLen = snprintf(ntfyRequestUrl, sizeof(ntfyRequestUrl), "%.*s/%s/json?poll=1&since=%s",
+                          (int)baseLen, NTFY_URL, topic, since);
+    if (urlLen < 0 || urlLen >= (int)sizeof(ntfyRequestUrl)) {
+        ntfyLastError = -1;
+        return -1;
+    }
+
+    ntfyRespLen = 0;
+    ntfyRespBuf[0] = 0;
+    ntfyRespOverflow = false;
+    esp_http_client_config_t config = {};
+    config.url = ntfyRequestUrl;
+    config.event_handler = ntfyHttpEventHandler;
+    config.timeout_ms = 15000;
+    config.buffer_size = 1024;
+    config.crt_bundle_attach = esp_crt_bundle_attach;
+
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    if (client == NULL) {
+        ntfyLastError = -1;
+        return -1;
+    }
+    esp_err_t err = esp_http_client_set_method(client, HTTP_METHOD_GET);
+    if (err == ESP_OK) err = esp_http_client_set_header(client, "Accept", "application/x-ndjson");
+    if (err == ESP_OK) err = setNtfyBasicAuth(client);
+    if (err != ESP_OK) {
+        esp_http_client_cleanup(client);
+        ntfyLastError = (int)err;
+        return -1;
+    }
+
+    err = esp_http_client_perform(client);
+    int statusCode = esp_http_client_get_status_code(client);
+    esp_http_client_cleanup(client);
+    ntfyLastPoll = time(NULL);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG_WIFI, "ntfy poll failed: %d", err);
+        ntfyLastError = (int)err;
+        return -1;
+    }
+    if (statusCode != 200) {
+        ESP_LOGE(TAG_WIFI, "ntfy poll HTTP status %d", statusCode);
+        ntfyLastError = statusCode;
+        return -1;
+    }
+    if (ntfyRespOverflow) {
+        char *lastNewline = strrchr(ntfyRespBuf, '\n');
+        if (lastNewline == NULL) {
+            ESP_LOGE(TAG_WIFI, "ntfy response has no complete JSON line");
+            ntfyLastError = -1;
+            return -1;
+        }
+        *lastNewline = 0;
+        ESP_LOGW(TAG_WIFI, "ntfy response truncated; processing complete lines");
+    }
+
+    int count = processNtfyResponse(ntfyRespBuf);
+    ESP_LOGI(TAG_WIFI, "ntfy poll complete: %d new messages", count);
+    return count;
+}
+
+static bool ntfyPowerSaveAttempted = false;
+
+static void configureNtfyPowerSave() {
+    if (ntfyPowerSaveAttempted) return;
+    ntfyPowerSaveAttempted = true;
     esp_err_t err = esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
     if (err != ESP_OK) {
-        ESP_LOGW(TAG_WIFI, "WiFi modem sleep unavailable (%d); push receiver remains active", err);
+        ESP_LOGW(TAG_WIFI, "WiFi modem sleep unavailable (%d); ntfy polling remains active", err);
     } else {
-        ESP_LOGI(TAG_WIFI, "WiFi modem sleep enabled for bridge pushes");
+        ESP_LOGI(TAG_WIFI, "WiFi modem sleep enabled for ntfy polling");
     }
 }
 
@@ -1662,10 +1952,9 @@ static bool syncTimeOverWifi() {
 }
 
 static void disconnectWiFi() {
-    stopPushServer();
     wifiConnected = false;
-    pushPowerSaveAttempted = false;
-    if (!PUSH_ENABLED) {
+    ntfyPowerSaveAttempted = false;
+    if (!NTFY_ENABLED) {
         esp_wifi_set_ps(WIFI_PS_NONE);
     }
     esp_wifi_disconnect();
@@ -1734,6 +2023,7 @@ void vWifiTask(void *pvParameters) {
     // Load last DAPNET fetch timestamp
     loadDapnetLastFetch();
     ESP_LOGI(TAG_WIFI, "Last DAPNET fetch: %ld", (long)lastDapnetFetch);
+    loadNtfyState();
 
     // Initial delay before first check (let system stabilize)
     vTaskDelay(pdMS_TO_TICKS(10000));
@@ -1741,48 +2031,42 @@ void vWifiTask(void *pvParameters) {
     for (;;) {
         EventBits_t configBits = xEventGroupWaitBits(wifiEventGroup, WIFI_CONFIG_BIT,
                                       pdTRUE, pdFALSE, 0);
-        if ((configBits & WIFI_CONFIG_BIT) && (wifiConnected || pushServer != NULL)) {
+        if ((configBits & WIFI_CONFIG_BIT) && wifiConnected) {
             disconnectWiFi();
         }
         if (!WIFI_ENABLED) {
-            if (wifiConnected || pushServer != NULL) disconnectWiFi();
+            if (wifiConnected) disconnectWiFi();
             wifiState = WIFI_STATE_OFF;
             xEventGroupWaitBits(wifiEventGroup, WIFI_CONFIG_BIT,
                                 pdFALSE, pdFALSE, pdMS_TO_TICKS(5000));
             continue;
         }
 
-        if ((!PUSH_ENABLED || !wifiConnected) && (wifiConnected || pushServer != NULL)) {
+        if (!NTFY_ENABLED && wifiConnected) {
             disconnectWiFi();
         }
 
-        if (PUSH_ENABLED && wifiConnected) {
-            wifiState = WIFI_STATE_LISTENING;
-            configurePushPowerSave();
-            if (!startPushServer()) wifiState = WIFI_STATE_ERROR;
+        if (NTFY_ENABLED && wifiConnected) {
+            if (!clockValid && ntfyLastId[0] == 0 && ntfyBaseline <= 0) syncTimeOverWifi();
+            configureNtfyPowerSave();
+            wifiState = WIFI_STATE_FETCHING;
+            int count = fetchNtfyMessages();
+            wifiState = count >= 0 ? WIFI_STATE_NTFY : WIFI_STATE_ERROR;
 
             bool interrupted = false;
-            for (int i = 0; i < WIFI_CHECK_INTERVAL_MIN * 60; i++) {
+            for (int i = 0; i < NTFY_POLL_INTERVAL_SEC; i++) {
                 EventBits_t bits = xEventGroupWaitBits(wifiEventGroup,
                     WIFI_CONFIG_BIT | WIFI_FAIL_BIT, pdFALSE, pdFALSE, pdMS_TO_TICKS(1000));
-                if (bits != 0 || !WIFI_ENABLED || !PUSH_ENABLED || !wifiConnected) {
+                if (bits != 0 || !WIFI_ENABLED || !NTFY_ENABLED || !wifiConnected) {
                     interrupted = true;
                     break;
                 }
             }
             EventBits_t pendingBits = xEventGroupGetBits(wifiEventGroup);
             if (interrupted || (pendingBits & (WIFI_CONFIG_BIT | WIFI_FAIL_BIT)) ||
-                !WIFI_ENABLED || !PUSH_ENABLED || !wifiConnected) {
+                !WIFI_ENABLED || !NTFY_ENABLED || !wifiConnected) {
                 disconnectWiFi();
-                continue;
             }
-
-            if (DAPNET_USER[0] != 0 && DAPNET_PASS[0] != 0) {
-                wifiState = WIFI_STATE_FETCHING;
-                int count = fetchDapnetMessages();
-                if (count >= 0) ESP_LOGI(TAG_WIFI, "Fetched %d new messages", count);
-            }
-            wifiState = pushServer != NULL ? WIFI_STATE_LISTENING : WIFI_STATE_ERROR;
             continue;
         }
 
@@ -1790,20 +2074,8 @@ void vWifiTask(void *pvParameters) {
         int netIdx = scanForKnownNetworks();
         if (netIdx >= 0) {
             if (connectToNetwork(netIdx)) {
+                if (NTFY_ENABLED) continue;
                 syncTimeOverWifi();
-                if (PUSH_ENABLED) {
-                    configurePushPowerSave();
-                    bool listening = startPushServer();
-                    wifiState = listening ? WIFI_STATE_LISTENING : WIFI_STATE_ERROR;
-                    if (DAPNET_USER[0] != 0 && DAPNET_PASS[0] != 0) {
-                        wifiState = WIFI_STATE_FETCHING;
-                        int count = fetchDapnetMessages();
-                        if (count >= 0) ESP_LOGI(TAG_WIFI, "Fetched %d new messages", count);
-                        wifiState = listening ? WIFI_STATE_LISTENING : WIFI_STATE_ERROR;
-                    }
-                    continue;
-                }
-
                 wifiState = WIFI_STATE_FETCHING;
                 int count = fetchDapnetMessages();
                 if (count >= 0) {
@@ -1821,8 +2093,13 @@ void vWifiTask(void *pvParameters) {
             disconnectWiFi();
         }
 
-        ESP_LOGI(TAG_WIFI, "Sleeping for %d minutes", WIFI_CHECK_INTERVAL_MIN);
-        for (int i = 0; i < WIFI_CHECK_INTERVAL_MIN * 60 && WIFI_ENABLED; i++) {
+        int sleepSeconds = NTFY_ENABLED ? NTFY_POLL_INTERVAL_SEC : WIFI_CHECK_INTERVAL_MIN * 60;
+        if (NTFY_ENABLED) {
+            ESP_LOGI(TAG_WIFI, "Retrying WiFi in %d seconds", sleepSeconds);
+        } else {
+            ESP_LOGI(TAG_WIFI, "Sleeping for %d minutes", WIFI_CHECK_INTERVAL_MIN);
+        }
+        for (int i = 0; i < sleepSeconds && WIFI_ENABLED; i++) {
             EventBits_t bits = xEventGroupWaitBits(wifiEventGroup, WIFI_CONFIG_BIT,
                                     pdFALSE, pdFALSE, pdMS_TO_TICKS(1000));
             if (bits & WIFI_CONFIG_BIT) break;
@@ -1899,9 +2176,9 @@ static void IRAM_ATTR gpio_isr_handler(void *arg) {
 // Serial command interface (for WebSerial configuration tool)
 // ============================================================
 
-// 512 bytes is enough for one RIC_SET command (~75 bytes) or CONFIG_BEGIN.
+// 1024 bytes accommodates RIC_SET, CONFIG_BEGIN, and the ntfy WiFi header.
 // Large configs are sent RIC-by-RIC to stay within this limit.
-#define SERIAL_CMD_MAX 512
+#define SERIAL_CMD_MAX 1024
 static char cmdBuf[SERIAL_CMD_MAX];
 
 // Static buffer for message file read/write operations.
@@ -1948,13 +2225,17 @@ static void saveConfig() {
     }
     cJSON_AddItemToObject(root, "ADDRESSES", addrs);
 
-    // WiFi / DAPNET settings
+    // WiFi / DAPNET / ntfy settings
     cJSON_AddBoolToObject(root, "WIFI_ENABLED", WIFI_ENABLED);
     cJSON_AddNumberToObject(root, "WIFI_CHECK_INTERVAL_MIN", WIFI_CHECK_INTERVAL_MIN);
     cJSON_AddStringToObject(root, "DAPNET_USER", DAPNET_USER);
     cJSON_AddStringToObject(root, "DAPNET_PASS", DAPNET_PASS);
-    cJSON_AddBoolToObject(root, "PUSH_ENABLED", PUSH_ENABLED);
-    cJSON_AddStringToObject(root, "PUSH_TOKEN", PUSH_TOKEN);
+    cJSON_AddBoolToObject(root, "NTFY_ENABLED", NTFY_ENABLED);
+    cJSON_AddStringToObject(root, "NTFY_URL", NTFY_URL);
+    cJSON_AddStringToObject(root, "NTFY_USER", NTFY_USER);
+    cJSON_AddStringToObject(root, "NTFY_PASS", NTFY_PASS);
+    cJSON_AddStringToObject(root, "NTFY_TOPIC", NTFY_TOPIC);
+    cJSON_AddNumberToObject(root, "NTFY_POLL_INTERVAL_SEC", NTFY_POLL_INTERVAL_SEC);
 
     cJSON *wifiNets = cJSON_CreateArray();
     for (int i = 0; i < MAX_WIFI_NETWORKS; i++) {
@@ -2007,13 +2288,17 @@ static void serialSendConfig() {
     }
     cJSON_AddItemToObject(root, "ADDRESSES", addrs);
 
-    // WiFi / DAPNET settings
+    // WiFi / DAPNET / ntfy settings
     cJSON_AddBoolToObject(root, "WIFI_ENABLED", WIFI_ENABLED);
     cJSON_AddNumberToObject(root, "WIFI_CHECK_INTERVAL_MIN", WIFI_CHECK_INTERVAL_MIN);
     cJSON_AddStringToObject(root, "DAPNET_USER", DAPNET_USER);
     cJSON_AddStringToObject(root, "DAPNET_PASS", DAPNET_PASS);
-    cJSON_AddBoolToObject(root, "PUSH_ENABLED", PUSH_ENABLED);
-    cJSON_AddStringToObject(root, "PUSH_TOKEN", PUSH_TOKEN);
+    cJSON_AddBoolToObject(root, "NTFY_ENABLED", NTFY_ENABLED);
+    cJSON_AddStringToObject(root, "NTFY_URL", NTFY_URL);
+    cJSON_AddStringToObject(root, "NTFY_USER", NTFY_USER);
+    cJSON_AddStringToObject(root, "NTFY_PASS", NTFY_PASS);
+    cJSON_AddStringToObject(root, "NTFY_TOPIC", NTFY_TOPIC);
+    cJSON_AddNumberToObject(root, "NTFY_POLL_INTERVAL_SEC", NTFY_POLL_INTERVAL_SEC);
 
     cJSON *wifiNets = cJSON_CreateArray();
     for (int i = 0; i < MAX_WIFI_NETWORKS; i++) {
@@ -2124,7 +2409,7 @@ static void serialHandleCommand(const char *cmd) {
         loadRicSummaries();
         serialWrite("OK:Config saved\n", 16);
     } else if (strncmp(cmd, "WIFI_BEGIN ", 11) == 0) {
-        // Start WiFi config upload: WIFI_BEGIN {enabled,interval,user,pass,timezone}
+        // Start WiFi config upload with DAPNET and ntfy settings
         const char *json = cmd + 11;
         cJSON *root = cJSON_Parse(json);
         if (root == NULL) {
@@ -2148,14 +2433,35 @@ static void serialHandleCommand(const char *cmd) {
             strncpy(DAPNET_PASS, pass->valuestring, DAPNET_PASS_MAX - 1);
             DAPNET_PASS[DAPNET_PASS_MAX - 1] = 0;
         }
-        cJSON *pushEnabled = cJSON_GetObjectItem(root, "pushEnabled");
-        if (pushEnabled != NULL && cJSON_IsBool(pushEnabled)) {
-            PUSH_ENABLED = cJSON_IsTrue(pushEnabled);
+        cJSON *ntfyEnabled = cJSON_GetObjectItem(root, "ntfyEnabled");
+        if (ntfyEnabled != NULL && cJSON_IsBool(ntfyEnabled)) {
+            NTFY_ENABLED = cJSON_IsTrue(ntfyEnabled);
         }
-        cJSON *pushToken = cJSON_GetObjectItem(root, "pushToken");
-        if (pushToken != NULL && cJSON_IsString(pushToken)) {
-            strncpy(PUSH_TOKEN, pushToken->valuestring, PUSH_TOKEN_MAX - 1);
-            PUSH_TOKEN[PUSH_TOKEN_MAX - 1] = 0;
+        cJSON *ntfyUrl = cJSON_GetObjectItem(root, "ntfyUrl");
+        if (ntfyUrl != NULL && cJSON_IsString(ntfyUrl)) {
+            strncpy(NTFY_URL, ntfyUrl->valuestring, NTFY_URL_MAX - 1);
+            NTFY_URL[NTFY_URL_MAX - 1] = 0;
+        }
+        cJSON *ntfyUser = cJSON_GetObjectItem(root, "ntfyUser");
+        if (ntfyUser != NULL && cJSON_IsString(ntfyUser)) {
+            strncpy(NTFY_USER, ntfyUser->valuestring, NTFY_USER_MAX - 1);
+            NTFY_USER[NTFY_USER_MAX - 1] = 0;
+        }
+        cJSON *ntfyPass = cJSON_GetObjectItem(root, "ntfyPass");
+        if (ntfyPass != NULL && cJSON_IsString(ntfyPass)) {
+            strncpy(NTFY_PASS, ntfyPass->valuestring, NTFY_PASS_MAX - 1);
+            NTFY_PASS[NTFY_PASS_MAX - 1] = 0;
+        }
+        cJSON *ntfyTopic = cJSON_GetObjectItem(root, "ntfyTopic");
+        if (ntfyTopic != NULL && cJSON_IsString(ntfyTopic)) {
+            strncpy(NTFY_TOPIC, ntfyTopic->valuestring, NTFY_TOPIC_MAX - 1);
+            NTFY_TOPIC[NTFY_TOPIC_MAX - 1] = 0;
+        }
+        cJSON *ntfyPollInterval = cJSON_GetObjectItem(root, "ntfyPollInterval");
+        if (ntfyPollInterval != NULL && cJSON_IsNumber(ntfyPollInterval)) {
+            NTFY_POLL_INTERVAL_SEC = ntfyPollInterval->valueint;
+            if (NTFY_POLL_INTERVAL_SEC < 5) NTFY_POLL_INTERVAL_SEC = 5;
+            if (NTFY_POLL_INTERVAL_SEC > 3600) NTFY_POLL_INTERVAL_SEC = 3600;
         }
         cJSON *timezone = cJSON_GetObjectItem(root, "timezone");
         if (timezone != NULL && cJSON_IsNumber(timezone)) {
@@ -2212,20 +2518,22 @@ static void serialHandleCommand(const char *cmd) {
             case WIFI_STATE_CONNECTING: stateStr = "CONNECTING"; break;
             case WIFI_STATE_FETCHING:   stateStr = "FETCHING"; break;
             case WIFI_STATE_ERROR:      stateStr = "ERROR"; break;
-            case WIFI_STATE_LISTENING:  stateStr = "LISTENING"; break;
+            case WIFI_STATE_NTFY:       stateStr = "NTFY"; break;
             default:                    stateStr = "OFF"; break;
         }
         int len = snprintf(statusBuf, sizeof(statusBuf),
             "WIFI_STATUS:enabled=%d state=%s last_fetch=%ld\n",
             WIFI_ENABLED, stateStr, (long)lastDapnetFetch);
         serialWrite(statusBuf, len);
-    } else if (strncmp(cmd, "PUSH_STATUS", 11) == 0) {
-        char ip[16] = "unknown";
-        getWifiIpAddress(ip, sizeof(ip));
+    } else if (strncmp(cmd, "NTFY_STATUS", 11) == 0) {
+        const char *stateStr = wifiState == WIFI_STATE_NTFY ? "NTFY" :
+                               wifiState == WIFI_STATE_ERROR ? "ERROR" :
+                               wifiConnected ? "CONNECTED" : "OFFLINE";
         char statusBuf[192];
         int len = snprintf(statusBuf, sizeof(statusBuf),
-            "PUSH_STATUS:enabled=%d listening=%d ip=%s path=%s\n",
-            PUSH_ENABLED, pushServer != NULL ? 1 : 0, ip, PUSH_HTTP_PATH);
+            "NTFY_STATUS:enabled=%d,connected=%d,state=%s,last_poll=%ld,last_error=%d,messages=%lu\n",
+            NTFY_ENABLED, wifiConnected ? 1 : 0, stateStr, (long)ntfyLastPoll,
+            ntfyLastError, ntfyMessageCount);
         serialWrite(statusBuf, len);
     } else if (strncmp(cmd, "CONFIG_SET ", 11) == 0) {
         const char *json = cmd + 11;
@@ -2677,7 +2985,7 @@ void app_main() {
     xTaskCreate(vLedTask, "LedTask", 2048, NULL, LedTaskPriority, NULL);
     xTaskCreate(vUITask, "UITask", 12288, NULL, UITaskPriority, NULL);
     xTaskCreate(vRadioTask, "RadioTask", 8192, NULL, RadioTaskPriority, NULL);
-    xTaskCreate(vWifiTask, "WifiTask", 6144, NULL, WifiTaskPriority, NULL);
+    xTaskCreate(vWifiTask, "WifiTask", 12288, NULL, WifiTaskPriority, NULL);
 
     ESP_LOGI(TAG_MAIN, "All tasks started. app_main returning.");
     // app_main can return: FreeRTOS scheduler keeps running the tasks.
