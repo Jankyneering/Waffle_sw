@@ -216,7 +216,7 @@ Supported commands (also usable from any serial terminal at 115200 baud):
 | `BTN_UP` / `BTN_OK` / `BTN_DOWN` | Simulate button presses |
 | `REBOOT` | Restarts the device |
 
-Stored messages use versioned CSV rows: `2,read,address,rssi,unix_timestamp,message`. A timestamp of `0` means the reception time is unknown. The previous `read,address,rssi,message` and legacy `address,message,rssi` rows remain supported.
+Stored messages use only canonical version-2 CSV rows: `2,read,address,rssi,unix_timestamp,message`. A timestamp of `0` means the reception time is unknown. Line breaks in incoming text are replaced with spaces so every message occupies exactly one row. `MSG_GET` exports valid rows in canonical form and skips malformed or obsolete rows.
 
 #### Back up and restore a pager
 
@@ -249,7 +249,7 @@ A full backup has this shape:
 }
 ```
 
-The complete `config` object is included; the example above abbreviates it. Message text, RIC, RSSI, Unix timestamp, and read/unread state are preserved. Version-1 and legacy rows are normalized to version-2 rows during restore. A backup can contain at most 64 messages, and each message can contain at most 255 UTF-8 bytes and no embedded newlines.
+The complete `config` object is included; the example above abbreviates it. Message text, RIC, RSSI, Unix timestamp, and read/unread state are preserved. Only canonical version-2 message rows and current object-format `ADDRESSES` entries are accepted. A backup can contain at most 64 messages, and each message can contain at most 255 UTF-8 bytes and no embedded newlines.
 
 Message restore writes a temporary file and commits it with a recoverable backup rotation. A malformed row, serial error, or interrupted transfer does not intentionally replace the existing messages. Startup recovers the old or newly committed file if power is lost during the commit. Configuration is written first, so if a later message command fails, the configuration may already have changed; reconnect and inspect the pager before retrying. Full message restore requires firmware with the `MSG_RESTORE` commands. Older firmware can still restore config-only backups.
 
@@ -287,7 +287,7 @@ The provided server downloads manifests and firmware automatically. **Emergency 
 
 #### Factory recovery or a virgin ESP32
 
-Factory recovery erases the **entire 4MB flash**, then writes the bootloader, partition table, initial otadata, application, and default SPIFFS image. It permanently removes all configuration, messages, and NVS data. The default SPIFFS image is built from `waffle_platformio/data`.
+Factory recovery erases the **entire 4MB flash**, then writes the bootloader, partition table, initial otadata, application, and default SPIFFS image. It permanently removes all configuration, messages, and NVS data. The default SPIFFS image is built from `waffle_platformio/data` and contains the current config schema, empty RIC and WiFi slots, disabled wireless features, and no stored messages.
 
 1. Click **Firmware Update / Recovery** in the Connection card. This works without a bootable device or an existing serial firmware connection.
 2. Select a release with factory images and load its manifest automatically.
@@ -307,11 +307,13 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
 ```json
 {
   "PAGER_NAME": "Waffle",
-  "CALLSIGN": "ON4PFD",
+  "CALLSIGN": "N0CALL",
   "XTIME_ADDRESS": 208,
   "TIMEZONE_OFFSET_H": 0,
   "MSG_NEWEST_FIRST": true,
   "DEBUG_VERBOSE": 1,
+  "FREQUENCY": 439.98750,
+  "OFFSET": 0.00350,
   "LOGGERS": {
     "SYSTEM": true,
     "MAIN": true,
@@ -321,28 +323,40 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
     "WIFI": true,
     "SPIFFS": true
   },
-  "FREQUENCY": 439.98750,
-  "OFFSET": 0.00350,
-  "ADDRESSES" : [
-    [100, 1, "Emergency"],
-    [420, 2, "Weather alert"],
-    [-1, -1, ""]
+  "ADDRESSES": [
+    {"a": 100, "en": 1, "no": 1, "vi": 0, "bu": 1, "fl": 1, "c": "Emergency"},
+    {"a": -1, "en": 0, "no": 0, "vi": 0, "bu": 0, "fl": 0, "c": ""}
+  ],
+  "WIFI_ENABLED": false,
+  "WIFI_CHECK_INTERVAL_MIN": 5,
+  "DAPNET_USER": "",
+  "DAPNET_PASS": "",
+  "NTFY_ENABLED": false,
+  "NTFY_URL": "https://ntfy.sh",
+  "NTFY_USER": "",
+  "NTFY_PASS": "",
+  "NTFY_TOPIC": "",
+  "NTFY_POLL_INTERVAL_SEC": 30,
+  "WIFI_NETWORKS": [
+    {"ssid": "", "pass": ""}
   ]
 }
 ```
 
-- `PAGER_NAME` : Optional pager name, up to 31 UTF-8 bytes, used in full-backup metadata and filenames. Defaults to `Waffle` when absent from older configs.
+- `PAGER_NAME` : Optional pager name, up to 31 UTF-8 bytes, used in full-backup metadata and filenames. Defaults to `Waffle` when absent.
 - `CALLSIGN` : Your callsign, will be displayed on the screen.
 - `XTIME_ADDRESS` : The address of the XTIME POCSAG messages. DAPNET uses RIC 200/216 for UTC and RIC 208/224 for local German time; the default is 208.
 - `TIMEZONE_OFFSET_H` : Fixed UTC offset in hours (-12 to +14) for local time display and WiFi NTP synchronization. Daylight saving time is not automatic.
 - `MSG_NEWEST_FIRST` : Stored-message order. `true` shows newest messages first (default); `false` shows oldest first. Also editable in the device Settings menu and web UI.
 - `DEBUG_VERBOSE` : Received-RIC debug logging: `0` disables per-RIC/message logs, `1` logs every decoded RIC and completed-message length without message text (default), and `2` includes detailed address and full-message logs. Also editable in the device Settings menu and web UI; changes apply immediately.
-- `LOGGERS` : Independent enable switches for the ESP-IDF system logger (`SYSTEM`) and firmware tags `MAIN`, `UI`, `LED`, `RADIO`, `WIFI`, and `SPIFFS`. All default to `true` for compatibility with older configs. Editable under the Web UI Debug tab and applied and saved immediately when toggled; this is independent of `DEBUG_VERBOSE`.
+- `LOGGERS` : Independent enable switches for the ESP-IDF system logger (`SYSTEM`) and firmware tags `MAIN`, `UI`, `LED`, `RADIO`, `WIFI`, and `SPIFFS`. All default to `true` when absent. Editable under the Web UI Debug tab and applied and saved immediately when toggled; this is independent of `DEBUG_VERBOSE`.
 - `FREQUENCY` : Radio base frequency in MHz. `OFFSET` is the device-specific correction in MHz; the receiver uses their sum. Reboot after changing either value. Both are editable in the web UI under Device Settings.
-- `ADDRESSES` : Up to **32** RIC entries. Each entry is `[address, priority, "comment"]`:
-  - `address` : The POCSAG RIC address (-1 to ignore)
-  - `priority` : Alert priority (-1: ignore, 0: store, 1: vibrate+screen, 2: buzzer+vibrate+screen)
-  - `comment` : Optional description string (max 31 chars), shown in the web UI message feed
+- `ADDRESSES` : Up to **32** RIC entries using the current object format:
+  - `a` : POCSAG RIC address (`-1` disables the slot)
+  - `en` : `1` stores matching messages; `0` ignores them
+  - `no` : `1` enables the master notification switch
+  - `vi`, `bu`, `fl` : `1` enables vibration, buzzer, and screen-flash notifications respectively
+  - `c` : Optional description string (max 31 chars), shown in the web UI message feed
 
 ### ntfy notifications
 
@@ -367,7 +381,7 @@ Example Waffle configuration (replace all placeholder values):
 }
 ```
 
-The bridge must include the RIC in a form Waffle can read. Waffle accepts structured `extra.ric` metadata when present; otherwise it looks for `RIC <address>` in the ntfy title, footer, or message body. The documented DAPNET title format, `DAPNET → RIC 1004 (func 3)`, is supported. Waffle still applies its own enabled-RIC filter after reading the publication.
+The bridge must include the RIC in a form Waffle can read. Waffle accepts structured `extra.ric` metadata when present; otherwise it looks for `RIC <address>` in the ntfy title, footer, or message body. The documented DAPNET title format, `DAPNET → RIC 1004 (func 3)`, is supported. Waffle still applies its own enabled-RIC filter after reading the publication. When a plain ntfy body contains the documented bridge footer (`RIC … · function … · … UTC`) on a following line, Waffle uses that metadata for routing but excludes it from the displayed and stored pager text. Other line breaks are replaced with spaces.
 
 Polling uses ntfy's `poll=1` API with Basic Auth when credentials are configured. The last message ID and an initial timestamp baseline are persisted in `/spiffs/ntfy_last.txt`, preventing cached messages from being displayed again after a restart. Changing the server, topic, or username resets the cursor. On the first run, Waffle starts at the current time after NTP synchronization rather than displaying the topic's old cache. Messages missed while offline can be recovered if the ntfy server still has them cached.
 

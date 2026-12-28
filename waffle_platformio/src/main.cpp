@@ -477,7 +477,6 @@ void readConfig() {
             if (i >= MAX_RICS) break;
 
             if (cJSON_IsObject(addr)) {
-                // New format: {"a":addr,"en":0/1,"no":0/1,"vi":0/1,"bu":0/1,"fl":0/1,"c":"comment"}
                 cJSON *a    = cJSON_GetObjectItem(addr, "a");
                 cJSON *en   = cJSON_GetObjectItem(addr, "en");
                 cJSON *no   = cJSON_GetObjectItem(addr, "no");
@@ -500,28 +499,6 @@ void readConfig() {
                              i, rics[i].address, rics[i].enabled, rics[i].notify,
                              rics[i].notifyVibrate, rics[i].notifyBuzzer, rics[i].notifyFlash,
                              rics[i].comment);
-                    logRicRangeWarning(i, rics[i].address);
-                    i++;
-                }
-            } else if (cJSON_IsArray(addr)) {
-                // Old format: [address, priority, "comment"] — migrate to new model
-                cJSON *a0 = cJSON_GetArrayItem(addr, 0);
-                cJSON *a1 = cJSON_GetArrayItem(addr, 1);
-                cJSON *a2 = cJSON_GetArrayItem(addr, 2);
-                if (a0 != NULL && a1 != NULL) {
-                    rics[i].address = a0->valueint;
-                    // Old priority 1=high, 2=normal → map to enabled+notify
-                    rics[i].enabled = (a0->valueint != -1);
-                    rics[i].notify = (a1->valueint == 1); // priority 1 → notify
-                    rics[i].notifyVibrate = false;
-                    rics[i].notifyBuzzer = (a1->valueint == 1);
-                    rics[i].notifyFlash = (a1->valueint == 1);
-                    if (a2 != NULL && cJSON_IsString(a2)) {
-                        strncpy(rics[i].comment, a2->valuestring, RIC_COMMENT_MAX - 1);
-                        rics[i].comment[RIC_COMMENT_MAX - 1] = 0;
-                    }
-                    ESP_LOGI(TAG_SPIFFS, "RIC[%d]: %d (legacy prio=%d) '%s'",
-                             i, rics[i].address, a1->valueint, rics[i].comment);
                     logRicRangeWarning(i, rics[i].address);
                     i++;
                 }
@@ -1140,7 +1117,6 @@ static bool processIncomingMessageLocked(int addr, int rssi, const char *incomin
                 FILE *f = fopen("/spiffs/messages.csv", "a");
                 if (f != NULL) {
                     StoredMessage stored = {};
-                    stored.format = STORED_MESSAGE_V2;
                     stored.readFlag = 0;
                     stored.address = address;
                     stored.rssi = RSSI;
@@ -1398,6 +1374,41 @@ static bool jsonRicValue(cJSON *root, int *ric) {
     return true;
 }
 
+static bool isNtfyTransportFooter(const char *line) {
+    while (*line == ' ' || *line == '\t') line++;
+    if (strncasecmp(line, "RIC", 3) != 0) return false;
+    int ric = 0;
+    return findRicInText(line, &ric) &&
+           strstr(line, "function") != NULL && strstr(line, "UTC") != NULL;
+}
+
+static size_t ntfyMessageTextLength(const char *text) {
+    const char *line = text;
+    bool firstLine = true;
+    while (true) {
+        const char *newline = strchr(line, '\n');
+        if (!firstLine && isNtfyTransportFooter(line)) {
+            size_t length = (size_t)(line - text);
+            while (length > 0 && (text[length - 1] == '\n' || text[length - 1] == '\r')) length--;
+            return length;
+        }
+        if (newline == NULL) break;
+        line = newline + 1;
+        firstLine = false;
+    }
+    return strlen(text);
+}
+
+static bool copyNtfyMessageText(char *destination, size_t destinationSize,
+                                const char *source, size_t length) {
+    if (length >= destinationSize) return false;
+    for (size_t i = 0; i < length; i++) {
+        destination[i] = (source[i] == '\r' || source[i] == '\n') ? ' ' : source[i];
+    }
+    destination[length] = 0;
+    return true;
+}
+
 static NtfyParseStatus parseNtfyMessage(cJSON *root, NtfyMessage *out) {
     memset(out, 0, sizeof(*out));
     out->ric = -1;
@@ -1434,12 +1445,6 @@ static NtfyParseStatus parseNtfyMessage(cJSON *root, NtfyMessage *out) {
         if (nested != NULL) cJSON_Delete(nested);
         return NTFY_PARSE_INVALID;
     }
-    size_t textLen = strlen(text);
-    if (textLen >= sizeof(out->text)) {
-        if (nested != NULL) cJSON_Delete(nested);
-        return NTFY_PARSE_TOO_LARGE;
-    }
-    memcpy(out->text, text, textLen + 1);
 
     if (!jsonRicValue(payload, &out->ric) && payload != root) {
         jsonRicValue(root, &out->ric);
@@ -1459,7 +1464,13 @@ static NtfyParseStatus parseNtfyMessage(cJSON *root, NtfyMessage *out) {
             if (payload != root) findRicInText(jsonStringValue(root, keys[i]), &out->ric);
         }
     }
-    if (out->ric < 0) findRicInText(out->text, &out->ric);
+    if (out->ric < 0) findRicInText(text, &out->ric);
+
+    size_t textLen = ntfyMessageTextLength(text);
+    if (!copyNtfyMessageText(out->text, sizeof(out->text), text, textLen)) {
+        if (nested != NULL) cJSON_Delete(nested);
+        return NTFY_PARSE_TOO_LARGE;
+    }
     if (nested != NULL) cJSON_Delete(nested);
     return out->ric > 0 ? NTFY_PARSE_OK : NTFY_PARSE_NO_RIC;
 }
@@ -2453,6 +2464,25 @@ static bool serialHandleMessageRestoreCommand(const char *cmd) {
     return false;
 }
 
+static void serialSendStoredMessages() {
+    MessageStoreLock lock;
+    serialWrite("MSGS_BEGIN\n", 11);
+    FILE *f = fopen(MSG_FILE, "r");
+    if (f != NULL) {
+        char line[MSG_LINE_LEN];
+        while (fgets(line, sizeof(line), f)) {
+            StoredMessage parsed;
+            if (!parseStoredMessage(line, &parsed)) continue;
+            int length = formatStoredMessage(line, sizeof(line), &parsed);
+            if (length > 0 && length < (int)sizeof(line)) {
+                serialWrite(line, (size_t)length);
+            }
+        }
+        fclose(f);
+    }
+    serialWrite("MSGS_END\n", 9);
+}
+
 static void serialHandleCommand(const char *cmd) {
     if (serialHandleMessageRestoreCommand(cmd)) return;
     if (strncmp(cmd, "PING", 4) == 0) {
@@ -2718,7 +2748,6 @@ static void serialHandleCommand(const char *cmd) {
             cJSON_ArrayForEach(addr, addrs) {
                 if (i >= MAX_RICS) break;
                 if (cJSON_IsObject(addr)) {
-                    // New object format
                     cJSON *a  = cJSON_GetObjectItem(addr, "a");
                     cJSON *en = cJSON_GetObjectItem(addr, "en");
                     cJSON *no = cJSON_GetObjectItem(addr, "no");
@@ -2735,26 +2764,6 @@ static void serialHandleCommand(const char *cmd) {
                         rics[i].notifyFlash = (fl != NULL) ? (fl->valueint != 0) : false;
                         if (c != NULL && cJSON_IsString(c)) {
                             strncpy(rics[i].comment, c->valuestring, RIC_COMMENT_MAX - 1);
-                            rics[i].comment[RIC_COMMENT_MAX - 1] = 0;
-                        } else {
-                            rics[i].comment[0] = 0;
-                        }
-                        i++;
-                    }
-                } else if (cJSON_IsArray(addr)) {
-                    // Legacy array format: [address, priority, "comment"]
-                    cJSON *a0 = cJSON_GetArrayItem(addr, 0);
-                    cJSON *a1 = cJSON_GetArrayItem(addr, 1);
-                    cJSON *a2 = cJSON_GetArrayItem(addr, 2);
-                    if (a0 != NULL && a1 != NULL) {
-                        rics[i].address = a0->valueint;
-                        rics[i].enabled = (a0->valueint != -1);
-                        rics[i].notify = (a1->valueint == 1);
-                        rics[i].notifyVibrate = false;
-                        rics[i].notifyBuzzer = (a1->valueint == 1);
-                        rics[i].notifyFlash = (a1->valueint == 1);
-                        if (a2 != NULL && cJSON_IsString(a2)) {
-                            strncpy(rics[i].comment, a2->valuestring, RIC_COMMENT_MAX - 1);
                             rics[i].comment[RIC_COMMENT_MAX - 1] = 0;
                         } else {
                             rics[i].comment[0] = 0;
@@ -2781,19 +2790,7 @@ static void serialHandleCommand(const char *cmd) {
         loadMessageSummaries();
         serialWrite("OK:Config saved\n", 16);
     } else if (strncmp(cmd, "MSG_GET", 7) == 0) {
-        MessageStoreLock lock;
-        FILE *f = fopen("/spiffs/messages.csv", "r");
-        if (f != NULL) {
-            char line[MSG_LINE_LEN];
-            serialWrite("MSGS_BEGIN\n", 11);
-            while (fgets(line, sizeof(line), f)) {
-                serialWrite(line, strlen(line));
-            }
-            serialWrite("MSGS_END\n", 9);
-            fclose(f);
-        } else {
-            serialWrite("MSGS_BEGIN\nMSGS_END\n", 20);
-        }
+        serialSendStoredMessages();
     } else if (strncmp(cmd, "MSG_CLEAR", 9) == 0) {
         MessageStoreLock lock;
         msgRestoreActive = false;

@@ -1189,27 +1189,16 @@
             for (let i = 0; i < MAX_RICS; i++) {
                 if (addrs && addrs[i]) {
                     const entry = addrs[i];
-                    if (Array.isArray(entry)) {
-                        // Legacy format: [address, priority, comment]
-                        const addr = entry[0];
-                        const prio = entry[1];
-                        $(`addr_${i}_a`).value = addr;
-                        $(`addr_${i}_en`).checked = addr !== -1;
-                        $(`addr_${i}_no`).checked = prio === 1;
-                        $(`addr_${i}_vi`).checked = false;
-                        $(`addr_${i}_bu`).checked = prio === 1;
-                        $(`addr_${i}_fl`).checked = prio === 1;
-                        $(`addr_${i}_c`).value = entry[2] || '';
-                    } else {
-                        // New object format: {a, en, no, vi, bu, fl, c}
-                        $(`addr_${i}_a`).value = entry.a !== undefined ? entry.a : -1;
-                        $(`addr_${i}_en`).checked = !!entry.en;
-                        $(`addr_${i}_no`).checked = !!entry.no;
-                        $(`addr_${i}_vi`).checked = !!entry.vi;
-                        $(`addr_${i}_bu`).checked = !!entry.bu;
-                        $(`addr_${i}_fl`).checked = !!entry.fl;
-                        $(`addr_${i}_c`).value = entry.c || '';
+                    if (typeof entry !== 'object' || Array.isArray(entry)) {
+                        throw new Error(`ADDRESSES slot ${i} must use the current object format`);
                     }
+                    $(`addr_${i}_a`).value = entry.a !== undefined ? entry.a : -1;
+                    $(`addr_${i}_en`).checked = !!entry.en;
+                    $(`addr_${i}_no`).checked = !!entry.no;
+                    $(`addr_${i}_vi`).checked = !!entry.vi;
+                    $(`addr_${i}_bu`).checked = !!entry.bu;
+                    $(`addr_${i}_fl`).checked = !!entry.fl;
+                    $(`addr_${i}_c`).value = entry.c || '';
                 } else {
                     $(`addr_${i}_a`).value = -1;
                     $(`addr_${i}_en`).checked = false;
@@ -1529,30 +1518,11 @@
                 if (messageExportActive) {
                     messageExportLines.push(line);
                 } else {
-                    const parts = line.split(',');
-                    if (parts.length >= 3) {
-                        const isV2 = parts[0] === '2' && parts.length >= 6;
-                        const isV1 = (parts[0] === '0' || parts[0] === '1') && parts.length >= 4;
-                        if (isV2) {
-                            const isRead = parts[1] === '1';
-                            const ric = parts[2];
-                            const rssi = parts[3];
-                            const timestamp = parseInt(parts[4]) || 0;
-                            const text = parts.slice(5).join(',');
-                            addMessageToFeed(ric, text, rssi, '', isRead, timestamp);
-                        } else if (isV1) {
-                            const isRead = parts[0] === '1';
-                            const ric = parts[1];
-                            const rssi = parts[2];
-                            const text = parts.slice(3).join(',');
-                            addMessageToFeed(ric, text, rssi, '', isRead, 0);
-                        } else {
-                            const ric = parts[0].trim();
-                            const rssi = parts.length >= 3 ? parts[2].trim() : '?';
-                            let text = parts.slice(1, parts.length >= 3 ? -1 : undefined).join(',');
-                            text = text.replace(/^[\s"]+|[\s"]+$/g, '');
-                            addMessageToFeed(ric, text, rssi, '', false, 0);
-                        }
+                    try {
+                        const message = parseBackupMessageRow(line, 0);
+                        addMessageToFeed(message.address, message.text, message.rssi, '', message.read, message.timestamp);
+                    } catch (e) {
+                        log('Ignored invalid stored message: ' + e.message);
                     }
                 }
             } else if (line.startsWith('VERSION:')) {
@@ -2630,39 +2600,18 @@
                 throw new Error(`${label} exceeds the firmware row buffer`);
             }
             const parts = line.split(',');
-            let message;
-            if (parts[0] === '2' && parts.length >= 6) {
-                const read = parts[1].trim();
-                if (read !== '0' && read !== '1') throw new Error(`${label} has an invalid read flag`);
-                message = {
-                    read: read === '1',
-                    address: backupRowNumber(parts[2], label),
-                    rssi: backupRowNumber(parts[3], label),
-                    timestamp: backupRowNumber(parts[4], label),
-                    text: parts.slice(5).join(',')
-                };
-            } else if ((parts[0] === '0' || parts[0] === '1') && parts.length >= 4) {
-                message = {
-                    read: parts[0] === '1',
-                    address: backupRowNumber(parts[1], label),
-                    rssi: backupRowNumber(parts[2], label),
-                    timestamp: 0,
-                    text: parts.slice(3).join(',')
-                };
-            } else {
-                const firstComma = line.indexOf(',');
-                const lastComma = line.lastIndexOf(',');
-                if (firstComma <= 0 || lastComma <= firstComma) {
-                    throw new Error(`${label} has an unsupported stored-row format`);
-                }
-                message = {
-                    read: false,
-                    address: backupRowNumber(line.substring(0, firstComma), label),
-                    rssi: backupRowNumber(line.substring(lastComma + 1), label),
-                    timestamp: 0,
-                    text: line.substring(firstComma + 1, lastComma).replace(/^[\s"]+|[\s"]+$/g, '')
-                };
+            if (parts[0] !== '2' || parts.length < 6) {
+                throw new Error(`${label} has an unsupported stored-row format; expected canonical version 2`);
             }
+            const read = parts[1].trim();
+            if (read !== '0' && read !== '1') throw new Error(`${label} has an invalid read flag`);
+            const message = {
+                read: read === '1',
+                address: backupRowNumber(parts[2], label),
+                rssi: backupRowNumber(parts[3], label),
+                timestamp: backupRowNumber(parts[4], label),
+                text: parts.slice(5).join(',')
+            };
             return validatedBackupMessage(message, index);
         }
 
@@ -2700,8 +2649,10 @@
             if (config.PAGER_NAME !== undefined && config.PAGER_NAME !== backup.pager_name) {
                 throw new Error('Invalid full backup: pager_name metadata does not match config');
             }
-            if (config.ADDRESSES !== undefined && !Array.isArray(config.ADDRESSES)) {
-                throw new Error('Invalid full backup: ADDRESSES must be an array');
+            if (config.ADDRESSES !== undefined &&
+                (!Array.isArray(config.ADDRESSES) || config.ADDRESSES.some(entry =>
+                    !entry || typeof entry !== 'object' || Array.isArray(entry)))) {
+                throw new Error('Invalid full backup: ADDRESSES must contain only current-format objects');
             }
             if (config.WIFI_NETWORKS !== undefined && !Array.isArray(config.WIFI_NETWORKS)) {
                 throw new Error('Invalid full backup: WIFI_NETWORKS must be an array');
@@ -2870,8 +2821,10 @@
                 if (!config || typeof config !== 'object' || Array.isArray(config) || typeof config.CALLSIGN !== 'string') {
                     throw new Error('Invalid pager backup: expected an object with a CALLSIGN string');
                 }
-                if (config.ADDRESSES !== undefined && !Array.isArray(config.ADDRESSES)) {
-                    throw new Error('Invalid pager backup: ADDRESSES must be an array');
+                if (config.ADDRESSES !== undefined &&
+                    (!Array.isArray(config.ADDRESSES) || config.ADDRESSES.some(entry =>
+                        !entry || typeof entry !== 'object' || Array.isArray(entry)))) {
+                    throw new Error('Invalid pager backup: ADDRESSES must contain only current-format objects');
                 }
                 if (config.WIFI_NETWORKS !== undefined && !Array.isArray(config.WIFI_NETWORKS)) {
                     throw new Error('Invalid pager backup: WIFI_NETWORKS must be an array');

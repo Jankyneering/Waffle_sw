@@ -5,14 +5,7 @@
 
 #define STORED_MESSAGE_TEXT_MAX 256
 
-typedef enum {
-    STORED_MESSAGE_LEGACY,
-    STORED_MESSAGE_V1,
-    STORED_MESSAGE_V2,
-} StoredMessageFormat;
-
 typedef struct {
-    StoredMessageFormat format;
     int readFlag;
     int address;
     int rssi;
