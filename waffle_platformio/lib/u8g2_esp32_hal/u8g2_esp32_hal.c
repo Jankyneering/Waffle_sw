@@ -77,7 +77,14 @@ uint8_t u8g2_esp32_spi_byte_cb(u8x8_t *u8x8,
         bus_config.quadwp_io_num    = GPIO_NUM_NC;                 // Not used
         bus_config.quadhd_io_num    = GPIO_NUM_NC;                 // Not used
         // ESP_LOGI(TAG, "... Initializing bus.");
-        ESP_ERROR_CHECK(spi_bus_initialize(HOST, &bus_config, SPI_DMA_CH_AUTO));
+        // Handle case where bus was already initialized by app_main (shared bus
+        // with radio). In that case, just add our device to the existing bus.
+        esp_err_t bus_ret = spi_bus_initialize(HOST, &bus_config, SPI_DMA_CH_AUTO);
+        if (bus_ret == ESP_ERR_INVALID_STATE) {
+            ESP_LOGI(TAG, "SPI bus already initialized, adding display device to shared bus");
+        } else {
+            ESP_ERROR_CHECK(bus_ret);
+        }
 
         spi_device_interface_config_t dev_config = {0};
         dev_config.address_bits                  = 0;

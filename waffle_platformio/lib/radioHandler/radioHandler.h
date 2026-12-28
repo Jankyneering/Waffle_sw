@@ -1,61 +1,205 @@
 /*
  * radioHandler.h
- * Takes care of all radiocomm aspects (for now, only via an SX1278 via Radiolib)
+ *
+ * Lightweight POCSAG receiver driver for SX1262 and SX1278.
+ * Self-contained: no RadioLib dependency.
+ *
+ * Select the driver via build flag:
+ *   -D SX1278        → SX1278 FSK packet mode (FIFO + DIO0 PayloadReady)
+ *   -D SX1278_DIRECT → SX1278 FSK direct mode (DIO1 clock + DIO2 data, SW decoder)
+ *   -D SX1262        → SX1262 GFSK packet mode (command-based SPI + DIO1)
+ *
+ * All drivers share the same public API. Direct mode gives the lowest
+ * packet drops for POCSAG because the raw demodulated bitstream is
+ * sampled on every clock edge — no packet framing overhead.
  */
 
 #ifndef RADIOHANDLER_H
 #define RADIOHANDLER_H
 
 #include <driver/gpio.h>
-#include <driver/spi_common.h>
 #include <driver/spi_master.h>
-#include <esp_err.h>
-#include <esp_intr_alloc.h>
 #include <esp_log.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <freertos/semphr.h>
 #include <stdint.h>
-#include <sx127x.h>
-// #include <esp_utils.h>
 
-// create a new instance of the HAL class
-// EspHal *hal = new EspHal(LORA_SCK, LORA_MISO, LORA_MOSI);
-// create radio module instance
-// SX1278 radio = new Module(hal, LORA_SS, LORA_DIO0, LORA_RST, LORA_DIO1); // Radio module instance
-// create Pager client instance using the FSK module
-// PagerClient pager(&radio); // Pager client instance
+#if !defined(SX1262) && !defined(SX1278) && !defined(SX1278_DIRECT)
+#error "Define SX1262, SX1278, or SX1278_DIRECT in build flags"
+#endif
+
+// === Shared POCSAG constants ===
+#define POCSAG_BATCH_SYNC          0x7CD215D8
+#define POCSAG_BATCH_SYNC_INVERTED (~(uint32_t)POCSAG_BATCH_SYNC)
+#define POCSAG_IDLE_CODEWORD       0x7A89C197
+#define POCSAG_CODEWORDS_PER_BATCH 16
+#define POCSAG_BATCH_BYTES         (POCSAG_CODEWORDS_PER_BATCH * 4) // 64
+
+typedef enum {
+    RADIO_VERBOSE_OFF = 0,
+    RADIO_VERBOSE_RIC = 1,
+    RADIO_VERBOSE_MESSAGE = 2,
+} RadioVerboseMode;
+
+// Direct mode: bit buffer size (must be power of 2)
+#define DIRECT_BITBUF_SIZE  512  // bits (64 bytes)
+#define DIRECT_BITBUF_MASK  (DIRECT_BITBUF_SIZE - 1)
+
+// Decoded message queue item
+typedef struct {
+    uint32_t address;
+    int rssi;
+    uint16_t length;
+    char text[256];
+} pocsagMessage_t;
 
 class radioHandler {
 public:
-    radioHandler(int radio_sck, int radio_miso, int radio_mosi, int radio_ss, int radio_dio0, int radio_dio1, int radio_dio2, int radio_rst);
-    void pocsagInit(float frequency, float offset, const char *TAG = "RADIO", esp_log_level_t LOG_LEVEL = ESP_LOG_VERBOSE);
-    int pocsagStartRx();
-    int pocsagAvailable();
-    int pocsagGetMessage(int *address, char *message);
+#if defined(SX1262)
+    radioHandler(int pin_sck, int pin_miso, int pin_mosi, int pin_cs,
+                 int pin_dio1, int pin_busy, int pin_rst);
+#elif defined(SX1278_DIRECT)
+    radioHandler(int pin_sck, int pin_miso, int pin_mosi, int pin_cs,
+                 int pin_dio1_clk, int pin_dio2_data, int pin_rst);
+#else // SX1278 packet mode
+    radioHandler(int pin_sck, int pin_miso, int pin_mosi, int pin_cs,
+                 int pin_dio0, int pin_rst);
+#endif
+
+    // Initialize radio for POCSAG at the given frequency (MHz).
+    // Returns 0 on success, -1 on failure.
+    int begin(float frequencyMHz, const char *tag = "RADIO",
+              esp_log_level_t level = ESP_LOG_INFO);
+
+    // Enter continuous RX mode.
+    int startRx();
+
+    // Poll radio hardware and process any pending data.
+    // Returns number of decoded messages waiting.
+    int available();
+
+    // Read a decoded message. Returns length, or -1 if none available.
+    int readMessage(uint8_t *buffer, size_t maxLen, int *addr);
+
+    // Last measured RSSI in dBm.
     int getRSSI();
-    void pocsagSendText(int txRic, char *txText);
-    void pocsagSendNum(int txRic, char *txNum);
+
+    void setVerboseMode(int mode) {
+        if (mode < RADIO_VERBOSE_OFF || mode > RADIO_VERBOSE_MESSAGE) {
+            mode = RADIO_VERBOSE_RIC;
+        }
+        _verboseMode = mode;
+    }
 
 private:
-    int _radio_sck;
-    int _radio_miso;
-    int _radio_mosi;
-    int _radio_ss;
-    int _radio_dio0;
-    int _radio_dio1;
-    int _radio_dio2;
-    int _radio_rst;
-    sx127x _sx1278;
-    static void rx_callback(void *ctx, uint8_t *data, uint16_t data_length);
-    static void setup_gpio_interrupts(gpio_num_t gpio, sx127x *device, gpio_int_type_t type);
-    static void IRAM_ATTR handle_interrupt_fromisr(void *arg);
-    static esp_err_t setup_task(sx127x *device);
-    static void handle_interrupt_task(void *arg);
-    const char *TAG_RADIO;
-    esp_log_level_t _LOG_LEVEL;
+    // --- Hardware pins (shared) ---
+    int _pin_sck, _pin_miso, _pin_mosi, _pin_cs, _pin_rst;
+#if defined(SX1262)
+    int _pin_dio1, _pin_busy;
+#elif defined(SX1278_DIRECT)
+    int _pin_dio1_clk, _pin_dio2_data;
+#else
+    int _pin_dio0;
+#endif
+
+    // --- SPI ---
+    spi_device_handle_t _spi;
+    SemaphoreHandle_t _spiMutex;
+    SemaphoreHandle_t _irqSemaphore;
+
+    // --- State ---
+    const char *_tag;
     float _frequency;
-    float _offset;
-    int _txRic;
-    char *_txText;
-    char *_txNum;
+    volatile bool _rxActive;
+    volatile int _lastRSSI;
+
+    // --- Message queue ---
+    QueueHandle_t _msgQueue;
+
+    // --- POCSAG decoder state (shared) ---
+    uint32_t _currentAddress;
+    char _msgBuffer[256];
+    uint16_t _msgLen;
+    bool _msgActive;
+    int _msgPriority;
+    int _verboseMode = RADIO_VERBOSE_RIC;
+    uint64_t _bitBuffer;
+    int _bitCount;
+
+#if defined(SX1262)
+    // --- SX1262: command-based SPI ---
+    void waitBusy();
+    void writeCommand(uint8_t cmd, const uint8_t *data, size_t len);
+    void readCommand(uint8_t cmd, uint8_t *data, size_t len);
+    void writeRegister(uint16_t addr, uint8_t value);
+    uint8_t readRegister(uint16_t addr);
+    void writeRegisters(uint16_t addr, const uint8_t *data, size_t len);
+    int configGFSK();
+    int setSyncWord(uint32_t syncWord);
+    uint16_t getIrqStatus();
+    void clearIrqStatus();
+    int readFifo(uint8_t *buffer, size_t maxLen);
+    static void IRAM_ATTR dio1IsrHandler(void *arg);
+
+#elif defined(SX1278_DIRECT)
+    // --- SX1278 direct mode: continuous FSK, SW bit recovery ---
+    void writeReg(uint8_t addr, uint8_t value);
+    uint8_t readReg(uint8_t addr);
+    void writeRegs(uint8_t addr, const uint8_t *data, size_t len);
+    int configDirectMode();
+
+    // Bit-level circular buffer (written by ISR, read by task)
+    volatile uint8_t _bitBuf[DIRECT_BITBUF_SIZE / 8];
+    volatile uint16_t _bitWritePos;  // bit position (0 to DIRECT_BITBUF_SIZE-1)
+    volatile uint16_t _bitReadPos;
+    volatile uint32_t _bitsAvailable;
+
+    // Direct-mode receiver state machine
+    typedef enum {
+        DIRECT_STATE_HUNT_PREAMBLE,
+        DIRECT_STATE_HUNT_SYNC,
+        DIRECT_STATE_READ_CODEWORDS,
+    } directState_t;
+    directState_t _directState;
+    uint32_t _directShiftReg;
+    int _directBitCount;
+    int _directCodewordCount;
+    bool _directInvert;
+    uint8_t _directSyncCandidates;
+    uint32_t _directCodewords[POCSAG_CODEWORDS_PER_BATCH];
+
+    static void IRAM_ATTR dio1ClockIsr(void *arg);
+    void processDirectBits();
+    bool directFindSync();
+
+#else
+    // --- SX1278 packet mode: direct register access ---
+    void writeReg(uint8_t addr, uint8_t value);
+    uint8_t readReg(uint8_t addr);
+    void writeRegs(uint8_t addr, const uint8_t *data, size_t len);
+    void readRegs(uint8_t addr, uint8_t *data, size_t len);
+    void readFifo(uint8_t *data, size_t len);
+    int configFSK();
+    int setSyncWord(uint32_t syncWord);
+    static void IRAM_ATTR dio0IsrHandler(void *arg);
+#endif
+
+    // --- Shared methods ---
+    int reset();
+    int setFrequency(float mhz);
+    void processRadio();
+    void processCodeword(uint32_t cw, int codewordIndex);
+    uint32_t bchDecode(uint32_t cw, bool *ok);
+    void flushMessage();
+
+    static uint8_t reverse7Bits(uint8_t value) {
+        uint8_t reversed = 0;
+        for (int i = 0; i < 7; i++) {
+            reversed |= ((value >> i) & 1) << (6 - i);
+        }
+        return reversed;
+    }
 };
 
-#endif
+#endif // RADIOHANDLER_H

@@ -1,0 +1,691 @@
+/*
+ * radioHandler_sx1278_direct.cpp
+ *
+ * SX1278 direct-mode (continuous FSK) driver for POCSAG reception.
+ * Self-contained: no RadioLib dependency.
+ *
+ * This driver gives the LOWEST packet drops for POCSAG because it
+ * samples the raw demodulated bitstream on every clock edge — there
+ * is no packet handler, no FIFO, no framing overhead. Every bit
+ * transmitted is seen by the software decoder.
+ *
+ * Architecture:
+ *  - SX1278 in FSK continuous mode WITH bit synchronizer
+ *  - DIO1 outputs the recovered bit clock (1200 Hz)
+ *  - DIO2 outputs the demodulated data
+ *  - GPIO interrupt on DIO1 rising edge → sample DIO2 → circular bit buffer
+ *  - Task-context state machine: preamble hunt → sync hunt → codeword read
+ *  - BCH(32,21) decoding with 1-bit error correction
+ *  - 7-bit ASCII message unpacking across codeword boundaries
+ *
+ * SX1278 register configuration for direct mode:
+ *  - RegPacketConfig2 (0x31) = 0x00: continuous mode
+ *  - RegOokPeak (0x14) bit 5 = 1: bit synchronizer enabled
+ *  - RegDioMapping1 (0x40) = 0x00: DIO1=DCLK, DIO2=Data
+ *  - No packet handler, no FIFO, no sync word hardware detection
+ */
+
+#include "radioHandler.h"
+#include "config.h"
+
+#ifdef SX1278_DIRECT
+
+#include <string.h>
+#include <stdlib.h>
+#include <esp_timer.h>
+#include <freertos/task.h>
+
+// === SX1278 Register Addresses (FSK mode) ===
+#define SX1278_REG_FIFO            0x00
+#define SX1278_REG_OPMODE          0x01
+#define SX1278_REG_BITRATEMSB      0x02
+#define SX1278_REG_BITRATELSB      0x03
+#define SX1278_REG_FDEVMSB         0x04
+#define SX1278_REG_FDEVLSB         0x05
+#define SX1278_REG_FRFMSB          0x06
+#define SX1278_REG_FRFMID          0x07
+#define SX1278_REG_FRFLSB          0x08
+#define SX1278_REG_PARAMP          0x0A
+#define SX1278_REG_LNA             0x0C
+#define SX1278_REG_RXCONFIG        0x0D
+#define SX1278_REG_RSSICONFIG      0x0E
+#define SX1278_REG_RSSIVALUE       0x11
+#define SX1278_REG_RXBW            0x12
+#define SX1278_REG_OOKPEAK         0x14
+#define SX1278_REG_PREAMBLEDETECT  0x1F
+#define SX1278_REG_SYNCCONFIG      0x27
+#define SX1278_REG_PACKETCONFIG2   0x31
+#define SX1278_REG_IRQFLAGS1       0x3E
+#define SX1278_REG_IRQFLAGS2       0x3F
+#define SX1278_REG_DIOMAPPING1     0x40
+#define SX1278_REG_DIOMAPPING2     0x41
+#define SX1278_REG_VERSION         0x42
+
+// === SX1278 RegOpMode ===
+#define SX1278_MODE_SLEEP     0x00
+#define SX1278_MODE_STDBY     0x01
+#define SX1278_MODE_RX        0x05
+#define SX1278_LONG_RANGE_OFF 0x00
+#define SX1278_LOW_FREQ_ON    0x08
+#define SX1278_OPMODE_FSK_LF  (SX1278_LONG_RANGE_OFF | SX1278_LOW_FREQ_ON)
+
+// === SX1278 direct-mode bits ===
+#define SX1278_DATA_MODE_CONTINUOUS  0x00
+#define SX1278_BIT_SYNC_ON           0x20
+#define SX1278_SYNC_OFF              0x00
+
+// === RF parameters ===
+#define SX1278_FXOSC      32000000UL
+#define SX1278_FSTEP      61.03515625 // FXOSC / 2^19
+
+#define POCSAG_BITRATE    1200
+#define POCSAG_FDEV       4500  // Hz
+#define POCSAG_BITRATE_REG  26667  // 32000000 / 1200
+#define POCSAG_FDEV_REG     74     // 4500 / 61.035
+#define POCSAG_RXBW_REG     0x05   // ~15.6 kHz (mantissa 16, exponent 5)
+
+// === BCH(32,21) generator polynomial ===
+#define BCH_GENERATOR 0x769
+
+// === Direct mode state machine timeouts ===
+#define DIRECT_PREAMBLE_MIN_BITS  32
+#define DIRECT_SYNC_TIMEOUT_BITS  64
+#define DIRECT_PREAMBLE_PATTERN1  0xAAAAAAAA
+#define DIRECT_PREAMBLE_PATTERN2  0x55555555
+
+static const char *TAG = "SX1278-Direct";
+
+radioHandler::radioHandler(int pin_sck, int pin_miso, int pin_mosi, int pin_cs,
+                           int pin_dio1_clk, int pin_dio2_data, int pin_rst)
+    : _pin_sck(pin_sck), _pin_miso(pin_miso), _pin_mosi(pin_mosi),
+      _pin_cs(pin_cs), _pin_rst(pin_rst),
+      _pin_dio1_clk(pin_dio1_clk), _pin_dio2_data(pin_dio2_data),
+      _spi(nullptr), _spiMutex(nullptr), _irqSemaphore(nullptr),
+      _tag(TAG), _frequency(0), _rxActive(false), _lastRSSI(-180),
+      _msgQueue(nullptr), _currentAddress(0), _msgLen(0),
+      _msgActive(false), _msgPriority(0), _bitBuffer(0), _bitCount(0),
+      _bitWritePos(0), _bitReadPos(0), _bitsAvailable(0),
+      _directState(DIRECT_STATE_HUNT_PREAMBLE),
+      _directShiftReg(0), _directBitCount(0), _directCodewordCount(0),
+      _directInvert(true), _directSyncCandidates(0) {
+    memset(_msgBuffer, 0, sizeof(_msgBuffer));
+    memset((void *)_bitBuf, 0, sizeof(_bitBuf));
+    memset(_directCodewords, 0, sizeof(_directCodewords));
+}
+
+// ============================================================
+// Low-level SPI register access
+// ============================================================
+
+void radioHandler::writeReg(uint8_t addr, uint8_t value) {
+    xSemaphoreTake(_spiMutex, portMAX_DELAY);
+
+    uint8_t buf[2] = {(uint8_t)(addr | 0x80), value};
+
+    spi_transaction_t t;
+    memset(&t, 0, sizeof(t));
+    t.length    = 16;
+    t.tx_buffer = buf;
+    spi_device_transmit(_spi, &t);
+
+    xSemaphoreGive(_spiMutex);
+}
+
+uint8_t radioHandler::readReg(uint8_t addr) {
+    xSemaphoreTake(_spiMutex, portMAX_DELAY);
+
+    uint8_t txBuf[2] = {(uint8_t)(addr & 0x7F), 0x00};
+    uint8_t rxBuf[2] = {0, 0};
+
+    spi_transaction_t t;
+    memset(&t, 0, sizeof(t));
+    t.length    = 16;
+    t.tx_buffer = txBuf;
+    t.rx_buffer = rxBuf;
+    spi_device_transmit(_spi, &t);
+
+    xSemaphoreGive(_spiMutex);
+    return rxBuf[1];
+}
+
+void radioHandler::writeRegs(uint8_t addr, const uint8_t *data, size_t len) {
+    xSemaphoreTake(_spiMutex, portMAX_DELAY);
+
+    uint8_t *buf = (uint8_t *)malloc(len + 1);
+    if (buf == nullptr) {
+        xSemaphoreGive(_spiMutex);
+        return;
+    }
+    buf[0] = (uint8_t)(addr | 0x80);
+    memcpy(&buf[1], data, len);
+
+    spi_transaction_t t;
+    memset(&t, 0, sizeof(t));
+    t.length    = (len + 1) * 8;
+    t.tx_buffer = buf;
+    spi_device_transmit(_spi, &t);
+
+    free(buf);
+    xSemaphoreGive(_spiMutex);
+}
+
+// ============================================================
+// SX1278 configuration for direct (continuous) mode
+// ============================================================
+
+int radioHandler::reset() {
+    if (_pin_rst >= 0) {
+        gpio_set_direction((gpio_num_t)_pin_rst, GPIO_MODE_OUTPUT);
+        gpio_set_level((gpio_num_t)_pin_rst, 0);
+        vTaskDelay(pdMS_TO_TICKS(10));
+        gpio_set_level((gpio_num_t)_pin_rst, 1);
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return 0;
+}
+
+int radioHandler::setFrequency(float mhz) {
+    uint32_t frf = (uint32_t)((double)mhz * 1000000.0 / SX1278_FSTEP);
+    writeReg(SX1278_REG_FRFMSB, (uint8_t)(frf >> 16));
+    writeReg(SX1278_REG_FRFMID, (uint8_t)(frf >> 8));
+    writeReg(SX1278_REG_FRFLSB, (uint8_t)(frf));
+    _frequency = mhz;
+    ESP_LOGI(_tag, "Freq: %.4f MHz (reg=0x%06X)", mhz, frf);
+    return 0;
+}
+
+int radioHandler::configDirectMode() {
+    ESP_LOGI(_tag, "Configuring SX1278 direct (continuous) mode...");
+
+    // Sleep first
+    writeReg(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_SLEEP);
+    vTaskDelay(pdMS_TO_TICKS(10));
+
+    // No modulation shaping, default PA ramp
+    writeReg(SX1278_REG_PARAMP, 0x09);
+
+    // Bit rate: 1200 bps
+    writeReg(SX1278_REG_BITRATEMSB, (uint8_t)(POCSAG_BITRATE_REG >> 8));
+    writeReg(SX1278_REG_BITRATELSB, (uint8_t)(POCSAG_BITRATE_REG));
+
+    // Frequency deviation: 4.5 kHz
+    writeReg(SX1278_REG_FDEVMSB, (uint8_t)(POCSAG_FDEV_REG >> 8));
+    writeReg(SX1278_REG_FDEVLSB, (uint8_t)(POCSAG_FDEV_REG));
+
+    // RX bandwidth
+    writeReg(SX1278_REG_RXBW, POCSAG_RXBW_REG);
+
+    // LNA: max gain with boost
+    writeReg(SX1278_REG_LNA, 0x23);
+
+    // AGC auto with immediate receiver startup; AFC off
+    writeReg(SX1278_REG_RXCONFIG, 0x08);
+    writeReg(SX1278_REG_RSSICONFIG, 0x02);
+    writeReg(SX1278_REG_PREAMBLEDETECT, 0xAA);
+
+    // Continuous mode with bit synchronizer; software sync detection
+    writeReg(SX1278_REG_OOKPEAK, readReg(SX1278_REG_OOKPEAK) | SX1278_BIT_SYNC_ON);
+    writeReg(SX1278_REG_PACKETCONFIG2, SX1278_DATA_MODE_CONTINUOUS);
+    writeReg(SX1278_REG_SYNCCONFIG, SX1278_SYNC_OFF);
+
+    // DIO mapping for continuous mode:
+    // DIO1 (bits 5-4) = 00 → ClkOut (recovered bit clock)
+    // DIO2 (bits 3-2) = 00 → Data (demodulated data)
+    // DIO0 (bits 7-6) = 00 → (unused in direct mode)
+    // DIO3 (bits 1-0) = 00 → (unused)
+    writeReg(SX1278_REG_DIOMAPPING1, 0x00);
+    writeReg(SX1278_REG_DIOMAPPING2, 0x00);
+
+    // Clear IRQ flags
+    readReg(SX1278_REG_IRQFLAGS1);
+    readReg(SX1278_REG_IRQFLAGS2);
+
+    // Standby
+    writeReg(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_STDBY);
+    vTaskDelay(pdMS_TO_TICKS(5));
+
+    ESP_LOGI(_tag, "Direct mode config done");
+    return 0;
+}
+
+int radioHandler::begin(float frequencyMHz, const char *tag, esp_log_level_t level) {
+    _tag = tag;
+    esp_log_level_set(_tag, level);
+
+    ESP_LOGI(_tag, "Init SX1278 DIRECT mode driver (lowest packet drops)...");
+
+    _spiMutex = xSemaphoreCreateMutex();
+    if (_spiMutex == nullptr) {
+        ESP_LOGE(_tag, "SPI mutex creation failed");
+        return -1;
+    }
+
+    _irqSemaphore = xSemaphoreCreateBinary();
+    if (_irqSemaphore == nullptr) {
+        ESP_LOGE(_tag, "IRQ semaphore creation failed");
+        return -1;
+    }
+
+    _msgQueue = xQueueCreate(8, sizeof(pocsagMessage_t));
+    if (_msgQueue == nullptr) {
+        ESP_LOGE(_tag, "Message queue creation failed");
+        return -1;
+    }
+
+    // SPI bus (only used for configuration, not for data)
+    spi_bus_config_t busConfig = {};
+    busConfig.sclk_io_num     = _pin_sck;
+    busConfig.mosi_io_num     = _pin_mosi;
+    busConfig.miso_io_num     = _pin_miso;
+    busConfig.quadwp_io_num   = -1;
+    busConfig.quadhd_io_num   = -1;
+    busConfig.max_transfer_sz = 64;
+
+    esp_err_t ret = spi_bus_initialize(LORA_SPI_HOST, &busConfig, SPI_DMA_CH_AUTO);
+    if (ret == ESP_ERR_INVALID_STATE) {
+        ESP_LOGI(_tag, "SPI bus already initialized, using existing bus");
+        ret = ESP_OK;
+    } else if (ret != ESP_OK) {
+        ESP_LOGE(_tag, "SPI bus init failed: %d", ret);
+        return -1;
+    }
+
+    spi_device_interface_config_t devConfig = {};
+    devConfig.clock_speed_hz = 2000000; // 2 MHz (conservative)
+    devConfig.mode           = 0;
+    devConfig.spics_io_num   = _pin_cs;
+    devConfig.queue_size     = 7;
+
+    ret = spi_bus_add_device(LORA_SPI_HOST, &devConfig, &_spi);
+    if (ret != ESP_OK) {
+        ESP_LOGE(_tag, "SPI device add failed: %d", ret);
+        return -1;
+    }
+
+    // DIO1 = clock input (interrupt on rising edge)
+    if (_pin_dio1_clk >= 0) {
+        gpio_set_direction((gpio_num_t)_pin_dio1_clk, GPIO_MODE_INPUT);
+        gpio_set_intr_type((gpio_num_t)_pin_dio1_clk, GPIO_INTR_POSEDGE);
+    }
+
+    // DIO2 = data input (read on each clock edge)
+    if (_pin_dio2_data >= 0) {
+        gpio_set_direction((gpio_num_t)_pin_dio2_data, GPIO_MODE_INPUT);
+    }
+
+    reset();
+
+    // Verify chip is alive
+    uint8_t version = readReg(SX1278_REG_VERSION);
+    ESP_LOGI(_tag, "SX1278 version: 0x%02X", version);
+
+    if (version == 0x00 || version == 0xFF) {
+        ESP_LOGE(_tag, "SX1278 not responding (version=0x%02X). Check wiring.", version);
+        return -1;
+    }
+
+    configDirectMode();
+    setFrequency(frequencyMHz);
+
+    ESP_LOGI(_tag, "FSK readback: bitrate=%02X%02X fdev=%02X%02X frf=%02X%02X%02X",
+             readReg(SX1278_REG_BITRATEMSB), readReg(SX1278_REG_BITRATELSB),
+             readReg(SX1278_REG_FDEVMSB), readReg(SX1278_REG_FDEVLSB),
+             readReg(SX1278_REG_FRFMSB), readReg(SX1278_REG_FRFMID),
+             readReg(SX1278_REG_FRFLSB));
+    ESP_LOGI(_tag, "FSK readback: lna=%02X rxconfig=%02X rxbw=%02X preamble=%02X sync=%02X packet2=%02X ook=%02X",
+             readReg(SX1278_REG_LNA), readReg(SX1278_REG_RXCONFIG),
+             readReg(SX1278_REG_RXBW), readReg(SX1278_REG_PREAMBLEDETECT),
+             readReg(SX1278_REG_SYNCCONFIG), readReg(SX1278_REG_PACKETCONFIG2),
+             readReg(SX1278_REG_OOKPEAK));
+
+    // Install clock interrupt
+    if (_pin_dio1_clk >= 0) {
+        gpio_isr_handler_add((gpio_num_t)_pin_dio1_clk, dio1ClockIsr, this);
+    }
+
+    ESP_LOGI(_tag, "SX1278 direct mode ready at %.4f MHz", frequencyMHz);
+    return 0;
+}
+
+int radioHandler::startRx() {
+    // Reset decoder state
+    _directState = DIRECT_STATE_HUNT_PREAMBLE;
+    _directShiftReg = 0;
+    _directBitCount = 0;
+    _directCodewordCount = 0;
+    _directInvert = true;
+    _directSyncCandidates = 0;
+    _bitWritePos = 0;
+    _bitReadPos = 0;
+    _bitsAvailable = 0;
+
+    // Clear IRQ flags
+    readReg(SX1278_REG_IRQFLAGS1);
+    readReg(SX1278_REG_IRQFLAGS2);
+
+    // Enter RX mode (continuous)
+    writeReg(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_RX);
+
+    _rxActive = true;
+    ESP_LOGI(_tag, "RX started (direct mode, opmode=0x%02X)", readReg(SX1278_REG_OPMODE));
+    return 0;
+}
+
+// ============================================================
+// Clock ISR — samples data on every rising clock edge
+// ============================================================
+
+void IRAM_ATTR radioHandler::dio1ClockIsr(void *arg) {
+    radioHandler *self = (radioHandler *)arg;
+
+    // Read the demodulated data bit from DIO2
+    int bit = gpio_get_level((gpio_num_t)self->_pin_dio2_data);
+
+    // Write bit to circular buffer
+    uint16_t pos = self->_bitWritePos;
+    uint16_t bytePos = pos >> 3;
+    uint16_t bitPos = pos & 0x07;
+
+    if (bit) {
+        self->_bitBuf[bytePos] |= (1 << bitPos);
+    } else {
+        self->_bitBuf[bytePos] &= ~(1 << bitPos);
+    }
+
+    self->_bitWritePos = (pos + 1) & DIRECT_BITBUF_MASK;
+    self->_bitsAvailable++;
+
+    // Notify task every 32 bits to process the buffer
+    if ((pos & 0x1F) == 0x1F) {
+        BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+        xSemaphoreGiveFromISR(self->_irqSemaphore, &xHigherPriorityTaskWoken);
+        if (xHigherPriorityTaskWoken) {
+            portYIELD_FROM_ISR();
+        }
+    }
+}
+
+// ============================================================
+// Direct-mode bit processing state machine (task context)
+// ============================================================
+
+void radioHandler::processDirectBits() {
+    while (_bitsAvailable > 0) {
+        // Read bit from circular buffer
+        uint16_t pos = _bitReadPos;
+        uint16_t bytePos = pos >> 3;
+        uint16_t bitPos = pos & 0x07;
+        int bit = (_bitBuf[bytePos] >> bitPos) & 1;
+
+        _bitReadPos = (pos + 1) & DIRECT_BITBUF_MASK;
+        _bitsAvailable--;
+
+        // Shift into 32-bit register (naturally keeps last 32 bits)
+        _directShiftReg = (_directShiftReg << 1) | (uint32_t)bit;
+        _directBitCount++;
+
+        switch (_directState) {
+        case DIRECT_STATE_HUNT_PREAMBLE:
+            if (_directBitCount >= DIRECT_PREAMBLE_MIN_BITS) {
+                if (_directShiftReg == DIRECT_PREAMBLE_PATTERN1 ||
+                    _directShiftReg == DIRECT_PREAMBLE_PATTERN2) {
+                    ESP_LOGI(_tag, "Preamble found: 0x%08lX", (unsigned long)_directShiftReg);
+                    _directState = DIRECT_STATE_HUNT_SYNC;
+                    _directBitCount = 0;
+                    _directSyncCandidates = 0;
+                } else if (_directBitCount > 64) {
+                    _directBitCount = 0;
+                }
+            }
+            break;
+
+        case DIRECT_STATE_HUNT_SYNC: {
+            bool invertedSync = _directShiftReg == POCSAG_BATCH_SYNC_INVERTED;
+            bool normalSync = _directShiftReg == POCSAG_BATCH_SYNC;
+            bool alternating = _directShiftReg == DIRECT_PREAMBLE_PATTERN1 ||
+                               _directShiftReg == DIRECT_PREAMBLE_PATTERN2;
+
+            if (invertedSync || normalSync) {
+                _directInvert = invertedSync;
+                ESP_LOGI(_tag, "Sync found: 0x%08lX (%s), reading codewords...",
+                         (unsigned long)_directShiftReg, invertedSync ? "inverted" : "normal");
+                _directState = DIRECT_STATE_READ_CODEWORDS;
+                _directBitCount = 0;
+                _directShiftReg = 0;
+                _directCodewordCount = 0;
+                _directSyncCandidates = 0;
+
+                uint8_t rssiRaw = readReg(SX1278_REG_RSSIVALUE);
+                _lastRSSI = -(int)(rssiRaw / 2);
+            } else if (alternating) {
+                _directBitCount = 0;
+                _directSyncCandidates = 0;
+            } else if (_directBitCount > DIRECT_SYNC_TIMEOUT_BITS) {
+                ESP_LOGW(_tag, "Sync timeout, last word: 0x%08lX", (unsigned long)_directShiftReg);
+                _directState = DIRECT_STATE_HUNT_PREAMBLE;
+                _directBitCount = 0;
+                _directShiftReg = 0;
+                _directSyncCandidates = 0;
+            } else if ((_directBitCount & 0x1F) == 0 && _directSyncCandidates < 2) {
+                ESP_LOGI(_tag, "Sync candidate at bit %d: 0x%08lX",
+                         _directBitCount, (unsigned long)_directShiftReg);
+                _directSyncCandidates++;
+            }
+            break;
+        }
+
+        case DIRECT_STATE_READ_CODEWORDS:
+            if (_directBitCount >= 32) {
+                _directCodewords[_directCodewordCount] = _directInvert ? ~_directShiftReg : _directShiftReg;
+                _directCodewordCount++;
+                _directBitCount = 0;
+                _directShiftReg = 0;
+
+                if (_directCodewordCount >= POCSAG_CODEWORDS_PER_BATCH) {
+                    ESP_LOGI(_tag, "Batch complete: %d codewords, RSSI=%d",
+                             _directCodewordCount, _lastRSSI);
+                    for (int i = 0; i < POCSAG_CODEWORDS_PER_BATCH; i++) {
+                        processCodeword(_directCodewords[i], i);
+                    }
+                    _directState = DIRECT_STATE_HUNT_SYNC;
+                    _directCodewordCount = 0;
+                    _directBitCount = 0;
+                    _directSyncCandidates = 0;
+                }
+            }
+            break;
+        }
+    }
+}
+
+// ============================================================
+// BCH(32,21) decoding (shared logic)
+// ============================================================
+
+uint32_t radioHandler::bchDecode(uint32_t cw, bool *ok) {
+    uint32_t dataBits = (cw >> 11) & 0x1FFFFF;
+    uint32_t bchBits  = (cw >> 1) & 0x3FF;
+
+    uint32_t shifted = dataBits << 10;
+    for (int i = 31; i >= 10; i--) {
+        if (shifted & (1UL << i)) {
+            shifted ^= ((uint32_t)BCH_GENERATOR << (i - 10));
+        }
+    }
+    uint32_t calcBch = shifted & 0x3FF;
+
+    if (calcBch == bchBits) {
+        uint32_t p = cw;
+        p ^= p >> 16; p ^= p >> 8; p ^= p >> 4; p ^= p >> 2; p ^= p >> 1;
+        *ok = ((p & 1) == 0);
+        return cw;
+    }
+
+    // Single-bit error correction
+    for (int bit = 0; bit < 32; bit++) {
+        uint32_t corrected = cw ^ (1UL << bit);
+        uint32_t cData = (corrected >> 11) & 0x1FFFFF;
+        uint32_t cBch  = (corrected >> 1) & 0x3FF;
+
+        uint32_t cShifted = cData << 10;
+        for (int i = 31; i >= 10; i--) {
+            if (cShifted & (1UL << i)) {
+                cShifted ^= ((uint32_t)BCH_GENERATOR << (i - 10));
+            }
+        }
+
+        if ((cShifted & 0x3FF) == cBch) {
+            uint32_t p = corrected;
+            p ^= p >> 16; p ^= p >> 8; p ^= p >> 4; p ^= p >> 2; p ^= p >> 1;
+            if ((p & 1) == 0) {
+                *ok = true;
+                return corrected;
+            }
+        }
+    }
+
+    *ok = false;
+    return cw;
+}
+
+// ============================================================
+// POCSAG message assembly (shared logic)
+// ============================================================
+
+void radioHandler::processCodeword(uint32_t cw, int codewordIndex) {
+    bool bchOk = false;
+    uint32_t decoded = bchDecode(cw, &bchOk);
+
+    if (!bchOk) {
+        ESP_LOGW(_tag, "BCH fail: 0x%08X", cw);
+        return;
+    }
+
+    if (decoded == POCSAG_IDLE_CODEWORD) {
+        if (_msgActive) flushMessage();
+        return;
+    }
+
+    uint8_t msgType = (decoded >> 31) & 1;
+
+    if (msgType == 0) {
+        if (_msgActive) flushMessage();
+
+        uint8_t frame = (codewordIndex >> 1) & 0x07;
+        _currentAddress = (((decoded >> 13) & 0x3FFFF) << 3) | frame;
+        _msgActive  = true;
+        _msgLen     = 0;
+        _bitBuffer  = 0;
+        _bitCount   = 0;
+        memset(_msgBuffer, 0, sizeof(_msgBuffer));
+
+        if (_verboseMode == RADIO_VERBOSE_RIC) {
+            ESP_LOGI(_tag, "RIC %lu", (unsigned long)_currentAddress);
+        } else if (_verboseMode == RADIO_VERBOSE_MESSAGE) {
+            ESP_LOGI(_tag, "Addr RIC=%lu func=%d frame=%d cw=0x%08X",
+                     (unsigned long)_currentAddress, (int)((decoded >> 11) & 3),
+                     (int)frame, (unsigned)cw);
+        }
+    } else {
+        if (!_msgActive) return;
+
+        uint32_t msgData = (decoded >> 11) & 0xFFFFF;
+
+        _bitBuffer = (_bitBuffer << 20) | msgData;
+        _bitCount += 20;
+
+        while (_bitCount >= 7) {
+            int shift = _bitCount - 7;
+            uint8_t packed = (uint8_t)((_bitBuffer >> shift) & 0x7F);
+            char c = (char)reverse7Bits(packed);
+            _bitCount -= 7;
+            if (_bitCount > 0) {
+                _bitBuffer &= (1ULL << _bitCount) - 1;
+            } else {
+                _bitBuffer = 0;
+            }
+
+            if (c == 0x04) {
+                flushMessage();
+                return;
+            }
+            if ((c >= 0x20 || c == 0x0D || c == 0x0A) &&
+                _msgLen < sizeof(_msgBuffer) - 1) {
+                _msgBuffer[_msgLen++] = c;
+            }
+        }
+    }
+}
+
+void radioHandler::flushMessage() {
+    if (!_msgActive) return;
+
+    if (_msgLen > 0) {
+        _msgBuffer[_msgLen] = 0;
+
+        pocsagMessage_t msg;
+        msg.address = _currentAddress;
+        msg.rssi    = _lastRSSI;
+        msg.length  = _msgLen;
+        strncpy(msg.text, _msgBuffer, sizeof(msg.text) - 1);
+        msg.text[sizeof(msg.text) - 1] = 0;
+
+        if (xQueueSend(_msgQueue, &msg, 0) != pdTRUE) {
+            ESP_LOGW(_tag, "Message queue full, dropping msg");
+        }
+
+        if (_verboseMode == RADIO_VERBOSE_RIC) {
+            ESP_LOGI(_tag, "MSG RIC=%lu len=%u", (unsigned long)_currentAddress, _msgLen);
+        } else if (_verboseMode == RADIO_VERBOSE_MESSAGE) {
+            ESP_LOGI(_tag, "MSG RIC=%lu len=%u: %s",
+                     (unsigned long)_currentAddress, _msgLen, _msgBuffer);
+        }
+    }
+
+    _msgActive = false;
+    _msgLen    = 0;
+    _bitBuffer = 0;
+    _bitCount  = 0;
+}
+
+// ============================================================
+// Radio processing (task context)
+// ============================================================
+
+void radioHandler::processRadio() {
+    if (!_rxActive) return;
+
+    // Wait for ISR to signal that bits are available
+    if (xSemaphoreTake(_irqSemaphore, 0) == pdTRUE) {
+        processDirectBits();
+    }
+}
+
+// ============================================================
+// Public API
+// ============================================================
+
+int radioHandler::available() {
+    processRadio();
+    return (int)uxQueueMessagesWaiting(_msgQueue);
+}
+
+int radioHandler::readMessage(uint8_t *buffer, size_t maxLen, int *addr) {
+    processRadio();
+
+    pocsagMessage_t msg;
+    if (xQueueReceive(_msgQueue, &msg, 0) == pdTRUE) {
+        size_t copyLen = msg.length < maxLen ? msg.length : maxLen;
+        memcpy(buffer, msg.text, copyLen);
+        *addr = (int)msg.address;
+        _lastRSSI = msg.rssi;
+        return (int)copyLen;
+    }
+    return -1;
+}
+
+int radioHandler::getRSSI() {
+    return _lastRSSI;
+}
+
+#endif // SX1278_DIRECT
