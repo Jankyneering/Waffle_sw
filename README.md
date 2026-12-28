@@ -122,14 +122,9 @@ Use 3.3 V power and a common ground. GPIO13 is reserved for radio MISO; do not c
 
 ### Build environments
 
-| Environment | Chip | Board | Display |
-|-------------|------|-------|---------|
-| `ttgo-lora32-v1-sx1278-debug` | SX1278 | TTGO LoRa32 V1 | SSD1306 |
-| `ttgo-lora32-v1-sx1278-release` | SX1278 | TTGO LoRa32 V1 | SSD1306 |
-| `ttgo-lora32-v1-sx1262-debug` | SX1262 | TTGO LoRa32 V1 | SSD1306 |
-| `ttgo-lora32-v1-sx1262-release` | SX1262 | TTGO LoRa32 V1 | SSD1306 |
+| Environment | Radio | Board | Display |
+|-------------|-------|-------|---------|
 | `lolin-s3-mini-sx1278-debug` | SX1278 | Lolin S3 Mini | ST7567 |
-| `lolin-s3-mini-sx1262-debug` | SX1262 | Lolin S3 Mini | ST7567 |
 
 ## Compiling & Installing
 
