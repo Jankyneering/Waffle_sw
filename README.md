@@ -218,6 +218,13 @@ Supported commands (also usable from any serial terminal at 115200 baud):
 
 Stored messages use versioned CSV rows: `2,read,address,rssi,unix_timestamp,message`. A timestamp of `0` means the reception time is unknown. The previous `read,address,rssi,message` and legacy `address,message,rssi` rows remain supported.
 
+#### Save and restore pager configuration
+
+In **Settings → Actions**:
+
+- **Save Config to File** requests a fresh `CONFIG_GET` from the connected pager and downloads a formatted JSON backup. It includes the callsign, radio settings, RICs, notification/logger switches, WiFi networks, DAPNET credentials, and ntfy credentials. **The backup contains passwords; store it securely.**
+- **Restore Config from File** selects a backup, asks for confirmation, loads it into the settings form, and uses the same validated **Write to Device** sequence as a manual edit. Review the status before resetting or disconnecting the pager.
+
 ### Firmware updates
 
 The **Nightly Alpha** workflow (`.github/workflows/nightly-alpha.yml`) compiles `lolin-s3-mini-sx1278-debug` using `sdkconfig.lolin-s3-mini-sx1278-debug`. It runs at 03:00 UTC on the default branch and can also be started manually from GitHub Actions. Each successful build creates an `alpha-YYYYMMDD-HHMMSS` prerelease containing:
@@ -232,10 +239,10 @@ The selected Lolin S3 Mini environment uses 4MB flash, DIO mode, and 80MHz flash
 Serve the tool from a secure local context:
 
 ```bash
-python3 -m http.server 8000 --bind 127.0.0.1 --directory tools
+python3 tools/serve_webui.py
 ```
 
-Open [the WebUI](http://localhost:8000/webserial_config.html) in Chrome or Edge. Internet access is required for the GitHub release list and the pinned `esptool-js` module. **VSCode and a local PlatformIO installation are not required for WebUI flashing.**
+Open [the WebUI](http://127.0.0.1:8000/webserial_config.html) in Chrome or Edge. The server binds only to `127.0.0.1` and proxies the allowlisted Waffle release assets same-origin, so manifests and firmware images download automatically without browser CORS errors. Internet access is required for the GitHub release list, release assets, and the pinned `esptool-js` module. **VSCode, PlatformIO, and manual firmware downloads are not required.**
 
 #### Normal update or rollback
 
@@ -246,17 +253,16 @@ Open [the WebUI](http://localhost:8000/webserial_config.html) in Chrome or Edge.
 
 Normal updates write only `firmware.bin` at `0x10000` with `eraseAll: false`. The bootloader, NVS, otadata, and SPIFFS configuration/messages are preserved.
 
-GitHub binary download URLs do not provide browser CORS headers. If automatic manifest or firmware loading fails, use the release links to download `manifest.json` and `firmware.bin`, then select them under **Local update files**. The WebUI validates the manifest against the selected release and verifies the firmware SHA-256 before opening the serial port.
+The provided server downloads manifests and firmware automatically. **Emergency local file fallback** is available only when the page is served by a different web server. The WebUI validates the manifest against the selected release and verifies the firmware SHA-256 before opening the serial port.
 
 #### Factory recovery or a virgin ESP32
 
 Factory recovery erases the **entire 4MB flash**, then writes the bootloader, partition table, initial otadata, application, and default SPIFFS image. It permanently removes all configuration, messages, and NVS data. The default SPIFFS image is built from `waffle_platformio/data`.
 
 1. Click **Firmware Update / Recovery** in the Connection card. This works without a bootable device or an existing serial firmware connection.
-2. Select a release with factory images and load its manifest automatically or through **Local update files**.
-3. Download `bootloader.bin`, `partitions.bin`, `ota_data_initial.bin`, `firmware.bin`, and `spiffs.bin` from that release. Select all five files together in **Factory recovery / virgin ESP32**.
-4. Click **Erase & Factory Flash** and type `FACTORY` to confirm.
-5. After the reset, connect and check the device version.
+2. Select a release with factory images and load its manifest automatically.
+3. Click **Erase & Factory Flash** and type `FACTORY` to confirm. The server downloads `bootloader.bin`, `partitions.bin`, `ota_data_initial.bin`, `firmware.bin`, and `spiffs.bin` automatically; local file selection is only a fallback.
+4. After the reset, connect and check the device version.
 
 Every factory image is checked for its expected name, offset, size, release URL, and SHA-256 before the serial port is opened or the chip is erased. The updater also verifies the detected chip is ESP32-S3 with 4MB flash.
 

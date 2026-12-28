@@ -580,6 +580,14 @@
                     <h2>Actions</h2>
                     <button id="btnGetConfig">Read from Device</button>
                     <button id="btnSetConfig" class="primary">Write to Device</button>
+                    <button id="btnSaveConfig">Save Config to File</button>
+                    <label style="display:block;margin-top:10px;">Restore a pager backup
+                        <input type="file" id="configRestoreFile" accept=".json,application/json" style="display:block;margin-top:4px;">
+                    </label>
+                    <button id="btnRestoreConfig" style="margin-top:6px;">Restore Config from File</button>
+                    <div id="configBackupStatus" style="color:#aaa;font-size:0.8em;margin-top:8px;">
+                        Backups include WiFi, DAPNET, and ntfy credentials. Store them securely.
+                    </div>
                     <div id="configProgress" style="display:none; margin-top:8px;">
                         <div style="background:#0f3460; border-radius:4px; height:20px; overflow:hidden;">
                             <div id="configProgressBar" style="background:#ffd700; height:100%; width:0%; transition:width 0.2s;"></div>
@@ -632,12 +640,12 @@
                     </div>
                 </div>
 
-                <div class="card">
-                    <h3>Local update files</h3>
+                <details class="card" id="localFilesFallback">
+                    <summary>Emergency local file fallback</summary>
                     <p style="color:#aaa;font-size:0.85em;">
-                        GitHub binary downloads can be blocked by browser CORS. If automatic loading fails,
-                        download <code>manifest.json</code> and <code>firmware.bin</code> using the release links,
-                        then select them here. No VSCode installation is needed.
+                        Automatic downloads work through <code>tools/serve_webui.py</code>, which serves this page
+                        and fetches GitHub assets same-origin on loopback. These selectors are only an emergency
+                        fallback; no manual downloads are needed with the provided server.
                     </p>
                     <label style="display:block;margin-top:8px;">manifest.json
                         <input type="file" id="manifestFile" accept=".json,application/json" style="display:block;margin-top:4px;">
@@ -646,7 +654,7 @@
                         <input type="file" id="firmwareFile" accept=".bin,application/octet-stream" style="display:block;margin-top:4px;">
                     </label>
                     <div id="localFileStatus" style="color:#aaa;font-size:0.8em;margin-top:8px;"></div>
-                </div>
+                </details>
 
                 <div class="card">
                     <h3>Install selected release</h3>
@@ -669,7 +677,8 @@
                     <p style="color:#ffb020;font-size:0.85em;">
                         This erases the entire chip, then installs the bootloader, partition table, initial otadata,
                         application, and default SPIFFS image. All configuration, messages, and NVS data are erased.
-                        Download all five binary images from the selected release and select them together below.
+                        All five images download automatically with the provided server. The file selector below is
+                        only an optional fallback.
                     </p>
                     <input type="file" id="factoryFiles" accept=".bin,application/octet-stream" multiple>
                     <div id="factoryFileStatus" style="color:#aaa;font-size:0.8em;margin-top:8px;"></div>
@@ -800,6 +809,8 @@
         let versionRequestTimer = null;
         let localFirmwareFile = null;
         let localFactoryFiles = new Map();
+        let configExportResolve = null;
+        let configExportTimer = null;
 
         const $ = id => document.getElementById(id);
         const SCREEN_W = 128;
@@ -1322,6 +1333,42 @@
             }
         }
 
+        function applyConfigToForm(config) {
+            if (!config || typeof config !== 'object' || Array.isArray(config)) {
+                throw new Error('Configuration backup must contain a JSON object');
+            }
+            $('callsign').value = config.CALLSIGN || '';
+            $('xtimeAddress').value = config.XTIME_ADDRESS || 208;
+            $('frequency').value = config.FREQUENCY ?? 439.98750;
+            $('frequencyOffset').value = config.OFFSET ?? 0.00350;
+            messageNewestFirst = config.MSG_NEWEST_FIRST !== false;
+            $('messageOrder').value = messageNewestFirst ? 'newest' : 'oldest';
+            $('debugVerbose').value = String([0, 1, 2].includes(config.DEBUG_VERBOSE) ? config.DEBUG_VERBOSE : 1);
+            const loggers = config.LOGGERS || {};
+            $('logSystem').checked = loggers.SYSTEM !== false;
+            $('logMain').checked = loggers.MAIN !== false;
+            $('logRadio').checked = loggers.RADIO !== false;
+            $('logWifi').checked = loggers.WIFI !== false;
+            $('logSpiffs').checked = loggers.SPIFFS !== false;
+            $('logUi').checked = loggers.UI !== false;
+            $('logLed').checked = loggers.LED !== false;
+            setAddressesToTable(config.ADDRESSES);
+            $('wifiEnabled').checked = !!config.WIFI_ENABLED;
+            $('wifiInterval').value = config.WIFI_CHECK_INTERVAL_MIN || 5;
+            $('timezoneOffset').value = config.TIMEZONE_OFFSET_H ?? 0;
+            $('dapnetUser').value = config.DAPNET_USER || '';
+            $('dapnetPass').value = config.DAPNET_PASS || '';
+            $('ntfyEnabled').checked = !!config.NTFY_ENABLED;
+            $('ntfyUrl').value = config.NTFY_URL || 'https://ntfy.sh';
+            $('ntfyUser').value = config.NTFY_USER || '';
+            $('ntfyPass').value = config.NTFY_PASS || '';
+            $('ntfyTopic').value = config.NTFY_TOPIC || '';
+            $('ntfyPollInterval').value = config.NTFY_POLL_INTERVAL_SEC || 30;
+            $('ntfyStatus').textContent = config.NTFY_ENABLED ? 'Enabled; check status' : 'Disabled';
+            $('ntfyStatus').style.color = '#888';
+            setWiFiNetworksToTable(config.WIFI_NETWORKS || []);
+        }
+
         function handleLine(line) {
             if (line === 'EVT:SCREEN') {
                 // Device pushed a screen update — capture immediately
@@ -1369,38 +1416,16 @@
             } else if (line.startsWith('CONFIG:')) {
                 try {
                     const config = JSON.parse(line.substring(7));
-                    $('callsign').value = config.CALLSIGN || '';
-                    $('xtimeAddress').value = config.XTIME_ADDRESS || 208;
-                    $('frequency').value = config.FREQUENCY ?? 439.98750;
-                    $('frequencyOffset').value = config.OFFSET ?? 0.00350;
-                    messageNewestFirst = config.MSG_NEWEST_FIRST !== false;
-                    $('messageOrder').value = messageNewestFirst ? 'newest' : 'oldest';
-                    $('debugVerbose').value = String([0, 1, 2].includes(config.DEBUG_VERBOSE) ? config.DEBUG_VERBOSE : 1);
-                    const loggers = config.LOGGERS || {};
-                    $('logSystem').checked = loggers.SYSTEM !== false;
-                    $('logMain').checked = loggers.MAIN !== false;
-                    $('logRadio').checked = loggers.RADIO !== false;
-                    $('logWifi').checked = loggers.WIFI !== false;
-                    $('logSpiffs').checked = loggers.SPIFFS !== false;
-                    $('logUi').checked = loggers.UI !== false;
-                    $('logLed').checked = loggers.LED !== false;
-                    setAddressesToTable(config.ADDRESSES);
-                    $('wifiEnabled').checked = !!config.WIFI_ENABLED;
-                    $('wifiInterval').value = config.WIFI_CHECK_INTERVAL_MIN || 5;
-                    $('timezoneOffset').value = config.TIMEZONE_OFFSET_H ?? 0;
-                    $('dapnetUser').value = config.DAPNET_USER || '';
-                    $('dapnetPass').value = config.DAPNET_PASS || '';
-                    $('ntfyEnabled').checked = !!config.NTFY_ENABLED;
-                    $('ntfyUrl').value = config.NTFY_URL || 'https://ntfy.sh';
-                    $('ntfyUser').value = config.NTFY_USER || '';
-                    $('ntfyPass').value = config.NTFY_PASS || '';
-                    $('ntfyTopic').value = config.NTFY_TOPIC || '';
-                    $('ntfyPollInterval').value = config.NTFY_POLL_INTERVAL_SEC || 30;
-                    $('ntfyStatus').textContent = config.NTFY_ENABLED ? 'Enabled; check status' : 'Disabled';
-                    $('ntfyStatus').style.color = '#888';
-                    setWiFiNetworksToTable(config.WIFI_NETWORKS || []);
+                    applyConfigToForm(config);
                     log('Config received from device');
                     showStatus('Configuration loaded', false);
+                    if (configExportResolve) {
+                        clearTimeout(configExportTimer);
+                        configExportTimer = null;
+                        const resolve = configExportResolve;
+                        configExportResolve = null;
+                        resolve(config);
+                    }
                 } catch (e) {
                     log('Failed to parse config: ' + e.message);
                 }
@@ -1589,6 +1614,25 @@
             return release.assets.find(asset => asset.name === name);
         }
 
+        async function fetchReleaseAsset(release, asset) {
+            const urls = [];
+            if (typeof location !== 'undefined' && (location.protocol === 'http:' || location.protocol === 'https:')) {
+                urls.push(`${location.origin}/release-assets/${encodeURIComponent(release.tag_name)}/${encodeURIComponent(asset.name)}`);
+            }
+            urls.push(asset.browser_download_url);
+            let lastError = null;
+            for (const url of urls) {
+                try {
+                    const response = await fetch(url);
+                    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                    return response;
+                } catch (e) {
+                    lastError = e;
+                }
+            }
+            throw lastError || new Error('Release asset download failed');
+        }
+
         async function loadReleases() {
             if (flashInProgress) return;
             const button = $('btnRefreshReleases');
@@ -1715,7 +1759,7 @@
             } else if (!currentRelease) {
                 status.textContent = 'Select a release first.';
             } else if (!currentManifest) {
-                status.textContent = 'Manifest required: wait for automatic loading or select a valid manifest.json under Local update files.';
+                status.textContent = 'Manifest required: wait for automatic loading or select a valid manifest.json in Emergency local file fallback.';
             } else {
                 status.textContent = 'Manifest validated. Firmware will be downloaded automatically or read from the selected local file.';
             }
@@ -1740,16 +1784,11 @@
                 $('factoryFileStatus').textContent = e.message;
                 return;
             }
-            const missing = FACTORY_FILES
-                .map(file => file.name)
-                .filter(name => !localFactoryFiles.has(name));
-            if (missing.length > 0) {
-                button.disabled = true;
-                $('factoryFileStatus').textContent = `Select these downloaded files: ${missing.join(', ')}`;
-                return;
-            }
             button.disabled = false;
-            $('factoryFileStatus').textContent = 'All five factory images are selected. Hashes will be verified before erasing.';
+            const localCount = FACTORY_FILES.filter(file => localFactoryFiles.has(file.name)).length;
+            $('factoryFileStatus').textContent = localCount > 0
+                ? `${localCount}/5 images selected locally; the rest will download automatically. Hashes will be verified before erasing.`
+                : 'All five images will download automatically. Hashes will be verified before erasing.';
         }
 
         function updateReleaseLinks() {
@@ -1787,7 +1826,8 @@
             updateReleaseMatch();
             try {
                 const asset = releaseAsset(currentRelease, 'manifest.json');
-                const manifest = await fetchJson(asset.browser_download_url);
+                const response = await fetchReleaseAsset(currentRelease, asset);
+                const manifest = await response.json();
                 if (request !== manifestRequest || flashInProgress) return;
                 validateManifest(manifest, currentRelease);
                 currentManifest = manifest;
@@ -1799,7 +1839,7 @@
                 currentManifest = null;
                 setInstallReady();
                 updateFactoryAvailability();
-                const message = `Automatic manifest download failed: ${e.message}. Download manifest.json using the link above and select it under Local update files.`;
+                const message = `Automatic manifest download failed: ${e.message}. Start the WebUI with python3 tools/serve_webui.py for automatic downloads, or select manifest.json in Emergency local file fallback.`;
                 $('releaseNotes').textContent = `${currentRelease.body || ''}\n\n${message}`;
                 $('localFileStatus').textContent = message;
                 showStatus('Use the local manifest and firmware file selectors if GitHub downloads are blocked', false);
@@ -1869,19 +1909,18 @@
             return new Uint8Array(await file.arrayBuffer());
         }
 
-        async function loadFirmwareImage(manifest, file) {
+        async function loadFirmwareImage(manifest, release, file) {
             let data;
             if (file) {
                 data = await readFileBytes(file);
             } else {
                 try {
-                    const response = await fetch(manifest.firmwareUrl);
-                    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                    const response = await fetchReleaseAsset(release, releaseAsset(release, 'firmware.bin'));
                     const declaredSize = Number(response.headers.get('content-length')) || 0;
                     if (declaredSize > UPDATE_LAYOUT.appSize) throw new Error('Firmware exceeds the app partition');
                     data = new Uint8Array(await response.arrayBuffer());
                 } catch (e) {
-                    throw new Error(`Automatic firmware download failed: ${e.message}. Download firmware.bin using the release link and select it under Local update files.`);
+                    throw new Error(`Automatic firmware download failed: ${e.message}. Start the WebUI with python3 tools/serve_webui.py for automatic same-origin downloads, or select firmware.bin in Emergency local file fallback.`);
                 }
             }
             if (data.byteLength === 0 || data.byteLength > UPDATE_LAYOUT.appSize) {
@@ -1898,12 +1937,17 @@
             return data;
         }
 
-        async function loadFactoryImages(manifest, files) {
+        async function loadFactoryImages(manifest, release, files) {
             const images = [];
             for (const image of manifest.factoryImages.slice().sort((a, b) => a.offset - b.offset)) {
                 const file = files.get(image.name);
-                if (!file) throw new Error(`Missing factory image ${image.name}`);
-                const data = await readFileBytes(file);
+                let data;
+                if (file) {
+                    data = await readFileBytes(file);
+                } else {
+                    const response = await fetchReleaseAsset(release, releaseAsset(release, image.name));
+                    data = new Uint8Array(await response.arrayBuffer());
+                }
                 if (data.byteLength !== image.size) {
                     throw new Error(`${image.name} size mismatch: expected ${image.size}, got ${data.byteLength}`);
                 }
@@ -2004,7 +2048,7 @@
             try {
                 validateManifest(manifest, release);
                 updateLog(`Preparing ${release.tag_name}…`);
-                const data = await loadFirmwareImage(manifest, firmwareFile);
+                const data = await loadFirmwareImage(manifest, release, firmwareFile);
                 await runWithLoader(async loader => {
                     updateLog(`Flashing ${data.byteLength} bytes at 0x${manifest.firmwareOffset.toString(16)}…`);
                     await loader.writeFlash({
@@ -2051,7 +2095,7 @@
             if (answer !== 'FACTORY') return;
             beginFlashOperation();
             try {
-                const images = await loadFactoryImages(manifest, files);
+                const images = await loadFactoryImages(manifest, release, files);
                 await runWithLoader(async loader => {
                     updateLog('Erasing the entire 4MB flash…');
                     await loader.eraseFlash();
@@ -2174,7 +2218,7 @@
                 DEBUG_VERBOSE: parseInt($('debugVerbose').value, 10)
             }));
         });
-        $('btnSetConfig').addEventListener('click', async () => {
+        async function writeConfigToDevice() {
             const btn = $('btnSetConfig');
             btn.disabled = true;
             const progress = $('configProgress');
@@ -2293,13 +2337,106 @@
                     showStatus('Config written to device', false);
                 }
                 setTimeout(() => { progress.style.display = 'none'; }, 2000);
+                return true;
             } catch (e) {
                 text.textContent = 'Error: ' + e.message;
                 showStatus('Config write failed: ' + e.message, true);
+                return false;
             } finally {
                 btn.disabled = false;
             }
-        });
+        }
+
+
+
+        function downloadConfigBackup(config) {
+            const callsign = String(config.CALLSIGN || 'pager').trim().replace(/[^A-Za-z0-9_.-]+/g, '_');
+            const blob = new Blob([JSON.stringify(config, null, 2) + '\n'], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `waffle-${callsign || 'pager'}-config.json`;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            return link.download;
+        }
+
+        async function saveConfigToFile() {
+            if (flashInProgress || !port) {
+                showStatus('Connect the device before saving its configuration', true);
+                return;
+            }
+            if (configExportResolve) {
+                showStatus('A configuration export is already in progress', true);
+                return;
+            }
+            $('configBackupStatus').textContent = 'Reading fresh configuration from the pager…';
+            try {
+                const config = await new Promise((resolve, reject) => {
+                    configExportResolve = resolve;
+                    configExportTimer = setTimeout(() => {
+                        configExportResolve = null;
+                        configExportTimer = null;
+                        resolve(null);
+                    }, 5000);
+                    try {
+                        sendCommand('CONFIG_GET');
+                    } catch (e) {
+                        clearTimeout(configExportTimer);
+                        configExportTimer = null;
+                        configExportResolve = null;
+                        reject(e);
+                    }
+                });
+                if (!config) throw new Error('No CONFIG response received within 5 seconds');
+                const filename = downloadConfigBackup(config);
+                $('configBackupStatus').textContent = `Saved ${filename}. It contains credentials; store it securely.`;
+                showStatus('Configuration backup saved', false);
+            } catch (e) {
+                $('configBackupStatus').textContent = `Backup failed: ${e.message}`;
+                showStatus(`Configuration backup failed: ${e.message}`, true);
+            }
+        }
+
+        async function restoreConfigFromFile() {
+            if (flashInProgress || !port) {
+                showStatus('Connect the device before restoring its configuration', true);
+                return;
+            }
+            const file = $('configRestoreFile').files[0];
+            if (!file) {
+                showStatus('Select a configuration backup JSON file first', true);
+                return;
+            }
+            try {
+                const config = JSON.parse(await file.text());
+                if (!config || typeof config !== 'object' || Array.isArray(config) || typeof config.CALLSIGN !== 'string') {
+                    throw new Error('Invalid pager backup: expected an object with a CALLSIGN string');
+                }
+                if (config.ADDRESSES !== undefined && !Array.isArray(config.ADDRESSES)) {
+                    throw new Error('Invalid pager backup: ADDRESSES must be an array');
+                }
+                if (config.WIFI_NETWORKS !== undefined && !Array.isArray(config.WIFI_NETWORKS)) {
+                    throw new Error('Invalid pager backup: WIFI_NETWORKS must be an array');
+                }
+                if (!confirm(`Restore ${file.name} to this pager? This overwrites its RICs, WiFi networks, credentials, and other settings.`)) return;
+                applyConfigToForm(config);
+                $('configBackupStatus').textContent = 'Restoring configuration through the validated device upload…';
+                const restored = await writeConfigToDevice();
+                $('configBackupStatus').textContent = restored
+                    ? `Restored ${file.name}. Review the device status above.`
+                    : `Restore failed for ${file.name}; review the error above and try again.`;
+            } catch (e) {
+                $('configBackupStatus').textContent = `Restore failed: ${e.message}`;
+                showStatus(`Configuration restore failed: ${e.message}`, true);
+            }
+        }
+
+        $('btnSetConfig').addEventListener('click', writeConfigToDevice);
+        $('btnSaveConfig').addEventListener('click', saveConfigToFile);
+        $('btnRestoreConfig').addEventListener('click', restoreConfigFromFile);
 
         $('btnGetMessages').addEventListener('click', () => sendCommand('MSG_GET'));
         $('btnSpiffsLs').addEventListener('click', () => {
