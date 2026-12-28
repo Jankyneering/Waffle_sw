@@ -198,7 +198,7 @@ pio run -e "$ENV" --upload-port "$PORT" -t uploadfs
 
 ### WebSerial Configuration Tool
 
-Open `tools/webserial_config.html` in Chrome or Edge. Click "Connect Device", select the ESP32 serial port, and use the UI to read/write configuration. No installation needed.
+Open `tools/webserial_config.html` in Chrome or Edge. Click "Connect Device", select the ESP32 serial port, and use the UI to read/write configuration. The WebUI retries `PING` for up to 15 seconds after connecting and does not auto-load settings until it receives `PONG`. Serial write failures and timeouts are shown in the console; if one occurs, disconnect and reconnect before retrying.
 
 Supported commands (also usable from any serial terminal at 115200 baud):
 
@@ -209,6 +209,9 @@ Supported commands (also usable from any serial terminal at 115200 baud):
 | `CONFIG_SET {json}` | Writes config to SPIFFS |
 | `MSG_GET` | Dumps stored messages |
 | `MSG_CLEAR` | Clears message storage |
+| `MSG_RESTORE_BEGIN` | Starts a transactional message restore |
+| `MSG_RESTORE <canonical-v2-row>` | Validates and appends one row to the restore transaction |
+| `MSG_RESTORE_END` | Commits the restored messages and returns the restored count |
 | `STATUS` | Returns uptime, RSSI, heap info |
 | `VERSION` | Returns the firmware `CODE_REV` version |
 | `NTFY_STATUS` | Returns ntfy connection and polling state |
@@ -218,12 +221,42 @@ Supported commands (also usable from any serial terminal at 115200 baud):
 
 Stored messages use versioned CSV rows: `2,read,address,rssi,unix_timestamp,message`. A timestamp of `0` means the reception time is unknown. The previous `read,address,rssi,message` and legacy `address,message,rssi` rows remain supported.
 
-#### Save and restore pager configuration
+#### Back up and restore a pager
 
 In **Settings → Actions**:
 
-- **Save Config to File** requests a fresh `CONFIG_GET` from the connected pager and downloads a formatted JSON backup. It includes the callsign, radio settings, RICs, notification/logger switches, WiFi networks, DAPNET credentials, and ntfy credentials. **The backup contains passwords; store it securely.**
-- **Restore Config from File** selects a backup, asks for confirmation, loads it into the settings form, and uses the same validated **Write to Device** sequence as a manual edit. Review the status before resetting or disconnecting the pager.
+- **Save Config to File** requests a fresh `CONFIG_GET` and downloads only the configuration. It includes the pager name, callsign, radio settings, RICs, notification/logger switches, WiFi networks, DAPNET credentials, and ntfy credentials.
+- **Save Full Backup** requests fresh configuration and all stored messages, then downloads one versioned JSON file named `backup-<pager_name>-<callsign>-<ISO8601-time>.json`. For example, `backup-Waffle-ON4PFD-20261228T192012123Z.json` uses the filesystem-safe basic ISO8601 form in the filename; `created_at` in the JSON retains the extended ISO8601 form.
+- **Restore Backup from File** accepts either config-only backups or full backups. It validates the entire file and asks for confirmation before writing anything. Configuration uses the same validated upload sequence as **Write to Device**. Full restores then send messages individually with `MSG_RESTORE_BEGIN`, `MSG_RESTORE <row>`, and `MSG_RESTORE_END`, waiting for each acknowledgement.
+
+A full backup has this shape:
+
+```json
+{
+  "format": "waffle-full-backup",
+  "version": 1,
+  "pager_name": "Waffle",
+  "callsign": "ON4PFD",
+  "created_at": "2026-12-28T19:20:12.123Z",
+  "firmware_version": "alpha-20261228-185513",
+  "config": { "PAGER_NAME": "Waffle", "CALLSIGN": "ON4PFD" },
+  "messages": [
+    {
+      "read": false,
+      "address": 1004,
+      "rssi": -73,
+      "timestamp": 1767225600,
+      "text": "meet at 18:00"
+    }
+  ]
+}
+```
+
+The complete `config` object is included; the example above abbreviates it. Message text, RIC, RSSI, Unix timestamp, and read/unread state are preserved. Version-1 and legacy rows are normalized to version-2 rows during restore. A backup can contain at most 64 messages, and each message can contain at most 255 UTF-8 bytes and no embedded newlines.
+
+Message restore writes a temporary file and commits it with a recoverable backup rotation. A malformed row, serial error, or interrupted transfer does not intentionally replace the existing messages. Startup recovers the old or newly committed file if power is lost during the commit. Configuration is written first, so if a later message command fails, the configuration may already have changed; reconnect and inspect the pager before retrying. Full message restore requires firmware with the `MSG_RESTORE` commands. Older firmware can still restore config-only backups.
+
+**All backups contain WiFi, DAPNET, and ntfy credentials. Full backups also contain private message text. Store every backup securely and do not publish it.**
 
 ### Firmware updates
 
@@ -276,6 +309,7 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
 
 ```json
 {
+  "PAGER_NAME": "Waffle",
   "CALLSIGN": "ON4PFD",
   "XTIME_ADDRESS": 208,
   "TIMEZONE_OFFSET_H": 0,
@@ -300,6 +334,7 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
 }
 ```
 
+- `PAGER_NAME` : Optional pager name, up to 31 UTF-8 bytes, used in full-backup metadata and filenames. Defaults to `Waffle` when absent from older configs.
 - `CALLSIGN` : Your callsign, will be displayed on the screen.
 - `XTIME_ADDRESS` : The address of the XTIME POCSAG messages. DAPNET uses RIC 200/216 for UTC and RIC 208/224 for local German time; the default is 208.
 - `TIMEZONE_OFFSET_H` : Fixed UTC offset in hours (-12 to +14) for local time display and WiFi NTP synchronization. Daylight saving time is not automatic.
@@ -423,6 +458,10 @@ CONFIG_GET                -> CONFIG:{"CALLSIGN":"...","XTIME_ADDRESS":208,...}
 CONFIG_SET {"CALLSIGN":..} -> OK:Config saved
 MSG_GET                   -> MSGS_BEGIN\n<csv lines>\nMSGS_END
 MSG_CLEAR                 -> OK:Messages cleared
+MSG_RESTORE_BEGIN         -> OK:MSG_RESTORE_BEGIN
+MSG_RESTORE <canonical-v2-row>
+                          -> OK:MSG_RESTORE or ERR:<reason>
+MSG_RESTORE_END           -> OK:MSG_RESTORE_END <count>
 STATUS                    -> STATUS:uptime=123,rssi=-95,xtime=1,free_heap=180000
 VERSION                   -> VERSION:alpha-20260101-030000
 NTFY_STATUS               -> NTFY_STATUS:enabled=1,connected=1,state=NTFY,last_poll=1760000000,last_error=0,messages=4

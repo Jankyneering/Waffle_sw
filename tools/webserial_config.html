@@ -444,6 +444,10 @@
                 <!-- Device Settings (auto-loaded on connect) -->
                 <div class="card">
                     <h2>Device Settings <span style="color:#666;font-size:0.7em;font-weight:normal">— auto-loaded on connect</span></h2>
+                    <div>
+                        <label for="pagerName">Pager name (used in full-backup filenames)</label>
+                        <input type="text" id="pagerName" maxlength="31" placeholder="Waffle">
+                    </div>
                     <div class="row">
                         <div>
                             <label>Callsign</label>
@@ -581,12 +585,13 @@
                     <button id="btnGetConfig">Read from Device</button>
                     <button id="btnSetConfig" class="primary">Write to Device</button>
                     <button id="btnSaveConfig">Save Config to File</button>
-                    <label style="display:block;margin-top:10px;">Restore a pager backup
+                    <button id="btnSaveFullBackup">Save Full Backup</button>
+                    <label style="display:block;margin-top:10px;">Restore a config-only or full pager backup
                         <input type="file" id="configRestoreFile" accept=".json,application/json" style="display:block;margin-top:4px;">
                     </label>
-                    <button id="btnRestoreConfig" style="margin-top:6px;">Restore Config from File</button>
+                    <button id="btnRestoreConfig" style="margin-top:6px;">Restore Backup from File</button>
                     <div id="configBackupStatus" style="color:#aaa;font-size:0.8em;margin-top:8px;">
-                        Backups include WiFi, DAPNET, and ntfy credentials. Store them securely.
+                        Backups include WiFi, DAPNET, and ntfy credentials; store it securely. Full backups also include all messages.
                     </div>
                     <div id="configProgress" style="display:none; margin-top:8px;">
                         <div style="background:#0f3460; border-radius:4px; height:20px; overflow:hidden;">
@@ -790,6 +795,7 @@
         let reader = null;
         let writer = null;
         let readBuffer = '';
+        let readDecoder = new TextDecoder();
         let screenCaptureActive = false;
         let screenHexLines = [];
         let messagePollActive = false;
@@ -814,6 +820,13 @@
         let configExportTimer = null;
         let pongResolve = null;
         let pongTimer = null;
+        let messageExportActive = false;
+        let messageExportLines = [];
+        let messageExportResolve = null;
+        let messageExportReject = null;
+        let messageExportTimer = null;
+        let messageRestorePending = null;
+        let fullBackupInProgress = false;
 
         const $ = id => document.getElementById(id);
         const SCREEN_W = 128;
@@ -1219,6 +1232,7 @@
                 port = selectedPort;
                 writeQueue = Promise.resolve();
                 readBuffer = '';
+                readDecoder = new TextDecoder();
                 rebooting = false;
                 $('rebootOverlay').classList.remove('active');
                 updateConnBadge(true);
@@ -1254,6 +1268,8 @@
             if (disconnecting) return;
             disconnecting = true;
             settlePing(false);
+            settleMessageExport(new Error('Disconnected during message export'), null);
+            settleMessageRestore(new Error('Disconnected during message restore'), '');
 
             rebooting = false;
             $('rebootOverlay').classList.remove('active');
@@ -1288,9 +1304,14 @@
                     reader = localReader;
                     while (true) {
                         const { value, done } = await localReader.read();
-                        if (done) { streamDone = true; break; }
+                        if (done) {
+                            readBuffer += readDecoder.decode();
+                            processBuffer();
+                            streamDone = true;
+                            break;
+                        }
                         if (value) {
-                            readBuffer += new TextDecoder().decode(value);
+                            readBuffer += readDecoder.decode(value, { stream: true });
                             processBuffer();
                         }
                     }
@@ -1311,6 +1332,8 @@
             }
             // Loop exited — handle disconnection
             settlePing(false);
+            settleMessageExport(new Error('Serial connection lost during message export'), null);
+            settleMessageRestore(new Error('Serial connection lost during message restore'), '');
             if (!disconnecting && port) {
                 port = null;
                 updateConnBadge(false);
@@ -1346,9 +1369,9 @@
         function processBuffer() {
             let idx;
             while ((idx = readBuffer.indexOf('\n')) >= 0) {
-                const line = readBuffer.substring(0, idx).trim();
+                const line = readBuffer.substring(0, idx).replace(/\r$/, '');
                 readBuffer = readBuffer.substring(idx + 1);
-                if (line) handleLine(line);
+                if (line.trim()) handleLine(line);
             }
         }
 
@@ -1356,6 +1379,7 @@
             if (!config || typeof config !== 'object' || Array.isArray(config)) {
                 throw new Error('Configuration backup must contain a JSON object');
             }
+            $('pagerName').value = config.PAGER_NAME || config.CALLSIGN || 'Waffle';
             $('callsign').value = config.CALLSIGN || '';
             $('xtimeAddress').value = config.XTIME_ADDRESS || 208;
             $('frequency').value = config.FREQUENCY ?? 439.98750;
@@ -1449,13 +1473,16 @@
                     log('Failed to parse config: ' + e.message);
                 }
             } else if (line === 'MSGS_BEGIN') {
-                // Fresh message dump from device — clear feed and dedup set
-                // so "Refresh Messages" always shows current CSV contents
                 messagePollActive = true;
-                seenMessages.clear();
-                $('messageFeed').innerHTML = '';
+                if (messageExportActive) {
+                    messageExportLines = [];
+                } else {
+                    seenMessages.clear();
+                    $('messageFeed').innerHTML = '';
+                }
             } else if (line === 'MSGS_END') {
                 messagePollActive = false;
+                if (messageExportActive) settleMessageExport(null, messageExportLines);
             } else if (line === 'FILES_BEGIN') {
                 filesPollActive = true;
                 $('fileList').textContent = '';
@@ -1466,30 +1493,33 @@
                 const current = $('fileList').textContent;
                 $('fileList').textContent = current + line + '\n';
             } else if (messagePollActive) {
-                const parts = line.split(',');
-                if (parts.length >= 3) {
-                    const isV2 = parts[0] === '2' && parts.length >= 6;
-                    const isV1 = (parts[0] === '0' || parts[0] === '1') && parts.length >= 4;
-                    if (isV2) {
-                        const isRead = parts[1] === '1';
-                        const ric = parts[2];
-                        const rssi = parts[3];
-                        const timestamp = parseInt(parts[4]) || 0;
-                        const text = parts.slice(5).join(',');
-                        addMessageToFeed(ric, text, rssi, '', isRead, timestamp);
-                    } else if (isV1) {
-                        const isRead = parts[0] === '1';
-                        const ric = parts[1];
-                        const rssi = parts[2];
-                        const text = parts.slice(3).join(',');
-                        addMessageToFeed(ric, text, rssi, '', isRead, 0);
-                    } else {
-                        // Legacy: address,message,rssi — trim quotes/spaces from text
-                        const ric = parts[0].trim();
-                        const rssi = parts.length >= 3 ? parts[2].trim() : '?';
-                        let text = parts.slice(1, parts.length >= 3 ? -1 : undefined).join(',');
-                        text = text.replace(/^[\s"]+|[\s"]+$/g, '');
-                        addMessageToFeed(ric, text, rssi, '', false, 0);
+                if (messageExportActive) {
+                    messageExportLines.push(line);
+                } else {
+                    const parts = line.split(',');
+                    if (parts.length >= 3) {
+                        const isV2 = parts[0] === '2' && parts.length >= 6;
+                        const isV1 = (parts[0] === '0' || parts[0] === '1') && parts.length >= 4;
+                        if (isV2) {
+                            const isRead = parts[1] === '1';
+                            const ric = parts[2];
+                            const rssi = parts[3];
+                            const timestamp = parseInt(parts[4]) || 0;
+                            const text = parts.slice(5).join(',');
+                            addMessageToFeed(ric, text, rssi, '', isRead, timestamp);
+                        } else if (isV1) {
+                            const isRead = parts[0] === '1';
+                            const ric = parts[1];
+                            const rssi = parts[2];
+                            const text = parts.slice(3).join(',');
+                            addMessageToFeed(ric, text, rssi, '', isRead, 0);
+                        } else {
+                            const ric = parts[0].trim();
+                            const rssi = parts.length >= 3 ? parts[2].trim() : '?';
+                            let text = parts.slice(1, parts.length >= 3 ? -1 : undefined).join(',');
+                            text = text.replace(/^[\s"]+|[\s"]+$/g, '');
+                            addMessageToFeed(ric, text, rssi, '', false, 0);
+                        }
                     }
                 }
             } else if (line.startsWith('VERSION:')) {
@@ -1523,12 +1553,14 @@
                     $('ntfyStatus').style.color = '#ffb020';
                 }
             } else if (line.startsWith('OK:')) {
+                if (settleMessageRestore(null, line)) return;
                 log(line);
                 // Don't show toast for expected button/config ACKs — only log them
                 if (!line.startsWith('OK:BTN_')) {
                     showStatus(line.substring(3), false);
                 }
             } else if (line.startsWith('ERR:')) {
+                if (settleMessageRestore(new Error(line.substring(4)), line)) return;
                 log(line);
                 showStatus(line.substring(4), true);
             } else if (line.startsWith('STATUS:')) {
@@ -1616,6 +1648,75 @@
                 await sleep(250);
             }
             return false;
+        }
+
+        function settleMessageExport(error, rows) {
+            if (!messageExportActive) return;
+            clearTimeout(messageExportTimer);
+            messageExportTimer = null;
+            messageExportActive = false;
+            messagePollActive = false;
+            const resolve = messageExportResolve;
+            const reject = messageExportReject;
+            messageExportResolve = null;
+            messageExportReject = null;
+            if (error) reject(error);
+            else resolve(rows);
+        }
+
+        function requestDeviceMessages() {
+            if (messageExportActive || messagePollActive) {
+                return Promise.reject(new Error('Wait for the current message refresh to finish'));
+            }
+            messageExportActive = true;
+            messageExportLines = [];
+            return new Promise((resolve, reject) => {
+                messageExportResolve = resolve;
+                messageExportReject = reject;
+                messageExportTimer = setTimeout(() => {
+                    settleMessageExport(new Error('No MSG_GET response received within 5 seconds'), null);
+                }, 5000);
+                Promise.resolve(sendCommand('MSG_GET')).then(sent => {
+                    if (sent === false) settleMessageExport(new Error('Could not send MSG_GET'), null);
+                }).catch(error => settleMessageExport(error, null));
+            });
+        }
+
+        function settleMessageRestore(error, line) {
+            const pending = messageRestorePending;
+            if (!pending) return false;
+            const matches = line === pending.expected || line.startsWith(pending.expected + ' ');
+            if (!error && !matches) return false;
+            clearTimeout(pending.timer);
+            messageRestorePending = null;
+            if (error) pending.reject(error);
+            else pending.resolve(line);
+            return true;
+        }
+
+        function sendMessageRestoreCommand(command, expected) {
+            if (messageRestorePending) {
+                return Promise.reject(new Error('Another message restore command is already pending'));
+            }
+            return new Promise((resolve, reject) => {
+                messageRestorePending = { expected, resolve, reject, timer: null };
+                messageRestorePending.timer = setTimeout(() => {
+                    settleMessageRestore(new Error(`Timed out waiting for ${expected}`), '');
+                }, 5000);
+                Promise.resolve(sendCommand(command)).then(sent => {
+                    if (sent === false) settleMessageRestore(new Error('Serial write failed during message restore'), '');
+                }).catch(error => settleMessageRestore(error, ''));
+            });
+        }
+
+        async function restoreMessagesToDevice(messages) {
+            const rows = messages.map((message, index) => canonicalMessageRow(message, index));
+            await sendMessageRestoreCommand('MSG_RESTORE_BEGIN', 'OK:MSG_RESTORE_BEGIN');
+            for (let i = 0; i < rows.length; i++) {
+                $('configBackupStatus').textContent = `Restoring message ${i + 1}/${rows.length}…`;
+                await sendMessageRestoreCommand('MSG_RESTORE ' + rows[i], 'OK:MSG_RESTORE');
+            }
+            await sendMessageRestoreCommand('MSG_RESTORE_END', 'OK:MSG_RESTORE_END');
         }
 
         function requestDeviceVersion() {
@@ -2294,6 +2395,10 @@
             const addrs = getAddressesFromTable();
             const wifiNets = getWiFiNetworksFromTable();
             const total = MAX_RICS + MAX_WIFI_NETWORKS + 4; // CONFIG_BEGIN + 32 RICs + CONFIG_END + WIFI_BEGIN + 32 WIFI_SETs + WIFI_END
+            const send = async command => {
+                const sent = await sendCommand(command);
+                if (sent === false) throw new Error('Serial write failed during config upload');
+            };
 
             try {
                 const frequency = parseFloat($('frequency').value);
@@ -2328,7 +2433,8 @@
                 bar.style.width = '0%';
                 text.textContent = 'Starting config upload...';
                 messageNewestFirst = $('messageOrder').value !== 'oldest';
-                sendCommand('CONFIG_BEGIN ' + JSON.stringify({
+                await send('CONFIG_BEGIN ' + JSON.stringify({
+                    PAGER_NAME: $('pagerName').value,
                     CALLSIGN: $('callsign').value,
                     XTIME_ADDRESS: parseInt($('xtimeAddress').value) || 208,
                     MSG_NEWEST_FIRST: messageNewestFirst,
@@ -2352,20 +2458,20 @@
                     const pct = Math.round((i + 1) / total * 100);
                     bar.style.width = pct + '%';
                     text.textContent = `Writing RIC ${i + 1}/${MAX_RICS}...`;
-                    sendCommand(`RIC_SET ${i} ${JSON.stringify(addrs[i])}`);
+                    await send(`RIC_SET ${i} ${JSON.stringify(addrs[i])}`);
                     await sleep(80); // small delay to avoid overwhelming serial
                 }
 
                 // Step 3: CONFIG_END to save RICs
                 text.textContent = 'Saving RIC config...';
-                sendCommand('CONFIG_END');
+                await send('CONFIG_END');
                 await sleep(300);
 
                 // Step 4: WIFI_BEGIN with header
                 let pct = Math.round((MAX_RICS + 1) / total * 100);
                 bar.style.width = pct + '%';
                 text.textContent = 'Writing WiFi settings...';
-                sendCommand('WIFI_BEGIN ' + JSON.stringify({
+                await send('WIFI_BEGIN ' + JSON.stringify({
                     enabled: $('wifiEnabled').checked,
                     interval: parseInt($('wifiInterval').value) || 5,
                     timezone: parseInt($('timezoneOffset').value) || 0,
@@ -2385,14 +2491,14 @@
                     pct = Math.round((MAX_RICS + 2 + i) / total * 100);
                     bar.style.width = pct + '%';
                     text.textContent = `Writing WiFi network ${i + 1}/${MAX_WIFI_NETWORKS}...`;
-                    sendCommand(`WIFI_SET ${i} ${JSON.stringify(wifiNets[i])}`);
+                    await send(`WIFI_SET ${i} ${JSON.stringify(wifiNets[i])}`);
                     await sleep(80);
                 }
 
                 // Step 6: WIFI_END to save
                 bar.style.width = '100%';
                 text.textContent = 'Saving WiFi config...';
-                sendCommand('WIFI_END');
+                await send('WIFI_END');
                 await sleep(300);
 
                 text.textContent = 'Config written successfully!';
@@ -2413,6 +2519,153 @@
         }
 
 
+
+        function validatedBackupMessage(message, index = 0) {
+            const label = `Message ${index + 1}`;
+            if (!message || typeof message !== 'object' || Array.isArray(message)) {
+                throw new Error(`${label} must be an object`);
+            }
+            if (typeof message.read !== 'boolean') throw new Error(`${label} read must be boolean`);
+            for (const field of ['address', 'rssi', 'timestamp']) {
+                const value = message[field];
+                if (!Number.isInteger(value) || value < -2147483648 || value > 2147483647) {
+                    throw new Error(`${label} ${field} must be a 32-bit integer`);
+                }
+            }
+            if (message.address < 0 || message.address > 2097151) {
+                throw new Error(`${label} address must be between 0 and 2097151`);
+            }
+            if (message.timestamp < 0) throw new Error(`${label} timestamp cannot be negative`);
+            if (typeof message.text !== 'string') throw new Error(`${label} text must be a string`);
+            if (/[\r\n]/.test(message.text)) throw new Error(`${label} text cannot contain newlines`);
+            if (new TextEncoder().encode(message.text).length > 255) {
+                throw new Error(`${label} text exceeds 255 UTF-8 bytes`);
+            }
+            return {
+                read: message.read,
+                address: message.address,
+                rssi: message.rssi,
+                timestamp: message.timestamp,
+                text: message.text
+            };
+        }
+
+        function backupRowNumber(value, label) {
+            const text = String(value).trim();
+            if (!/^-?\d+$/.test(text)) throw new Error(`${label} has an invalid integer field`);
+            const number = Number(text);
+            if (!Number.isSafeInteger(number)) throw new Error(`${label} integer field is too large`);
+            return number;
+        }
+
+        function parseBackupMessageRow(line, index) {
+            const label = `Message ${index + 1}`;
+            if (typeof line !== 'string' || !line) throw new Error(`${label} is empty`);
+            if (new TextEncoder().encode(line).length + 1 >= 384) {
+                throw new Error(`${label} exceeds the firmware row buffer`);
+            }
+            const parts = line.split(',');
+            let message;
+            if (parts[0] === '2' && parts.length >= 6) {
+                const read = parts[1].trim();
+                if (read !== '0' && read !== '1') throw new Error(`${label} has an invalid read flag`);
+                message = {
+                    read: read === '1',
+                    address: backupRowNumber(parts[2], label),
+                    rssi: backupRowNumber(parts[3], label),
+                    timestamp: backupRowNumber(parts[4], label),
+                    text: parts.slice(5).join(',')
+                };
+            } else if ((parts[0] === '0' || parts[0] === '1') && parts.length >= 4) {
+                message = {
+                    read: parts[0] === '1',
+                    address: backupRowNumber(parts[1], label),
+                    rssi: backupRowNumber(parts[2], label),
+                    timestamp: 0,
+                    text: parts.slice(3).join(',')
+                };
+            } else {
+                const firstComma = line.indexOf(',');
+                const lastComma = line.lastIndexOf(',');
+                if (firstComma <= 0 || lastComma <= firstComma) {
+                    throw new Error(`${label} has an unsupported stored-row format`);
+                }
+                message = {
+                    read: false,
+                    address: backupRowNumber(line.substring(0, firstComma), label),
+                    rssi: backupRowNumber(line.substring(lastComma + 1), label),
+                    timestamp: 0,
+                    text: line.substring(firstComma + 1, lastComma).replace(/^[\s"]+|[\s"]+$/g, '')
+                };
+            }
+            return validatedBackupMessage(message, index);
+        }
+
+        function canonicalMessageRow(message, index = 0) {
+            const valid = validatedBackupMessage(message, index);
+            return `2,${valid.read ? 1 : 0},${valid.address},${valid.rssi},${valid.timestamp},${valid.text}`;
+        }
+
+        function validateFullBackup(backup) {
+            if (!backup || typeof backup !== 'object' || Array.isArray(backup) ||
+                backup.format !== 'waffle-full-backup' || backup.version !== 1) {
+                throw new Error('Invalid full backup: expected waffle-full-backup version 1');
+            }
+            if (typeof backup.pager_name !== 'string' || !backup.pager_name.trim() ||
+                new TextEncoder().encode(backup.pager_name).length > 31) {
+                throw new Error('Invalid full backup: pager_name must contain 1–31 UTF-8 bytes');
+            }
+            if (typeof backup.callsign !== 'string' || !backup.callsign.trim() ||
+                new TextEncoder().encode(backup.callsign).length > 31) {
+                throw new Error('Invalid full backup: callsign must contain 1–31 UTF-8 bytes');
+            }
+            if (typeof backup.created_at !== 'string' ||
+                !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(backup.created_at) ||
+                Number.isNaN(Date.parse(backup.created_at))) {
+                throw new Error('Invalid full backup: created_at must be an ISO8601 timestamp');
+            }
+            if (backup.firmware_version !== undefined && typeof backup.firmware_version !== 'string') {
+                throw new Error('Invalid full backup: firmware_version must be a string');
+            }
+            const config = backup.config;
+            if (!config || typeof config !== 'object' || Array.isArray(config) || typeof config.CALLSIGN !== 'string') {
+                throw new Error('Invalid full backup: config must contain a CALLSIGN string');
+            }
+            if (config.CALLSIGN !== backup.callsign) throw new Error('Invalid full backup: callsign metadata does not match config');
+            if (config.PAGER_NAME !== undefined && config.PAGER_NAME !== backup.pager_name) {
+                throw new Error('Invalid full backup: pager_name metadata does not match config');
+            }
+            if (config.ADDRESSES !== undefined && !Array.isArray(config.ADDRESSES)) {
+                throw new Error('Invalid full backup: ADDRESSES must be an array');
+            }
+            if (config.WIFI_NETWORKS !== undefined && !Array.isArray(config.WIFI_NETWORKS)) {
+                throw new Error('Invalid full backup: WIFI_NETWORKS must be an array');
+            }
+            if (!Array.isArray(backup.messages) || backup.messages.length > 64) {
+                throw new Error('Invalid full backup: messages must be an array containing at most 64 entries');
+            }
+            return {
+                config: { ...config, PAGER_NAME: config.PAGER_NAME || backup.pager_name },
+                messages: backup.messages.map((message, index) => validatedBackupMessage(message, index))
+            };
+        }
+
+        function downloadFullBackup(backup) {
+            const clean = (value, fallback) => String(value || fallback).trim().replace(/[^A-Za-z0-9_.-]+/g, '_') || fallback;
+            const pagerName = clean(backup.pager_name, 'pager');
+            const callsign = clean(backup.callsign, 'callsign');
+            const timestamp = new Date(backup.created_at).toISOString().replace(/[-:]/g, '').replace('.', '');
+            const blob = new Blob([JSON.stringify(backup, null, 2) + '\n'], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `backup-${pagerName}-${callsign}-${timestamp}.json`;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            return link.download;
+        }
 
         function downloadConfigBackup(config) {
             const callsign = String(config.CALLSIGN || 'pager').trim().replace(/[^A-Za-z0-9_.-]+/g, '_');
@@ -2465,6 +2718,73 @@
             }
         }
 
+        function requestFullBackupConfig() {
+            if (configExportResolve) return Promise.reject(new Error('A configuration export is already in progress'));
+            return new Promise((resolve, reject) => {
+                configExportResolve = resolve;
+                configExportTimer = setTimeout(() => {
+                    configExportResolve = null;
+                    configExportTimer = null;
+                    reject(new Error('No CONFIG response received within 5 seconds'));
+                }, 5000);
+                Promise.resolve(sendCommand('CONFIG_GET')).then(sent => {
+                    if (sent === false) {
+                        clearTimeout(configExportTimer);
+                        configExportTimer = null;
+                        configExportResolve = null;
+                        reject(new Error('Could not send CONFIG_GET'));
+                    }
+                }).catch(error => {
+                    clearTimeout(configExportTimer);
+                    configExportTimer = null;
+                    configExportResolve = null;
+                    reject(error);
+                });
+            });
+        }
+
+        async function saveFullBackup() {
+            if (flashInProgress || !port) {
+                showStatus('Connect the device before saving a full backup', true);
+                return;
+            }
+            if (fullBackupInProgress || configExportResolve || messageExportActive) {
+                showStatus('Another backup operation is already in progress', true);
+                return;
+            }
+            fullBackupInProgress = true;
+            for (const id of ['btnSaveFullBackup', 'btnSaveConfig', 'btnRestoreConfig', 'btnGetMessages', 'btnPollMessages', 'btnClearMessages']) $(id).disabled = true;
+            try {
+                $('configBackupStatus').textContent = 'Reading fresh configuration from the pager…';
+                const config = await requestFullBackupConfig();
+                config.PAGER_NAME = String(config.PAGER_NAME || config.CALLSIGN || 'Waffle').trim() || 'Waffle';
+                config.CALLSIGN = String(config.CALLSIGN || 'pager').trim() || 'pager';
+                $('configBackupStatus').textContent = 'Reading all stored messages from the pager…';
+                const rows = await requestDeviceMessages();
+                const messages = rows.map((row, index) => parseBackupMessageRow(row, index));
+                const backup = {
+                    format: 'waffle-full-backup',
+                    version: 1,
+                    pager_name: config.PAGER_NAME,
+                    callsign: config.CALLSIGN,
+                    created_at: new Date().toISOString(),
+                    firmware_version: currentVersion,
+                    config,
+                    messages
+                };
+                validateFullBackup(backup);
+                const filename = downloadFullBackup(backup);
+                $('configBackupStatus').textContent = `Saved ${filename} with ${messages.length} message(s). It contains credentials; store it securely.`;
+                showStatus('Full pager backup saved', false);
+            } catch (e) {
+                $('configBackupStatus').textContent = `Full backup failed: ${e.message}`;
+                showStatus(`Full backup failed: ${e.message}`, true);
+            } finally {
+                fullBackupInProgress = false;
+                for (const id of ['btnSaveFullBackup', 'btnSaveConfig', 'btnRestoreConfig', 'btnGetMessages', 'btnPollMessages', 'btnClearMessages']) $(id).disabled = false;
+            }
+        }
+
         async function restoreConfigFromFile() {
             if (flashInProgress || !port) {
                 showStatus('Connect the device before restoring its configuration', true);
@@ -2476,7 +2796,12 @@
                 return;
             }
             try {
-                const config = JSON.parse(await file.text());
+                const parsed = JSON.parse(await file.text());
+                if (parsed && parsed.format === 'waffle-full-backup') {
+                    await restoreFullBackup(parsed, file.name);
+                    return;
+                }
+                const config = parsed;
                 if (!config || typeof config !== 'object' || Array.isArray(config) || typeof config.CALLSIGN !== 'string') {
                     throw new Error('Invalid pager backup: expected an object with a CALLSIGN string');
                 }
@@ -2499,8 +2824,46 @@
             }
         }
 
+        async function restoreFullBackup(backup, filename) {
+            if (flashInProgress || !port) {
+                showStatus('Connect the device before restoring a full backup', true);
+                return;
+            }
+            if (fullBackupInProgress) {
+                showStatus('Another backup operation is already in progress', true);
+                return;
+            }
+            let validated;
+            try {
+                validated = validateFullBackup(backup);
+            } catch (e) {
+                $('configBackupStatus').textContent = `Restore failed: ${e.message}`;
+                showStatus(`Full restore failed: ${e.message}`, true);
+                return;
+            }
+            if (!confirm(`Restore ${filename} to this pager? This overwrites its complete configuration and all stored messages.`)) return;
+            fullBackupInProgress = true;
+            for (const id of ['btnSaveFullBackup', 'btnSaveConfig', 'btnRestoreConfig', 'btnGetMessages', 'btnPollMessages', 'btnClearMessages']) $(id).disabled = true;
+            try {
+                applyConfigToForm(validated.config);
+                $('configBackupStatus').textContent = 'Restoring configuration through the validated device upload…';
+                const configRestored = await writeConfigToDevice();
+                if (!configRestored) throw new Error('Configuration write failed');
+                await restoreMessagesToDevice(validated.messages);
+                $('configBackupStatus').textContent = `Restored ${filename} with ${validated.messages.length} message(s). Review the device status above.`;
+                showStatus('Full pager backup restored', false);
+            } catch (e) {
+                $('configBackupStatus').textContent = `Full restore failed: ${e.message}. Configuration may already have been replaced; message restore was not confirmed. Reconnect and inspect before retrying.`;
+                showStatus(`Full restore failed: ${e.message}`, true);
+            } finally {
+                fullBackupInProgress = false;
+                for (const id of ['btnSaveFullBackup', 'btnSaveConfig', 'btnRestoreConfig', 'btnGetMessages', 'btnPollMessages', 'btnClearMessages']) $(id).disabled = false;
+            }
+        }
+
         $('btnSetConfig').addEventListener('click', writeConfigToDevice);
         $('btnSaveConfig').addEventListener('click', saveConfigToFile);
+        $('btnSaveFullBackup').addEventListener('click', saveFullBackup);
         $('btnRestoreConfig').addEventListener('click', restoreConfigFromFile);
 
         $('btnGetMessages').addEventListener('click', () => sendCommand('MSG_GET'));

@@ -105,6 +105,7 @@ typedef struct {
 } RicEntry;
 
 char CALLSIGN[32] = "N0CALL";
+char PAGER_NAME[32] = "Waffle";
 int XTIME_ADDRESS = 208;
 int TIMEZONE_OFFSET_H = 0;
 bool MSG_NEWEST_FIRST = true;
@@ -383,6 +384,7 @@ void readConfig() {
 
     FREQUENCY_MHZ = FREQUENCY;
     OFFSET_MHZ = OFFSET;
+    snprintf(PAGER_NAME, sizeof(PAGER_NAME), "Waffle");
 
     // WiFi defaults
     WIFI_ENABLED = false;
@@ -438,6 +440,12 @@ void readConfig() {
         ESP_LOGI(TAG_SPIFFS, "CALLSIGN: %s", callsign->valuestring);
         strncpy(CALLSIGN, callsign->valuestring, 31);
         CALLSIGN[31] = 0;
+    }
+
+    cJSON *pagerName = cJSON_GetObjectItem(root, "PAGER_NAME");
+    if (pagerName != NULL && cJSON_IsString(pagerName)) {
+        strncpy(PAGER_NAME, pagerName->valuestring, sizeof(PAGER_NAME) - 1);
+        PAGER_NAME[sizeof(PAGER_NAME) - 1] = 0;
     }
 
     cJSON *xtime_address = cJSON_GetObjectItem(root, "XTIME_ADDRESS");
@@ -2180,6 +2188,33 @@ static void IRAM_ATTR gpio_isr_handler(void *arg) {
 // Large configs are sent RIC-by-RIC to stay within this limit.
 #define SERIAL_CMD_MAX 1024
 static char cmdBuf[SERIAL_CMD_MAX];
+#define MSG_FILE "/spiffs/messages.csv"
+#define MSG_RESTORE_FILE "/spiffs/messages.restore"
+#define MSG_BACKUP_FILE "/spiffs/messages.backup"
+static bool msgRestoreActive = false;
+static int msgRestoreCount = 0;
+static char msgRestoreLine[MSG_LINE_LEN];
+
+static void recoverMessageStore() {
+    struct stat st;
+    bool hasCurrent = stat(MSG_FILE, &st) == 0;
+    bool hasBackup = stat(MSG_BACKUP_FILE, &st) == 0;
+    if (!hasCurrent && hasBackup) {
+        rename(MSG_BACKUP_FILE, MSG_FILE);
+    } else if (hasCurrent && hasBackup) {
+        remove(MSG_BACKUP_FILE);
+    }
+    remove(MSG_RESTORE_FILE);
+}
+
+static void abortMessageRestore(const char *error) {
+    msgRestoreActive = false;
+    remove(MSG_RESTORE_FILE);
+    char response[160];
+    size_t length = (size_t)snprintf(response, sizeof(response), "ERR:%s\n", error);
+    if (length >= sizeof(response)) length = sizeof(response) - 1;
+    serialWrite(response, length);
+}
 
 // Static buffer for message file read/write operations.
 // NOT on stack — 64*256 = 16KB would overflow task stacks (which are
@@ -2202,6 +2237,7 @@ static void serialWrite(const char *data, size_t len) {
 static void saveConfig() {
     ESP_LOGI(TAG_SPIFFS, "saveConfig: start");
     cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "PAGER_NAME", PAGER_NAME);
     cJSON_AddStringToObject(root, "CALLSIGN", CALLSIGN);
     cJSON_AddNumberToObject(root, "XTIME_ADDRESS", XTIME_ADDRESS);
     cJSON_AddNumberToObject(root, "TIMEZONE_OFFSET_H", TIMEZONE_OFFSET_H);
@@ -2265,6 +2301,7 @@ static void saveConfig() {
 
 static void serialSendConfig() {
     cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "PAGER_NAME", PAGER_NAME);
     cJSON_AddStringToObject(root, "CALLSIGN", CALLSIGN);
     cJSON_AddNumberToObject(root, "XTIME_ADDRESS", XTIME_ADDRESS);
     cJSON_AddNumberToObject(root, "TIMEZONE_OFFSET_H", TIMEZONE_OFFSET_H);
@@ -2311,15 +2348,109 @@ static void serialSendConfig() {
 
     char *jsonStr = cJSON_PrintUnformatted(root);
     if (jsonStr != NULL) {
-        serialWrite("CONFIG:", 7);
-        serialWrite(jsonStr, strlen(jsonStr));
-        serialWrite("\n", 1);
+        size_t jsonLength = strlen(jsonStr);
+        char *response = (char *)malloc(jsonLength + 8);
+        if (response != NULL) {
+            memcpy(response, "CONFIG:", 7);
+            memcpy(response + 7, jsonStr, jsonLength);
+            response[7 + jsonLength] = '\n';
+            serialWrite(response, jsonLength + 8);
+            free(response);
+        } else {
+            serialWrite("ERR:Out of memory\n", sizeof("ERR:Out of memory\n") - 1);
+        }
         free(jsonStr);
     }
     cJSON_Delete(root);
 }
 
+static bool serialHandleMessageRestoreCommand(const char *cmd) {
+    if (strcmp(cmd, "MSG_RESTORE_BEGIN") == 0) {
+        MessageStoreLock lock;
+        msgRestoreActive = false;
+        recoverMessageStore();
+        FILE *f = fopen(MSG_RESTORE_FILE, "w");
+        if (f == NULL) {
+            abortMessageRestore("Message restore begin failed");
+            return true;
+        }
+        if (fclose(f) != 0) {
+            abortMessageRestore("Message restore begin failed");
+            return true;
+        }
+        msgRestoreCount = 0;
+        msgRestoreActive = true;
+        serialWrite("OK:MSG_RESTORE_BEGIN\n", sizeof("OK:MSG_RESTORE_BEGIN\n") - 1);
+        return true;
+    }
+    if (strncmp(cmd, "MSG_RESTORE ", 12) == 0) {
+        MessageStoreLock lock;
+        if (!msgRestoreActive) {
+            abortMessageRestore("Message restore not started");
+            return true;
+        }
+        if (msgRestoreCount >= MSG_LINES_MAX) {
+            abortMessageRestore("Too many messages");
+            return true;
+        }
+        StoredMessage parsed;
+        if (!parseStoredMessage(cmd + 12, &parsed)) {
+            abortMessageRestore("Invalid stored message");
+            return true;
+        }
+        int lineLength = formatStoredMessage(msgRestoreLine, sizeof(msgRestoreLine), &parsed);
+        size_t inputLength = strlen(cmd + 12);
+        if (lineLength <= 0 || lineLength >= MSG_LINE_LEN ||
+            inputLength != (size_t)lineLength - 1 ||
+            strncmp(cmd + 12, msgRestoreLine, inputLength) != 0) {
+            abortMessageRestore("Message must be a canonical version 2 row");
+            return true;
+        }
+        FILE *f = fopen(MSG_RESTORE_FILE, "a");
+        if (f == NULL) {
+            abortMessageRestore("Message restore write failed");
+            return true;
+        }
+        int writeResult = fputs(msgRestoreLine, f);
+        int closeResult = fclose(f);
+        if (writeResult < 0 || closeResult != 0) {
+            abortMessageRestore("Message restore write failed");
+            return true;
+        }
+        msgRestoreCount++;
+        serialWrite("OK:MSG_RESTORE\n", sizeof("OK:MSG_RESTORE\n") - 1);
+        return true;
+    }
+    if (strcmp(cmd, "MSG_RESTORE_END") == 0) {
+        MessageStoreLock lock;
+        if (!msgRestoreActive) {
+            abortMessageRestore("Message restore not started");
+            return true;
+        }
+        struct stat st;
+        bool hadOriginal = stat(MSG_FILE, &st) == 0;
+        if (hadOriginal && rename(MSG_FILE, MSG_BACKUP_FILE) != 0) {
+            abortMessageRestore("Message restore backup failed");
+            return true;
+        }
+        if (rename(MSG_RESTORE_FILE, MSG_FILE) != 0) {
+            if (hadOriginal) rename(MSG_BACKUP_FILE, MSG_FILE);
+            abortMessageRestore("Message restore commit failed");
+            return true;
+        }
+        if (hadOriginal) remove(MSG_BACKUP_FILE);
+        msgRestoreActive = false;
+        loadMessageSummaries();
+        char response[64];
+        int length = snprintf(response, sizeof(response), "OK:MSG_RESTORE_END %d\n", msgRestoreCount);
+        serialWrite(response, length);
+        return true;
+    }
+    return false;
+}
+
 static void serialHandleCommand(const char *cmd) {
+    if (serialHandleMessageRestoreCommand(cmd)) return;
     if (strncmp(cmd, "PING", 4) == 0) {
         serialWrite("PONG\n", 5);
     } else if (strncmp(cmd, "VERSION", 7) == 0) {
@@ -2335,6 +2466,11 @@ static void serialHandleCommand(const char *cmd) {
         if (root == NULL) {
             serialWrite("ERR:Invalid JSON\n", 16);
             return;
+        }
+        cJSON *pagerName = cJSON_GetObjectItem(root, "PAGER_NAME");
+        if (pagerName != NULL && cJSON_IsString(pagerName)) {
+            strncpy(PAGER_NAME, pagerName->valuestring, sizeof(PAGER_NAME) - 1);
+            PAGER_NAME[sizeof(PAGER_NAME) - 1] = 0;
         }
         cJSON *cs = cJSON_GetObjectItem(root, "CALLSIGN");
         if (cs != NULL && cJSON_IsString(cs)) {
@@ -2547,6 +2683,11 @@ static void serialHandleCommand(const char *cmd) {
             return;
         }
 
+        cJSON *pagerName = cJSON_GetObjectItem(root, "PAGER_NAME");
+        if (pagerName != NULL && cJSON_IsString(pagerName)) {
+            strncpy(PAGER_NAME, pagerName->valuestring, sizeof(PAGER_NAME) - 1);
+            PAGER_NAME[sizeof(PAGER_NAME) - 1] = 0;
+        }
         cJSON *cs = cJSON_GetObjectItem(root, "CALLSIGN");
         if (cs != NULL && cJSON_IsString(cs)) {
             strncpy(CALLSIGN, cs->valuestring, 31);
@@ -2651,6 +2792,9 @@ static void serialHandleCommand(const char *cmd) {
         }
     } else if (strncmp(cmd, "MSG_CLEAR", 9) == 0) {
         MessageStoreLock lock;
+        msgRestoreActive = false;
+        remove(MSG_RESTORE_FILE);
+        remove(MSG_BACKUP_FILE);
         FILE *f = fopen("/spiffs/messages.csv", "w");
         if (f != NULL) fclose(f);
         serialWrite("OK:Messages cleared\n", 20);
@@ -2723,6 +2867,9 @@ static void serialHandleCommand(const char *cmd) {
     } else if (strncmp(cmd, "FACTORY_RESET", 13) == 0) {
         MessageStoreLock lock;
         // Erase config and messages, reboot
+        msgRestoreActive = false;
+        remove(MSG_RESTORE_FILE);
+        remove(MSG_BACKUP_FILE);
         remove("/spiffs/config.json");
         remove("/spiffs/messages.csv");
         serialWrite("OK:Factory reset\n", 17);
@@ -2910,6 +3057,7 @@ void app_main() {
     ESP_LOGI(TAG_MAIN, "Serial task started early");
 
     esp_vfs_spiffs_register(&spiffsConfig);
+    recoverMessageStore();
     readConfig();
     applyTimezone();
     dumpMessages();
