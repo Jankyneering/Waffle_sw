@@ -797,6 +797,7 @@
         let filesPollActive = false;
         let seenMessages = new Set();
         let disconnecting = false;
+        let connecting = false;
         let rebooting = false;
         let updateMode = false;
         let flashInProgress = false;
@@ -811,6 +812,8 @@
         let localFactoryFiles = new Map();
         let configExportResolve = null;
         let configExportTimer = null;
+        let pongResolve = null;
+        let pongTimer = null;
 
         const $ = id => document.getElementById(id);
         const SCREEN_W = 128;
@@ -1207,36 +1210,50 @@
 
         // === Serial connection ===
         async function connect() {
-            if (flashInProgress) return;
+            if (flashInProgress || connecting) return;
+            connecting = true;
+            $('btnConnect').disabled = true;
             try {
-                port = await navigator.serial.requestPort();
-                await port.open({ baudRate: 115200 });
-                // Clear any stale reboot state from a previous session
+                const selectedPort = await navigator.serial.requestPort();
+                await selectedPort.open({ baudRate: 115200 });
+                port = selectedPort;
+                writeQueue = Promise.resolve();
+                readBuffer = '';
                 rebooting = false;
                 $('rebootOverlay').classList.remove('active');
                 updateConnBadge(true);
-                showStatus('Connected to device', false);
+                showStatus('Waiting for the pager to answer PING…', false);
                 log('Serial connection opened at 115200 baud');
                 startReading();
-                // Auto-load config, screen, and messages on connect.
-                // Screen capture is retried since display may not be ready yet.
-                setTimeout(() => {
-                    sendCommand('CONFIG_GET');
-                    sendCommand('MSG_GET');
-                    sendCommand('SCREEN_CAPTURE');
-                    // Retry screen capture in case display wasn't ready yet
-                    setTimeout(() => sendCommand('SCREEN_CAPTURE'), 2000);
-                    setTimeout(() => sendCommand('SCREEN_CAPTURE'), 5000);
-                }, 1500);
+                const ready = await waitForDeviceReady(15000);
+                if (!ready || !port || disconnecting) {
+                    if (port && !disconnecting) {
+                        showStatus('Serial port is open, but the pager did not answer PING. Wait for boot to finish, then disconnect and reconnect.', true);
+                        log('No PONG received; automatic configuration loading cancelled.');
+                    }
+                    return;
+                }
+                showStatus('Pager serial console ready', false);
+                sendCommand('VERSION');
+                sendCommand('CONFIG_GET');
+                sendCommand('MSG_GET');
+                sendCommand('SCREEN_CAPTURE');
+                setTimeout(() => sendCommand('SCREEN_CAPTURE'), 2000);
+                setTimeout(() => sendCommand('SCREEN_CAPTURE'), 5000);
             } catch (e) {
+                if (port) await disconnect();
                 showStatus('Connection failed: ' + e.message, true);
                 log('ERROR: ' + e.message);
+            } finally {
+                connecting = false;
+                $('btnConnect').disabled = false;
             }
         }
 
         async function disconnect() {
             if (disconnecting) return;
             disconnecting = true;
+            settlePing(false);
 
             rebooting = false;
             $('rebootOverlay').classList.remove('active');
@@ -1255,6 +1272,7 @@
                 port = null;
             }
             reader = null;
+            writeQueue = Promise.resolve();
             disconnecting = false;
             updateConnBadge(false);
             log('Disconnected');
@@ -1292,6 +1310,7 @@
                 }
             }
             // Loop exited — handle disconnection
+            settlePing(false);
             if (!disconnecting && port) {
                 port = null;
                 updateConnBadge(false);
@@ -1516,6 +1535,7 @@
                 log(line);
             } else if (line === 'PONG') {
                 log('PONG received');
+                settlePing(true);
             } else {
                 log('DEV: ' + line);
             }
@@ -1526,31 +1546,76 @@
         let writeQueue = Promise.resolve();
 
         function sendCommand(cmd) {
-            if (!port || !port.writable || disconnecting || rebooting) {
+            const targetPort = port;
+            if (!targetPort || !targetPort.writable || disconnecting || rebooting) {
                 if (!disconnecting && !rebooting) showStatus('Not connected', true);
-                return;
+                return Promise.resolve(false);
             }
-            if (cmd.length < 100) log('>> ' + cmd);
-            // Chain onto the queue so writes happen one at a time
             writeQueue = writeQueue.then(async () => {
-                if (!port || !port.writable || disconnecting) return;
+                if (port !== targetPort || !targetPort.writable || disconnecting || rebooting) return false;
                 let localWriter;
+                let writeTimer = null;
                 try {
-                    localWriter = port.writable.getWriter();
+                    localWriter = targetPort.writable.getWriter();
                     writer = localWriter;
-                    await localWriter.write(new TextEncoder().encode(cmd + '\n'));
+                    await Promise.race([
+                        localWriter.write(new TextEncoder().encode(cmd + '\n')),
+                        new Promise((_, reject) => {
+                            writeTimer = setTimeout(() => reject(new Error('serial write timed out')), 5000);
+                        })
+                    ]);
+                    if (cmd.length < 100) log('>> ' + cmd);
+                    return true;
                 } catch (e) {
-                    if (!disconnecting) log('Write error: ' + e.message);
+                    if (!disconnecting) {
+                        log('Write error: ' + e.message);
+                        showStatus('Serial write failed; disconnect and reconnect: ' + e.message, true);
+                    }
+                    if (localWriter && typeof localWriter.abort === 'function') {
+                        try { await localWriter.abort(); } catch (abortError) {}
+                    }
+                    return false;
                 } finally {
+                    if (writeTimer) clearTimeout(writeTimer);
                     if (localWriter) {
                         try { localWriter.releaseLock(); } catch (e) { /* already released */ }
                         if (writer === localWriter) writer = null;
                     }
                 }
             }).catch(e => {
-                // Prevent a failed write from breaking the queue for all future writes
                 if (!disconnecting) log('Queue error: ' + e.message);
+                return false;
             });
+            return writeQueue;
+        }
+
+        function settlePing(value) {
+            if (!pongResolve) return;
+            clearTimeout(pongTimer);
+            pongTimer = null;
+            const resolve = pongResolve;
+            pongResolve = null;
+            resolve(value);
+        }
+
+        function pingDevice(timeoutMs = 1500) {
+            if (!port || pongResolve) return Promise.resolve(false);
+            return new Promise(resolve => {
+                pongResolve = resolve;
+                pongTimer = setTimeout(() => settlePing(false), timeoutMs);
+                Promise.resolve(sendCommand('PING')).then(sent => {
+                    if (sent === false) settlePing(false);
+                }).catch(() => settlePing(false));
+            });
+        }
+
+        async function waitForDeviceReady(timeoutMs) {
+            const deadline = Date.now() + timeoutMs;
+            while (port && !disconnecting && Date.now() < deadline) {
+                if (await pingDevice(1500)) return true;
+                await sleep(250);
+            }
+            return false;
         }
 
         function requestDeviceVersion() {
