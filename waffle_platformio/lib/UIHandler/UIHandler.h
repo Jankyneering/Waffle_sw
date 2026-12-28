@@ -133,6 +133,7 @@ public:
     // Get current state (for main.cpp to know when popup is active)
     UIState getState();
     bool isMessageDetailAutoScrollEnabled();
+    bool isLastMessageTickerActive();
 
     // Return to idle screen (called on idle timeout)
     void goIdle();
@@ -187,7 +188,9 @@ private:
     int64_t _msgDetailLastScrollMs = 0;
     bool _msgNewestFirst = true;
     bool _hasLastMessage = false;
-    char _lastMessagePreview[64] = {};
+    char _lastMessagePreview[UI_MESSAGE_MAX] = {};
+    int _lastMessageScrollOffset = 0;
+    int64_t _lastMessageLastScrollMs = 0;
 
     // Popup message (notification)
     char _popupMessage[UI_MESSAGE_MAX];

@@ -231,11 +231,11 @@ static void logRicRangeWarning(int index, int address) {
     }
 }
 
-// Static buffer for message file read/write operations (16KB in BSS, not stack).
-// Task stacks are heap-allocated on ESP32-S3 — a 16KB stack array overflows
+// Static buffer for message file read/write operations (40KB in BSS, not stack).
+// Task stacks are heap-allocated on ESP32-S3 — a 40KB stack array overflows
 // the stack and corrupts adjacent heap metadata (TLSF assert on next malloc).
 #define MSG_LINES_MAX 64
-#define MSG_LINE_LEN 384
+#define MSG_LINE_LEN STORED_MESSAGE_ROW_MAX
 static char msgLines[MSG_LINES_MAX][MSG_LINE_LEN];
 static int msgFileIndices[UI_MSG_LIST_SIZE];
 
@@ -996,11 +996,16 @@ void vUITask(void *pvParameters) {
         }
 
         // --- Redraw on demand ---
+        bool idleTickerRedraw = uiHandler.getState() == UI_STATE_IDLE &&
+                                lastButtonPressS != currentTimeS &&
+                                uiHandler.isLastMessageTickerActive();
         if (uiHandler.getRedrawFlag() > 0) {
-            UILastAction = currentTimeS;
+            if (!idleTickerRedraw) UILastAction = currentTimeS;
             uiHandler.redraw();
-            uiHandler.backlight(1);
-            uiHandler.sleepFlag ? uiHandler.sleep() : uiHandler.wake();
+            if (!idleTickerRedraw) {
+                uiHandler.backlight(1);
+                uiHandler.sleepFlag ? uiHandler.sleep() : uiHandler.wake();
+            }
             // Push screen update notification to web tool (if connected)
             if (displayReady) {
                 serialWrite("EVT:SCREEN\n", 11);
@@ -1112,18 +1117,20 @@ static bool processIncomingMessageLocked(int addr, int rssi, const char *incomin
                 return true; // matched but disabled
             }
 
+            StoredMessage stored = {};
+            stored.readFlag = 0;
+            stored.address = address;
+            stored.rssi = RSSI;
+            stored.timestamp = (long)timestamp;
+            strncpy(stored.text, incomingMessage, sizeof(stored.text) - 1);
+
             // Store message with read=0 (unread)
             {
                 FILE *f = fopen("/spiffs/messages.csv", "a");
                 if (f != NULL) {
-                    StoredMessage stored = {};
-                    stored.readFlag = 0;
-                    stored.address = address;
-                    stored.rssi = RSSI;
-                    stored.timestamp = (long)timestamp;
-                    strncpy(stored.text, incomingMessage, sizeof(stored.text) - 1);
                     char line[MSG_LINE_LEN];
-                    if (formatStoredMessage(line, sizeof(line), &stored) > 0) {
+                    int lineLength = formatStoredMessage(line, sizeof(line), &stored);
+                    if (lineLength > 0 && lineLength < (int)sizeof(line)) {
                         fputs(line, f);
                     }
                     fclose(f);
@@ -1132,11 +1139,16 @@ static bool processIncomingMessageLocked(int addr, int rssi, const char *incomin
 
             // Push message event to web tool
             {
-                char evtBuf[512];
-                int evtLen = snprintf(evtBuf, sizeof(evtBuf),
-                    "EVT:MSG2,%d,%d,%.31s,%ld,%.300s\n",
-                    address, RSSI, rics[i].comment, (long)timestamp, incomingMessage);
-                serialWrite(evtBuf, evtLen);
+                char escapedText[STORED_MESSAGE_TEXT_MAX * 2 + 1];
+                char evtBuf[STORED_MESSAGE_ROW_MAX + 160];
+                if (escapeStoredMessageText(escapedText, sizeof(escapedText), stored.text) >= 0) {
+                    int evtLen = snprintf(evtBuf, sizeof(evtBuf),
+                        "EVT:MSG3,%d,%d,%.31s,%ld,%s\n",
+                        address, RSSI, rics[i].comment, (long)timestamp, escapedText);
+                    if (evtLen > 0 && evtLen < (int)sizeof(evtBuf)) {
+                        serialWrite(evtBuf, (size_t)evtLen);
+                    }
+                }
             }
 
             int listedCount = 0;
@@ -1389,7 +1401,8 @@ static size_t ntfyMessageTextLength(const char *text) {
         const char *newline = strchr(line, '\n');
         if (!firstLine && isNtfyTransportFooter(line)) {
             size_t length = (size_t)(line - text);
-            while (length > 0 && (text[length - 1] == '\n' || text[length - 1] == '\r')) length--;
+            if (length > 0 && text[length - 1] == '\n') length--;
+            if (length > 0 && text[length - 1] == '\r') length--;
             return length;
         }
         if (newline == NULL) break;
@@ -1401,11 +1414,17 @@ static size_t ntfyMessageTextLength(const char *text) {
 
 static bool copyNtfyMessageText(char *destination, size_t destinationSize,
                                 const char *source, size_t length) {
-    if (length >= destinationSize) return false;
+    size_t outputLength = 0;
     for (size_t i = 0; i < length; i++) {
-        destination[i] = (source[i] == '\r' || source[i] == '\n') ? ' ' : source[i];
+        char c = source[i];
+        if (c == '\r') {
+            if (i + 1 < length && source[i + 1] == '\n') i++;
+            c = '\n';
+        }
+        if (outputLength + 1 >= destinationSize) return false;
+        destination[outputLength++] = c;
     }
-    destination[length] = 0;
+    destination[outputLength] = 0;
     return true;
 }
 
@@ -2418,7 +2437,7 @@ static bool serialHandleMessageRestoreCommand(const char *cmd) {
         if (lineLength <= 0 || lineLength >= MSG_LINE_LEN ||
             inputLength != (size_t)lineLength - 1 ||
             strncmp(cmd + 12, msgRestoreLine, inputLength) != 0) {
-            abortMessageRestore("Message must be a canonical version 2 row");
+            abortMessageRestore("Message must be a canonical version 3 row");
             return true;
         }
         FILE *f = fopen(MSG_RESTORE_FILE, "a");

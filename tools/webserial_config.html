@@ -256,7 +256,7 @@
         .msg-ric { color: #ffd700; font-weight: bold; }
         .msg-comment { color: #7ee2a8; font-size: 0.85em; }
         .msg-rssi { color: #888; font-size: 0.8em; }
-        .msg-text { color: #e0e0e0; margin-top: 2px; }
+        .msg-text { color: #e0e0e0; margin-top: 2px; white-space: pre-wrap; }
         .msg-time { color: #666; font-size: 0.75em; }
         .logging-controls {
             display: grid;
@@ -1438,14 +1438,22 @@
             if (line === 'EVT:SCREEN') {
                 // Device pushed a screen update — capture immediately
                 sendCommand('SCREEN_CAPTURE');
-            } else if (line.startsWith('EVT:MSG2,')) {
+            } else if (line.startsWith('EVT:MSG2,') || line.startsWith('EVT:MSG3,')) {
                 const parts = line.substring(9).split(',');
                 if (parts.length >= 5) {
                     const ric = parts[0];
                     const rssi = parts[1];
                     const comment = parts[2];
                     const timestamp = parseInt(parts[3]) || 0;
-                    const text = parts.slice(4).join(',');
+                    let text = parts.slice(4).join(',');
+                    if (line.startsWith('EVT:MSG3,')) {
+                        try {
+                            text = decodeStoredMessageText(text, 'Live message');
+                        } catch (e) {
+                            log('Ignored invalid live message: ' + e.message);
+                            return;
+                        }
+                    }
                     addMessageToFeed(ric, text, rssi, comment, false, timestamp);
                 }
             } else if (line.startsWith('EVT:MSG,')) {
@@ -2572,7 +2580,7 @@
             }
             if (message.timestamp < 0) throw new Error(`${label} timestamp cannot be negative`);
             if (typeof message.text !== 'string') throw new Error(`${label} text must be a string`);
-            if (/[\r\n]/.test(message.text)) throw new Error(`${label} text cannot contain newlines`);
+            if (message.text.includes('\0')) throw new Error(`${label} text cannot contain NUL bytes`);
             if (new TextEncoder().encode(message.text).length > 255) {
                 throw new Error(`${label} text exceeds 255 UTF-8 bytes`);
             }
@@ -2593,31 +2601,55 @@
             return number;
         }
 
+        function escapeStoredMessageText(text) {
+            return text.replace(/\\/g, '\\\\').replace(/\r/g, '\\r').replace(/\n/g, '\\n');
+        }
+
+        function decodeStoredMessageText(text, label) {
+            let decoded = '';
+            for (let i = 0; i < text.length; i++) {
+                const c = text[i];
+                if (c === '\r' || c === '\n') throw new Error(`${label} has an unescaped line break`);
+                if (c !== '\\') {
+                    decoded += c;
+                    continue;
+                }
+                if (++i >= text.length) throw new Error(`${label} has an invalid text escape`);
+                const escaped = text[i];
+                if (escaped === 'n') decoded += '\n';
+                else if (escaped === 'r') decoded += '\r';
+                else if (escaped === '\\') decoded += '\\';
+                else throw new Error(`${label} has an invalid text escape`);
+            }
+            return decoded;
+        }
+
         function parseBackupMessageRow(line, index) {
             const label = `Message ${index + 1}`;
             if (typeof line !== 'string' || !line) throw new Error(`${label} is empty`);
-            if (new TextEncoder().encode(line).length + 1 >= 384) {
+            if (new TextEncoder().encode(line).length + 1 >= 640) {
                 throw new Error(`${label} exceeds the firmware row buffer`);
             }
             const parts = line.split(',');
-            if (parts[0] !== '2' || parts.length < 6) {
-                throw new Error(`${label} has an unsupported stored-row format; expected canonical version 2`);
+            if ((parts[0] !== '2' && parts[0] !== '3') || parts.length < 6) {
+                throw new Error(`${label} has an unsupported stored-row format; expected canonical version 3`);
             }
             const read = parts[1].trim();
             if (read !== '0' && read !== '1') throw new Error(`${label} has an invalid read flag`);
+            const storedText = parts.slice(5).join(',');
             const message = {
                 read: read === '1',
                 address: backupRowNumber(parts[2], label),
                 rssi: backupRowNumber(parts[3], label),
                 timestamp: backupRowNumber(parts[4], label),
-                text: parts.slice(5).join(',')
+                text: parts[0] === '3' ? decodeStoredMessageText(storedText, label) : storedText
             };
             return validatedBackupMessage(message, index);
         }
 
         function canonicalMessageRow(message, index = 0) {
             const valid = validatedBackupMessage(message, index);
-            return `2,${valid.read ? 1 : 0},${valid.address},${valid.rssi},${valid.timestamp},${valid.text}`;
+            return `3,${valid.read ? 1 : 0},${valid.address},${valid.rssi},${valid.timestamp},${escapeStoredMessageText(valid.text)}`;
         }
 
         function validateFullBackup(backup) {

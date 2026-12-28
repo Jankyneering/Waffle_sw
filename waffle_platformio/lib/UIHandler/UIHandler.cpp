@@ -23,6 +23,7 @@
 #define MESSAGE_TEXT_COLS 21
 #define MESSAGE_VISIBLE_LINES 3
 #define MESSAGE_SCROLL_INTERVAL_MS 3000
+#define LAST_MESSAGE_SCROLL_INTERVAL_MS 200
 
 // Settings menu items
 static const char *SETTINGS_ITEMS[] = {
@@ -239,9 +240,16 @@ void UIHandler::setLastMessagePreview(const char *preview) {
     if (_hasLastMessage) {
         strncpy(_lastMessagePreview, preview, sizeof(_lastMessagePreview) - 1);
         _lastMessagePreview[sizeof(_lastMessagePreview) - 1] = 0;
+        for (size_t i = 0; _lastMessagePreview[i] != 0; i++) {
+            if (_lastMessagePreview[i] == '\r' || _lastMessagePreview[i] == '\n') {
+                _lastMessagePreview[i] = ' ';
+            }
+        }
     } else {
         _lastMessagePreview[0] = 0;
     }
+    _lastMessageScrollOffset = 0;
+    _lastMessageLastScrollMs = esp_timer_get_time() / 1000;
     _redrawFlag++;
 }
 
@@ -366,6 +374,11 @@ UIState UIHandler::getState() {
 
 bool UIHandler::isMessageDetailAutoScrollEnabled() {
     return _state == UI_STATE_MESSAGE_DETAIL && !_msgDetailAutoScrollPaused;
+}
+
+bool UIHandler::isLastMessageTickerActive() {
+    return _state == UI_STATE_IDLE && _hasLastMessage &&
+           strlen(_lastMessagePreview) > MESSAGE_TEXT_COLS;
 }
 
 void UIHandler::goIdle() {
@@ -500,10 +513,7 @@ void UIHandler::drawIdle() {
     // Last message preview
     if (_hasLastMessage) {
         u8g2_DrawStr(&u8g2, 0, 40, "Last:");
-        char preview[24];
-        strncpy(preview, _lastMessagePreview, 22);
-        preview[22] = 0;
-        u8g2_DrawStr(&u8g2, 0, 52, preview);
+        u8g2_DrawStr(&u8g2, 0, 52, _lastMessagePreview + _lastMessageScrollOffset);
     }
 }
 
@@ -709,32 +719,42 @@ void UIHandler::btnMessages(UIButton btn) {
 
 static int messageTextLine(const char *message, int wantedLine, char *output, size_t outputSize) {
     int line = 0;
-    int lineLen = 0;
-    const char *p = message;
-    const char *start = p;
+    const char *cursor = message;
 
     while (true) {
-        if (*p == '\n' || *p == '\0' || lineLen >= MESSAGE_TEXT_COLS) {
-            if (line == wantedLine && output != nullptr && outputSize > 0) {
-                size_t copyLen = (size_t)lineLen;
-                if (copyLen >= outputSize) copyLen = outputSize - 1;
-                memcpy(output, start, copyLen);
-                output[copyLen] = 0;
-            }
-            line++;
-            if (*p == '\0') break;
-            if (*p == '\n') {
-                p++;
-                start = p;
-                lineLen = 0;
-                continue;
-            }
-            start = p;
-            lineLen = 0;
-            continue;
+        const char *end = cursor;
+        const char *lastSpace = nullptr;
+        int lineLen = 0;
+        while (*end != 0 && *end != '\n' && *end != '\r' && lineLen < MESSAGE_TEXT_COLS) {
+            if (*end == ' ' || *end == '\t') lastSpace = end;
+            end++;
+            lineLen++;
         }
-        p++;
-        lineLen++;
+
+        const char *lineEnd = end;
+        const char *next = end;
+        bool wrapped = *end != 0 && *end != '\n' && *end != '\r';
+        if (wrapped && lastSpace != nullptr) {
+            lineEnd = lastSpace;
+            next = lastSpace + 1;
+        }
+
+        if (line == wantedLine && output != nullptr && outputSize > 0) {
+            size_t copyLen = (size_t)(lineEnd - cursor);
+            if (copyLen >= outputSize) copyLen = outputSize - 1;
+            memcpy(output, cursor, copyLen);
+            output[copyLen] = 0;
+        }
+        line++;
+
+        if (*end == 0) break;
+        if (*end == '\n' || *end == '\r') {
+            char separator = *end;
+            next = end + 1;
+            if (separator == '\r' && *next == '\n') next++;
+        }
+        while (*next == ' ' || *next == '\t') next++;
+        cursor = next;
     }
     return line;
 }
@@ -1394,9 +1414,8 @@ int UIHandler::getRedrawFlag() {
                             ? _popupTotalLines - MESSAGE_VISIBLE_LINES
                             : 0;
         int64_t nowMs = esp_timer_get_time() / 1000;
-        if (_popupScrollOffset < maxScroll &&
-            nowMs - _popupLastScrollMs >= MESSAGE_SCROLL_INTERVAL_MS) {
-            _popupScrollOffset++;
+        if (maxScroll > 0 && nowMs - _popupLastScrollMs >= MESSAGE_SCROLL_INTERVAL_MS) {
+            _popupScrollOffset = _popupScrollOffset >= maxScroll ? 0 : _popupScrollOffset + 1;
             _popupLastScrollMs = nowMs;
             _redrawFlag++;
         }
@@ -1405,10 +1424,20 @@ int UIHandler::getRedrawFlag() {
                             ? _msgDetailTotalLines - MESSAGE_VISIBLE_LINES
                             : 0;
         int64_t nowMs = esp_timer_get_time() / 1000;
-        if (!_msgDetailBackSelected && _msgDetailScroll < maxScroll &&
+        if (!_msgDetailBackSelected && maxScroll > 0 &&
             nowMs - _msgDetailLastScrollMs >= MESSAGE_SCROLL_INTERVAL_MS) {
-            _msgDetailScroll++;
+            _msgDetailScroll = _msgDetailScroll >= maxScroll ? 0 : _msgDetailScroll + 1;
             _msgDetailLastScrollMs = nowMs;
+            _redrawFlag++;
+        }
+    } else if (_state == UI_STATE_IDLE && _hasLastMessage) {
+        int messageLength = (int)strlen(_lastMessagePreview);
+        int64_t nowMs = esp_timer_get_time() / 1000;
+        if (_BACKLIGHT_STATE && messageLength > MESSAGE_TEXT_COLS &&
+            nowMs - _lastMessageLastScrollMs >= LAST_MESSAGE_SCROLL_INTERVAL_MS) {
+            _lastMessageScrollOffset++;
+            if (_lastMessageScrollOffset >= messageLength) _lastMessageScrollOffset = 0;
+            _lastMessageLastScrollMs = nowMs;
             _redrawFlag++;
         }
     }

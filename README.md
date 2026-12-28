@@ -73,6 +73,8 @@ The RadioLib dependency (and the broken `RadioLib_esp32_hal`) has been replaced 
 
 Add `-D DISPLAY_ALWAYS_ON` to any environment's `build_flags` to keep the LCD panel always on (Flipper Zero style). The backlight still times out via `BACKLIGHT_SLEEP_TIME`. Enabled by default on all S3 Mini (ST7567 LCD) environments.
 
+Message popups and detail views preserve explicit line breaks, wrap at spaces when possible, and loop their auto-scroll back to the top. The idle **Last:** line is a repeating ticker that scrolls through the full latest message; embedded line breaks are shown as spaces only in this single-line view.
+
 ## Hardware
 
 | Component | Description |
@@ -207,7 +209,7 @@ Supported commands (also usable from any serial terminal at 115200 baud):
 | `MSG_GET` | Dumps stored messages |
 | `MSG_CLEAR` | Clears message storage |
 | `MSG_RESTORE_BEGIN` | Starts a transactional message restore |
-| `MSG_RESTORE <canonical-v2-row>` | Validates and appends one row to the restore transaction |
+| `MSG_RESTORE <canonical-v3-row>` | Validates and appends one row to the restore transaction |
 | `MSG_RESTORE_END` | Commits the restored messages and returns the restored count |
 | `STATUS` | Returns uptime, RSSI, heap info |
 | `VERSION` | Returns the firmware `CODE_REV` version |
@@ -216,7 +218,7 @@ Supported commands (also usable from any serial terminal at 115200 baud):
 | `BTN_UP` / `BTN_OK` / `BTN_DOWN` | Simulate button presses |
 | `REBOOT` | Restarts the device |
 
-Stored messages use only canonical version-2 CSV rows: `2,read,address,rssi,unix_timestamp,message`. A timestamp of `0` means the reception time is unknown. Line breaks in incoming text are replaced with spaces so every message occupies exactly one row. `MSG_GET` exports valid rows in canonical form and skips malformed or obsolete rows.
+Stored messages use canonical version-3 CSV rows: `3,read,address,rssi,unix_timestamp,message`. A timestamp of `0` means the reception time is unknown. Backslashes, carriage returns, and line feeds are escaped as `\\`, `\r`, and `\n`, so multiline text occupies exactly one physical row. Existing version-2 rows are read and normalized to version 3 on export. `MSG_GET` skips malformed or obsolete rows.
 
 #### Back up and restore a pager
 
@@ -249,7 +251,7 @@ A full backup has this shape:
 }
 ```
 
-The complete `config` object is included; the example above abbreviates it. Message text, RIC, RSSI, Unix timestamp, and read/unread state are preserved. Only canonical version-2 message rows and current object-format `ADDRESSES` entries are accepted. A backup can contain at most 64 messages, and each message can contain at most 255 UTF-8 bytes and no embedded newlines.
+The complete `config` object is included; the example above abbreviates it. Message text, including multiline breaks, RIC, RSSI, Unix timestamp, and read/unread state are preserved. Canonical version-3 rows and current object-format `ADDRESSES` entries are accepted; existing version-2 message rows are imported and normalized during restore. A backup can contain at most 64 messages, and each message can contain at most 255 UTF-8 bytes.
 
 Message restore writes a temporary file and commits it with a recoverable backup rotation. A malformed row, serial error, or interrupted transfer does not intentionally replace the existing messages. Startup recovers the old or newly committed file if power is lost during the commit. Configuration is written first, so if a later message command fails, the configuration may already have changed; reconnect and inspect the pager before retrying. Full message restore requires firmware with the `MSG_RESTORE` commands. Older firmware can still restore config-only backups.
 
@@ -381,7 +383,7 @@ Example Waffle configuration (replace all placeholder values):
 }
 ```
 
-The bridge must include the RIC in a form Waffle can read. Waffle accepts structured `extra.ric` metadata when present; otherwise it looks for `RIC <address>` in the ntfy title, footer, or message body. The documented DAPNET title format, `DAPNET → RIC 1004 (func 3)`, is supported. Waffle still applies its own enabled-RIC filter after reading the publication. When a plain ntfy body contains the documented bridge footer (`RIC … · function … · … UTC`) on a following line, Waffle uses that metadata for routing but excludes it from the displayed and stored pager text. Other line breaks are replaced with spaces.
+The bridge must include the RIC in a form Waffle can read. Waffle accepts structured `extra.ric` metadata when present; otherwise it looks for `RIC <address>` in the ntfy title, footer, or message body. The documented DAPNET title format, `DAPNET → RIC 1004 (func 3)`, is supported. Waffle still applies its own enabled-RIC filter after reading the publication. When a plain ntfy body contains the documented bridge footer (`RIC … · function … · … UTC`) on a following line, Waffle uses that metadata for routing but excludes it from the displayed and stored pager text. Only the bridge's separator newline is removed; original line breaks and blank lines are preserved.
 
 Polling uses ntfy's `poll=1` API with Basic Auth when credentials are configured. The last message ID and an initial timestamp baseline are persisted in `/spiffs/ntfy_last.txt`, preventing cached messages from being displayed again after a restart. Changing the server, topic, or username resets the cursor. On the first run, Waffle starts at the current time after NTP synchronization rather than displaying the topic's old cache. Messages missed while offline can be recovered if the ntfy server still has them cached.
 
@@ -470,7 +472,7 @@ CONFIG_SET {"CALLSIGN":..} -> OK:Config saved
 MSG_GET                   -> MSGS_BEGIN\n<csv lines>\nMSGS_END
 MSG_CLEAR                 -> OK:Messages cleared
 MSG_RESTORE_BEGIN         -> OK:MSG_RESTORE_BEGIN
-MSG_RESTORE <canonical-v2-row>
+MSG_RESTORE <canonical-v3-row>
                           -> OK:MSG_RESTORE or ERR:<reason>
 MSG_RESTORE_END           -> OK:MSG_RESTORE_END <count>
 STATUS                    -> STATUS:uptime=123,rssi=-95,xtime=1,free_heap=180000
