@@ -123,6 +123,7 @@
         /* Tabs */
         .tab-nav {
             display: flex;
+            flex-wrap: wrap;
             gap: 4px;
             margin-bottom: 16px;
             border-bottom: 2px solid #0f3460;
@@ -397,6 +398,7 @@
             <div class="tab-nav">
                 <button class="tab-btn active" data-tab="live">📺 Live</button>
                 <button class="tab-btn" data-tab="settings">⚙️ Settings</button>
+                <button class="tab-btn" data-tab="update">🔄 Update</button>
                 <button class="tab-btn" data-tab="console">🐛 Debug</button>
             </div>
 
@@ -591,6 +593,60 @@
                 </div>
             </div>
 
+            <!-- === UPDATE TAB === -->
+            <div id="tab-update" class="tab-panel">
+                <div class="card">
+                    <h2>🔄 Firmware Update</h2>
+                    <p style="color:#aaa;font-size:0.85em;">
+                        Install the latest alpha or select an older release to roll back. Only
+                        <code>lolin-s3-mini-sx1278-debug</code> images for ESP32-S3 with 4MB flash are accepted.
+                    </p>
+                    <div class="row" style="align-items:center;">
+                        <div>
+                            <label>Current device version</label>
+                            <div><strong id="currentVersion">Unknown</strong></div>
+                        </div>
+                        <div>
+                            <button id="btnCheckVersion">Check Device Version</button>
+                            <button id="btnRefreshReleases">Refresh Releases</button>
+                        </div>
+                    </div>
+                    <label for="releaseSelect" style="display:block;margin-top:12px;">Available releases</label>
+                    <select id="releaseSelect" style="width:100%;margin-top:4px;">
+                        <option value="">Loading releases…</option>
+                    </select>
+                    <div id="releaseMatch" style="color:#aaa;font-size:0.8em;margin-top:6px;"></div>
+                    <label style="display:block;color:#666;font-size:0.8em;margin-top:6px;">
+                        Newer selections update the device; older selections roll it back.
+                    </label>
+                </div>
+
+                <div class="card">
+                    <h3 id="selectedReleaseName">No release selected</h3>
+                    <pre id="releaseNotes" style="max-height:160px;overflow:auto;white-space:pre-wrap;color:#aaa;font-size:0.8em;"></pre>
+                    <div id="releaseLinks" style="display:none;font-size:0.85em;">
+                        <a id="releasePage" target="_blank" rel="noopener noreferrer">Release page</a> ·
+                        <a id="firmwareDownload" target="_blank" rel="noopener noreferrer">firmware.bin</a> ·
+                        <a id="manifestDownload" target="_blank" rel="noopener noreferrer">manifest.json</a>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <h3>Install selected release</h3>
+                    <p style="color:#ffb020;font-size:0.85em;">
+                        Alpha firmware may be unstable. The updater writes only the app partition with
+                        <code>eraseAll: false</code>, preserving SPIFFS configuration and messages. Do not unplug
+                        or reset the device while flashing.
+                    </p>
+                    <button id="btnFlashRelease" class="primary" disabled>Install Selected Release</button>
+                    <progress id="updateProgress" max="100" value="0" style="display:none;width:100%;margin-top:10px;"></progress>
+                    <pre id="updateLog" style="display:none;max-height:240px;overflow:auto;white-space:pre-wrap;text-align:left;background:#111;padding:8px;font-size:0.78em;"></pre>
+                    <label style="display:block;color:#666;font-size:0.8em;margin-top:8px;">
+                        After installation, click Connect Device, then Check Device Version to confirm the new version.
+                    </label>
+                </div>
+            </div>
+
             <!-- === CONSOLE TAB === -->
             <div id="tab-console" class="tab-panel">
                 <div class="card">
@@ -694,10 +750,31 @@
         let seenMessages = new Set();
         let disconnecting = false;
         let rebooting = false;
+        let updateMode = false;
+        let flashInProgress = false;
+        let currentVersion = 'Unknown';
+        let releaseCache = [];
+        let currentRelease = null;
+        let currentManifest = null;
+        let manifestRequest = 0;
+        let esptoolModulePromise = null;
+        let versionRequestTimer = null;
 
         const $ = id => document.getElementById(id);
         const SCREEN_W = 128;
         const SCREEN_H = 64;
+        const GITHUB_REPOSITORY = 'Jankyneering/Waffle_sw';
+        const UPDATE_ENVIRONMENT = 'lolin-s3-mini-sx1278-debug';
+        const ESPTOOL_MODULE_URL = 'https://unpkg.com/@espressif/esptool-js@0.8.3/bundle.js';
+        const UPDATE_LAYOUT = Object.freeze({
+            chipFamily: 'ESP32-S3',
+            firmwareOffset: 0x10000,
+            appSize: 0x200000,
+            spiffsOffset: 0x210000,
+            flashMode: 'dio',
+            flashFreq: '80m',
+            flashSize: '4MB'
+        });
         const sleep = ms => new Promise(r => setTimeout(r, ms));
 
         // ANSI escape code → HTML color mapping (ESP-IDF standard colors)
@@ -835,9 +912,9 @@
             const badge = $('connBadge');
             badge.textContent = connected ? 'Connected' : 'Disconnected';
             badge.className = 'badge ' + (connected ? 'connected' : 'disconnected');
-            $('btnConnect').disabled = connected;
-            $('btnDisconnect').disabled = !connected;
-            $('configPanel').classList.toggle('hidden', !connected);
+            $('btnConnect').disabled = connected || flashInProgress;
+            $('btnDisconnect').disabled = !connected || flashInProgress;
+            $('configPanel').classList.toggle('hidden', !connected && !updateMode);
         }
 
         // === Screen Canvas Rendering ===
@@ -1069,6 +1146,7 @@
 
         // === Serial connection ===
         async function connect() {
+            if (flashInProgress) return;
             try {
                 port = await navigator.serial.requestPort();
                 await port.open({ baudRate: 115200 });
@@ -1320,6 +1398,15 @@
                         addMessageToFeed(ric, text, rssi, '', false, 0);
                     }
                 }
+            } else if (line.startsWith('VERSION:')) {
+                if (versionRequestTimer) {
+                    clearTimeout(versionRequestTimer);
+                    versionRequestTimer = null;
+                }
+                currentVersion = line.substring(8).trim() || 'Unknown';
+                $('currentVersion').textContent = currentVersion;
+                log(line);
+                updateReleaseMatch();
             } else if (line.startsWith('NTFY_STATUS:')) {
                 log(line);
                 const params = new URLSearchParams(line.substring(12).replace(/,/g, '&'));
@@ -1391,6 +1478,285 @@
             });
         }
 
+        function requestDeviceVersion() {
+            if (flashInProgress) return;
+            if (!port) {
+                showStatus('Connect the device before checking its version', true);
+                return;
+            }
+            $('currentVersion').textContent = 'Checking…';
+            if (versionRequestTimer) clearTimeout(versionRequestTimer);
+            sendCommand('VERSION');
+            versionRequestTimer = setTimeout(() => {
+                currentVersion = 'Unknown';
+                $('currentVersion').textContent = 'Unknown (no VERSION response)';
+                updateReleaseMatch();
+            }, 3000);
+        }
+
+        function updateLog(message) {
+            const el = $('updateLog');
+            el.style.display = 'block';
+            el.textContent += `${message}\n`;
+            el.scrollTop = el.scrollHeight;
+        }
+
+        function updateProgress(written, total) {
+            const progress = $('updateProgress');
+            const percent = total > 0 ? Math.min(100, Math.round(written * 100 / total)) : 0;
+            progress.style.display = 'block';
+            progress.value = percent;
+        }
+
+        function updateReleaseMatch() {
+            const el = $('releaseMatch');
+            if (!currentRelease) {
+                el.textContent = '';
+                return;
+            }
+            if (currentVersion === currentRelease.tag_name) {
+                el.textContent = 'The selected version is currently installed.';
+                el.style.color = '#7ee2a8';
+            } else if (currentVersion === 'Unknown') {
+                el.textContent = `Device version is unknown; selected ${currentRelease.tag_name}.`;
+                el.style.color = '#ffb020';
+            } else {
+                el.textContent = `Installing ${currentRelease.tag_name} will replace ${currentVersion}.`;
+                el.style.color = '#ffb020';
+            }
+        }
+
+        async function fetchJson(url) {
+            const response = await fetch(url, { headers: { Accept: 'application/json' } });
+            if (!response.ok) {
+                const suffix = response.status === 403 ? ' (GitHub rate limit may apply)' : '';
+                throw new Error(`HTTP ${response.status}${suffix}`);
+            }
+            return response.json();
+        }
+
+        function releaseAsset(release, name) {
+            return release.assets.find(asset => asset.name === name);
+        }
+
+        async function loadReleases() {
+            if (flashInProgress) return;
+            const button = $('btnRefreshReleases');
+            const select = $('releaseSelect');
+            button.disabled = true;
+            select.disabled = true;
+            $('releaseNotes').textContent = 'Loading releases…';
+            try {
+                const releases = await fetchJson(
+                    `https://api.github.com/repos/${GITHUB_REPOSITORY}/releases?per_page=50`
+                );
+                if (flashInProgress) return;
+                releaseCache = releases
+                    .filter(release => !release.draft && releaseAsset(release, 'firmware.bin') && releaseAsset(release, 'manifest.json'))
+                    .sort((a, b) => new Date(b.published_at) - new Date(a.published_at));
+                select.innerHTML = '';
+                if (releaseCache.length === 0) {
+                    select.appendChild(new Option('No releases with updater manifests found', ''));
+                    currentRelease = null;
+                    currentManifest = null;
+                    $('selectedReleaseName').textContent = 'No release selected';
+                    $('releaseNotes').textContent = 'No compatible releases were found.';
+                    $('btnFlashRelease').disabled = true;
+                    return;
+                }
+                for (const release of releaseCache) {
+                    const date = new Date(release.published_at).toLocaleString();
+                    const label = `${release.tag_name}${release.prerelease ? ' (alpha)' : ''} — ${date}`;
+                    select.appendChild(new Option(label, release.tag_name));
+                }
+                select.disabled = false;
+                select.value = releaseCache[0].tag_name;
+                await selectRelease();
+            } catch (e) {
+                if (flashInProgress) return;
+                select.innerHTML = '';
+                select.appendChild(new Option('Failed to load releases', ''));
+                $('releaseNotes').textContent = e.message;
+                showStatus(`Release loading failed: ${e.message}`, true);
+            } finally {
+                button.disabled = flashInProgress;
+            }
+        }
+
+        function validateManifest(manifest, release) {
+            if (!manifest || typeof manifest !== 'object') throw new Error('Invalid release manifest');
+            const expected = {
+                ...UPDATE_LAYOUT,
+                environment: UPDATE_ENVIRONMENT,
+                version: release.tag_name
+            };
+            for (const [key, value] of Object.entries(expected)) {
+                if (manifest[key] !== value) {
+                    throw new Error(`Unsupported manifest ${key}: ${manifest[key]}`);
+                }
+            }
+            if (manifest.name !== 'Waffle') throw new Error('Manifest is not for Waffle');
+            const firmwareAsset = releaseAsset(release, 'firmware.bin');
+            if (!firmwareAsset || manifest.firmwareUrl !== firmwareAsset.browser_download_url) {
+                throw new Error('Manifest firmware URL does not match the selected release');
+            }
+            const firmwareUrl = new URL(manifest.firmwareUrl);
+            if (firmwareUrl.protocol !== 'https:') throw new Error('Firmware download must use HTTPS');
+            if (!/^[0-9a-f]{64}$/i.test(manifest.sha256)) throw new Error('Invalid firmware SHA-256');
+            if (manifest.firmwareOffset + manifest.appSize !== manifest.spiffsOffset) {
+                throw new Error('Manifest partition bounds are inconsistent');
+            }
+        }
+
+        async function selectRelease() {
+            if (flashInProgress) return;
+            const request = ++manifestRequest;
+            currentManifest = null;
+            currentRelease = releaseCache.find(release => release.tag_name === $('releaseSelect').value) || null;
+            $('btnFlashRelease').disabled = true;
+            $('releaseLinks').style.display = 'none';
+            $('updateProgress').style.display = 'none';
+            if (!currentRelease) {
+                $('selectedReleaseName').textContent = 'No release selected';
+                $('releaseNotes').textContent = '';
+                updateReleaseMatch();
+                return;
+            }
+            $('selectedReleaseName').textContent = currentRelease.tag_name;
+            $('releaseNotes').textContent = currentRelease.body || 'No release notes.';
+            updateReleaseMatch();
+            try {
+                const asset = releaseAsset(currentRelease, 'manifest.json');
+                const manifest = await fetchJson(asset.browser_download_url);
+                if (request !== manifestRequest || flashInProgress) return;
+                validateManifest(manifest, currentRelease);
+                currentManifest = manifest;
+                $('releasePage').href = currentRelease.html_url;
+                $('firmwareDownload').href = manifest.firmwareUrl;
+                $('manifestDownload').href = asset.browser_download_url;
+                $('releaseLinks').style.display = 'block';
+                $('btnFlashRelease').disabled = false;
+            } catch (e) {
+                if (request !== manifestRequest || flashInProgress) return;
+                $('releaseNotes').textContent = `${currentRelease.body || ''}\n\nUpdater error: ${e.message}`;
+                showStatus(`Release validation failed: ${e.message}`, true);
+            }
+        }
+
+        async function sha256Hex(data) {
+            if (!crypto.subtle) throw new Error('Web Crypto is unavailable; use HTTPS or localhost');
+            const digest = await crypto.subtle.digest('SHA-256', data);
+            return Array.from(new Uint8Array(digest))
+                .map(byte => byte.toString(16).padStart(2, '0'))
+                .join('');
+        }
+
+        function loadEsptool() {
+            if (!esptoolModulePromise) {
+                esptoolModulePromise = import(ESPTOOL_MODULE_URL).catch(error => {
+                    esptoolModulePromise = null;
+                    throw error;
+                });
+            }
+            return esptoolModulePromise;
+        }
+
+        async function flashSelectedRelease() {
+            if (flashInProgress || !currentManifest || !currentRelease) return;
+            if (disconnecting) {
+                showStatus('Wait for the current serial disconnect to finish', true);
+                return;
+            }
+            const manifest = currentManifest;
+            const release = currentRelease;
+            if (!confirm(`Install ${release.tag_name}? Only the app partition will be written; SPIFFS will be preserved.`)) return;
+            flashInProgress = true;
+            manifestRequest++;
+            updateMode = true;
+            $('btnFlashRelease').disabled = true;
+            $('updateLog').textContent = '';
+            $('updateProgress').value = 0;
+            updateConnBadge(!!port);
+            if (versionRequestTimer) {
+                clearTimeout(versionRequestTimer);
+                versionRequestTimer = null;
+            }
+            $('releaseSelect').disabled = true;
+            $('btnRefreshReleases').disabled = true;
+            $('btnCheckVersion').disabled = true;
+            let transport = null;
+            try {
+                validateManifest(manifest, release);
+                let flashPort = port;
+                if (!flashPort) flashPort = await navigator.serial.requestPort();
+                if (port) await disconnect();
+                updateLog(`Preparing ${release.tag_name}…`);
+                const response = await fetch(manifest.firmwareUrl);
+                if (!response.ok) throw new Error(`Firmware download failed: HTTP ${response.status}`);
+                const declaredSize = Number(response.headers.get('content-length')) || 0;
+                if (declaredSize > UPDATE_LAYOUT.appSize) throw new Error('Firmware exceeds the app partition');
+                const data = new Uint8Array(await response.arrayBuffer());
+                if (data.byteLength === 0 || data.byteLength > UPDATE_LAYOUT.appSize) {
+                    throw new Error('Firmware is empty or exceeds the app partition');
+                }
+                if (manifest.firmwareOffset + data.byteLength > manifest.spiffsOffset) {
+                    throw new Error('Firmware would overlap SPIFFS');
+                }
+                updateLog('Verifying firmware SHA-256…');
+                const digest = await sha256Hex(data);
+                if (digest !== manifest.sha256.toLowerCase()) {
+                    throw new Error(`SHA-256 mismatch: expected ${manifest.sha256}, got ${digest}`);
+                }
+                updateLog('Loading esptool-js…');
+                const { ESPLoader, Transport } = await loadEsptool();
+                transport = new Transport(flashPort, true);
+                const loader = new ESPLoader({
+                    transport,
+                    baudrate: 115200,
+                    terminal: {
+                        clean: () => { $('updateLog').textContent = ''; },
+                        writeLine: data => updateLog(data),
+                        write: data => updateLog(data)
+                    }
+                });
+                const chipName = await loader.main();
+                updateLog(`Detected ${chipName}`);
+                if (!chipName.includes(UPDATE_LAYOUT.chipFamily)) {
+                    throw new Error(`Wrong chip: expected ${UPDATE_LAYOUT.chipFamily}, got ${chipName}`);
+                }
+                updateLog(`Flashing ${data.byteLength} bytes at 0x${manifest.firmwareOffset.toString(16)}…`);
+                await loader.writeFlash({
+                    fileArray: [{ data, address: manifest.firmwareOffset }],
+                    flashMode: manifest.flashMode,
+                    flashFreq: manifest.flashFreq,
+                    flashSize: manifest.flashSize,
+                    eraseAll: false,
+                    compress: true,
+                    reportProgress: (fileIndex, written, total) => updateProgress(written, total)
+                });
+                updateLog('Flash write and verification complete. Resetting device…');
+                await loader.after('hard_reset');
+                currentVersion = 'Unknown';
+                $('currentVersion').textContent = 'Unknown (reconnect to verify)';
+                updateReleaseMatch();
+                updateLog(`Installed ${release.tag_name}. Click Connect Device, then Check Device Version.`);
+                showStatus('Firmware installed successfully', false);
+            } catch (e) {
+                updateLog(`ERROR: ${e.message}`);
+                showStatus(`Update failed: ${e.message}`, true);
+            } finally {
+                if (transport) {
+                    try { await transport.disconnect(); } catch (e) { updateLog(`Disconnect: ${e.message}`); }
+                }
+                flashInProgress = false;
+                $('btnFlashRelease').disabled = !currentManifest;
+                $('releaseSelect').disabled = releaseCache.length === 0;
+                $('btnRefreshReleases').disabled = false;
+                $('btnCheckVersion').disabled = false;
+                updateConnBadge(!!port);
+            }
+        }
+
         // === Tab switching ===
         document.querySelectorAll('.tab-btn').forEach(btn => {
             btn.addEventListener('click', () => {
@@ -1399,6 +1765,12 @@
                 document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
                 btn.classList.add('active');
                 $('tab-' + tabId).classList.add('active');
+                if (tabId === 'update') {
+                    updateMode = true;
+                    updateConnBadge(!!port);
+                    if (releaseCache.length === 0) loadReleases();
+                    if (port) requestDeviceVersion();
+                }
             });
         });
 
@@ -1408,6 +1780,10 @@
 
         $('btnGetConfig').addEventListener('click', () => sendCommand('CONFIG_GET'));
         $('btnNtfyStatus').addEventListener('click', () => sendCommand('NTFY_STATUS'));
+        $('btnCheckVersion').addEventListener('click', requestDeviceVersion);
+        $('btnRefreshReleases').addEventListener('click', loadReleases);
+        $('releaseSelect').addEventListener('change', selectRelease);
+        $('btnFlashRelease').addEventListener('click', flashSelectedRelease);
         $('messageOrder').addEventListener('change', () => {
             messageNewestFirst = $('messageOrder').value !== 'oldest';
         });

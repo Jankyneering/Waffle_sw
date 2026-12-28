@@ -2322,6 +2322,10 @@ static void serialSendConfig() {
 static void serialHandleCommand(const char *cmd) {
     if (strncmp(cmd, "PING", 4) == 0) {
         serialWrite("PONG\n", 5);
+    } else if (strncmp(cmd, "VERSION", 7) == 0) {
+        char versionBuf[128];
+        int len = snprintf(versionBuf, sizeof(versionBuf), "VERSION:%s\n", CODE_REV);
+        serialWrite(versionBuf, len);
     } else if (strncmp(cmd, "CONFIG_GET", 10) == 0) {
         serialSendConfig();
     } else if (strncmp(cmd, "CONFIG_BEGIN ", 13) == 0) {
