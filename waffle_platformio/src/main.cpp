@@ -1,6 +1,9 @@
 #include <cJSON.h>
 #include <dirent.h>
 #include <driver/gpio.h>
+#ifdef S3MINI
+#include <driver/usb_serial_jtag.h>
+#endif
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_spiffs.h>
@@ -2997,22 +3000,33 @@ static void serialHandleCommand(const char *cmd) {
 }
 
 void vSerialTask(void *pvParameters) {
-    // Use stdin/stdout instead of UART driver.
-    // On S3 Mini: routes through USB-JTAG (native USB port)
-    // On TTGO: routes through UART0 → CP2102 bridge
-    // This works on both boards without hardware-specific code.
+#if defined(S3MINI) && defined(CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG)
+    const bool directUsbRx = usb_serial_jtag_is_driver_installed();
+    if (directUsbRx) {
+        ESP_LOGI(TAG_MAIN, "Serial command interface ready (USB Serial JTAG driver RX)");
+    } else {
+        ESP_LOGE(TAG_MAIN, "USB Serial JTAG driver unavailable; using stdin fallback");
+    }
+#else
+    const bool directUsbRx = false;
+#endif
 
-    // Set stdin to non-blocking mode
-    int flags = fcntl(STDIN_FILENO, F_GETFL, 0);
-    fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK);
-
-    ESP_LOGI(TAG_MAIN, "Serial command interface ready (stdin/stdout)");
+    if (!directUsbRx) {
+        int flags = fcntl(STDIN_FILENO, F_GETFL, 0);
+        fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK);
+        ESP_LOGI(TAG_MAIN, "Serial command interface ready (stdin/stdout)");
+    }
 
     int cmdLen = 0;
     uint8_t rxBuf[64];
 
     for (;;) {
-        int len = read(STDIN_FILENO, rxBuf, sizeof(rxBuf));
+        int len;
+        if (directUsbRx) {
+            len = usb_serial_jtag_read_bytes(rxBuf, sizeof(rxBuf), portMAX_DELAY);
+        } else {
+            len = read(STDIN_FILENO, rxBuf, sizeof(rxBuf));
+        }
         if (len > 0) {
             for (int i = 0; i < len; i++) {
                 char c = (char)rxBuf[i];
@@ -3026,7 +3040,6 @@ void vSerialTask(void *pvParameters) {
                 } else if (cmdLen < SERIAL_CMD_MAX - 1) {
                     cmdBuf[cmdLen++] = c;
                 } else {
-                    // Buffer full — command will be truncated
                     static bool overflowWarned = false;
                     if (!overflowWarned) {
                         ESP_LOGW(TAG_MAIN, "Serial cmd buffer overflow! Command truncated.");
@@ -3035,7 +3048,9 @@ void vSerialTask(void *pvParameters) {
                 }
             }
         }
-        vTaskDelay(pdMS_TO_TICKS(10));
+        if (!directUsbRx) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
     }
 }
 
@@ -3053,8 +3068,12 @@ void app_main() {
 
     // --- Start serial task FIRST so we always have debug connectivity,
     // even if display/radio/SPIFFS init blocks or fails ---
-    xTaskCreate(vSerialTask, "SerialTask", 4096, NULL, SerialTaskPriority, NULL);
-    ESP_LOGI(TAG_MAIN, "Serial task started early");
+    BaseType_t serialTaskResult = xTaskCreate(vSerialTask, "SerialTask", 4096, NULL, SerialTaskPriority, NULL);
+    if (serialTaskResult != pdPASS) {
+        ESP_LOGE(TAG_MAIN, "Failed to create serial task (%d)", (int)serialTaskResult);
+    } else {
+        ESP_LOGI(TAG_MAIN, "Serial task started early");
+    }
 
     esp_vfs_spiffs_register(&spiffsConfig);
     recoverMessageStore();
