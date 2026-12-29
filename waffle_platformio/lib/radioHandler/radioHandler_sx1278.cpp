@@ -13,24 +13,24 @@
  *  - BCH(32,21) error detection with 1-bit correction
  *  - 7-bit ASCII message unpacking across codeword boundaries
  *  - Decoded messages pushed to a FreeRTOS queue
- *
- * The 576-bit POCSAG preamble (~480ms at 1200 baud) provides ample
- * time to re-enter RX between batches.
  */
 
 #include "radioHandler.h"
+#include "pocsagEncoder.h"
 #include "config.h"
 
 #ifdef SX1278
 
 #include <string.h>
 #include <stdlib.h>
+#include <esp_task_wdt.h>
 #include <esp_timer.h>
 #include <freertos/task.h>
 
 // === SX1278 Register Addresses (FSK mode) ===
 #define SX1278_REG_FIFO            0x00
 #define SX1278_REG_OPMODE          0x01
+#define SX1278_REG_PACONFIG        0x09
 #define SX1278_REG_BITRATEMSB      0x02
 #define SX1278_REG_BITRATELSB      0x03
 #define SX1278_REG_FDEVMSB         0x04
@@ -39,6 +39,7 @@
 #define SX1278_REG_FRFMID          0x07
 #define SX1278_REG_FRFLSB          0x08
 #define SX1278_REG_PARAMP          0x0A
+#define SX1278_REG_OCP             0x0B
 #define SX1278_REG_LNA             0x0C
 #define SX1278_REG_RXCONFIG        0x0D
 #define SX1278_REG_RSSICONFIG      0x0E
@@ -58,12 +59,15 @@
 #define SX1278_REG_DIOMAPPING1     0x40
 #define SX1278_REG_DIOMAPPING2     0x41
 #define SX1278_REG_VERSION         0x42
+#define SX1278_REG_PLLHOP          0x44
+#define SX1278_REG_PADAC           0x4D
 
 // === SX1278 RegOpMode bits ===
 #define SX1278_MODE_SLEEP     0x00
 #define SX1278_MODE_STDBY     0x01
 #define SX1278_MODE_FS        0x02
 #define SX1278_MODE_RX        0x05
+#define SX1278_MODE_TX        0x03
 #define SX1278_LONG_RANGE_OFF 0x00
 #define SX1278_LOW_FREQ_ON    0x08
 #define SX1278_OPMODE_FSK_LF  (SX1278_LONG_RANGE_OFF | SX1278_LOW_FREQ_ON)
@@ -81,13 +85,18 @@
 
 // === SX1278 RegPacketConfig2 bits ===
 #define SX1278_PACKET_MODE_FSK   0x40
+#define SX1278_PACKET_MODE_CONTINUOUS 0x00
+#define SX1278_PA_BOOST_10DBM   0xF8
+#define SX1278_OCP_100MA        0x2B
+#define SX1278_PA_DAC_OFF       0x04
+#define SX1278_PLLHOP_FAST      0x80
 
 // === SX1278 RegDioMapping1: DIO0 = PayloadReady (00 in bits 7-6) ===
 #define SX1278_DIO0_PAYLOADREADY  0x00
 
 // === SX1278 RegIrqFlags2 bits ===
 #define SX1278_IRQ2_PAYLOADREADY  0x04
-#define SX1278_IRQ2_FIFOOVERRUN   0x08
+#define SX1278_IRQ2_FIFOOVERRUN   0x10
 
 // === SX1278 RegIrqFlags1 bits ===
 #define SX1278_IRQ1_MODEREADY      0x80
@@ -108,6 +117,8 @@
 
 // Freq deviation register = FDEV / FSTEP = 4500 / 61.035 = 74 = 0x004A
 #define POCSAG_FDEV_REG     74
+#define POCSAG_TX_MIN_FDEV_REG ((600UL * (1UL << 19)) / SX1278_FXOSC)
+#define POCSAG_TX_BIT_DURATION_US (1000000 / POCSAG_BITRATE)
 
 // RX bandwidth: ~15.6 kHz (wide enough for 1200bd + 4.5kHz deviation)
 // RegRxBw = 0x05 (mantissa 16, exponent 5)
@@ -133,18 +144,21 @@ radioHandler::radioHandler(int pin_sck, int pin_miso, int pin_mosi, int pin_cs,
 // Low-level SPI register access (SX1278: 1 addr byte + data)
 // ============================================================
 
-void radioHandler::writeReg(uint8_t addr, uint8_t value) {
-    xSemaphoreTake(_spiMutex, portMAX_DELAY);
-
-    uint8_t buf[2] = {(uint8_t)(addr | 0x80), value}; // bit 7 = write
-
+int radioHandler::writeRegStatus(uint8_t addr, uint8_t value) {
+    uint8_t buf[2] = {(uint8_t)(addr | 0x80), value};
     spi_transaction_t t;
     memset(&t, 0, sizeof(t));
-    t.length    = 16;
+    t.length = 16;
     t.tx_buffer = buf;
-    spi_device_transmit(_spi, &t);
 
+    xSemaphoreTake(_spiMutex, portMAX_DELAY);
+    esp_err_t result = spi_device_transmit(_spi, &t);
     xSemaphoreGive(_spiMutex);
+    return result == ESP_OK ? 0 : -1;
+}
+
+void radioHandler::writeReg(uint8_t addr, uint8_t value) {
+    (void)writeRegStatus(addr, value);
 }
 
 uint8_t radioHandler::readReg(uint8_t addr) {
@@ -230,11 +244,28 @@ int radioHandler::reset() {
     return 0;
 }
 
+int radioHandler::writeFrequencyRaw(uint32_t frf) {
+    uint8_t buffer[4] = {
+        (uint8_t)(SX1278_REG_FRFMSB | 0x80),
+        (uint8_t)(frf >> 16),
+        (uint8_t)(frf >> 8),
+        (uint8_t)frf
+    };
+    spi_transaction_t transaction;
+    memset(&transaction, 0, sizeof(transaction));
+    transaction.length = sizeof(buffer) * 8;
+    transaction.tx_buffer = buffer;
+
+    xSemaphoreTake(_spiMutex, portMAX_DELAY);
+    esp_err_t result = spi_device_transmit(_spi, &transaction);
+    xSemaphoreGive(_spiMutex);
+    return result == ESP_OK ? 0 : -1;
+}
+
 int radioHandler::setFrequency(float mhz) {
     uint32_t frf = (uint32_t)((double)mhz * 1000000.0 / SX1278_FSTEP);
-    writeReg(SX1278_REG_FRFMSB, (uint8_t)(frf >> 16));
-    writeReg(SX1278_REG_FRFMID, (uint8_t)(frf >> 8));
-    writeReg(SX1278_REG_FRFLSB, (uint8_t)(frf));
+    int result = writeFrequencyRaw(frf);
+    if (result != 0) return result;
     _frequency = mhz;
     ESP_LOGI(_tag, "Freq: %.4f MHz (reg=0x%06X)", mhz, frf);
     return 0;
@@ -401,8 +432,10 @@ int radioHandler::begin(float frequencyMHz, const char *tag, esp_log_level_t lev
         return -1;
     }
 
-    configFSK();
-    setFrequency(frequencyMHz);
+    if (configFSK() != 0 || setFrequency(frequencyMHz) != 0) {
+        ESP_LOGE(_tag, "Failed to configure SX1278 frequency");
+        return -1;
+    }
 
     ESP_LOGI(_tag, "FSK readback: bitrate=%02X%02X fdev=%02X%02X frf=%02X%02X%02X",
              readReg(SX1278_REG_BITRATEMSB), readReg(SX1278_REG_BITRATELSB),
@@ -423,19 +456,105 @@ int radioHandler::begin(float frequencyMHz, const char *tag, esp_log_level_t lev
 }
 
 int radioHandler::startRx() {
-    // Restart from standby to clear the FIFO before reception
+    _rxActive = false;
     writeReg(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_STDBY);
     vTaskDelay(pdMS_TO_TICKS(5));
 
-    // Clear IRQ flags
+    _msgActive = false;
+    _msgLen = 0;
+    _bitBuffer = 0;
+    _bitCount = 0;
+    if (_irqSemaphore != nullptr) {
+        while (xSemaphoreTake(_irqSemaphore, 0) == pdTRUE) {}
+    }
     readReg(SX1278_REG_IRQFLAGS1);
     readReg(SX1278_REG_IRQFLAGS2);
+    writeReg(SX1278_REG_PACKETCONFIG2, SX1278_PACKET_MODE_FSK);
+    writeReg(SX1278_REG_FIFOTHRESH, 0x00);
+    writeReg(SX1278_REG_DIOMAPPING1, SX1278_DIO0_PAYLOADREADY);
+    writeReg(SX1278_REG_DIOMAPPING2, 0x00);
+    writeReg(SX1278_REG_FDEVMSB, (uint8_t)(POCSAG_FDEV_REG >> 8));
+    writeReg(SX1278_REG_FDEVLSB, (uint8_t)POCSAG_FDEV_REG);
+    uint32_t baseFrf = (uint32_t)((double)_frequency * 1000000.0 / SX1278_FSTEP);
+    if (writeFrequencyRaw(baseFrf) != 0) return -1;
 
-    // Enter RX mode (FSK, continuous reception)
-    writeReg(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_RX);
-
+    int result = writeRegStatus(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_RX);
+    if (result != 0) return result;
     _rxActive = true;
     ESP_LOGI(_tag, "RX started (opmode=0x%02X)", readReg(SX1278_REG_OPMODE));
+    return 0;
+}
+
+int radioHandler::stopRx() {
+    _rxActive = false;
+    int result = writeRegStatus(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_STDBY);
+    vTaskDelay(pdMS_TO_TICKS(5));
+    if (_irqSemaphore != nullptr) {
+        while (xSemaphoreTake(_irqSemaphore, 0) == pdTRUE) {}
+    }
+    _msgActive = false;
+    _msgLen = 0;
+    _bitBuffer = 0;
+    _bitCount = 0;
+    return result;
+}
+
+int radioHandler::transmitCodeword(uint32_t codeword, uint32_t baseFrf) {
+    for (int bit = 31; bit >= 0; bit--) {
+        int64_t started = esp_timer_get_time();
+        uint32_t frf = (codeword & (1UL << bit)) != 0
+                           ? baseFrf - POCSAG_FDEV_REG
+                           : baseFrf + POCSAG_FDEV_REG;
+        if (writeFrequencyRaw(frf) != 0) return -1;
+        if (writeRegStatus(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_TX) != 0) return -1;
+        while (esp_timer_get_time() - started < POCSAG_TX_BIT_DURATION_US) {}
+    }
+    esp_task_wdt_reset();
+    return 0;
+}
+
+int radioHandler::transmitMessage(uint32_t ric, const char *text, size_t length) {
+    PocsagTxMessage encoded;
+    uint32_t stream[POCSAG_TX_MAX_STREAM_CODEWORDS];
+    if (!pocsagEncodeMessage(ric, text, length, &encoded)) return -1;
+    size_t streamLength = pocsagSerializeMessage(&encoded, stream, POCSAG_TX_MAX_STREAM_CODEWORDS);
+    if (streamLength == 0) return -1;
+
+    const uint32_t baseFrf = (uint32_t)((double)_frequency * 1000000.0 / SX1278_FSTEP);
+    int result = stopRx();
+    writeReg(SX1278_REG_PACONFIG, SX1278_PA_BOOST_10DBM);
+    writeReg(SX1278_REG_OCP, SX1278_OCP_100MA);
+    writeReg(SX1278_REG_PADAC, SX1278_PA_DAC_OFF);
+    writeReg(SX1278_REG_PARAMP, 0x09);
+    writeReg(SX1278_REG_PLLHOP, SX1278_PLLHOP_FAST);
+    writeReg(SX1278_REG_FDEVMSB, 0x00);
+    writeReg(SX1278_REG_FDEVLSB, POCSAG_TX_MIN_FDEV_REG);
+    writeReg(SX1278_REG_PACKETCONFIG1,
+             SX1278_PACKET_FIXED_LEN | SX1278_CRC_OFF | SX1278_ADDR_FILT_OFF);
+    writeReg(SX1278_REG_PACKETCONFIG2, SX1278_PACKET_MODE_CONTINUOUS);
+
+    if (result == 0) {
+        for (size_t i = 0; i < streamLength; i++) {
+            if (transmitCodeword(stream[i], baseFrf) != 0) {
+                result = -1;
+                break;
+            }
+        }
+    }
+
+    if (writeRegStatus(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_STDBY) != 0) result = -1;
+    writeReg(SX1278_REG_PACKETCONFIG2, SX1278_PACKET_MODE_FSK);
+    writeReg(SX1278_REG_FDEVMSB, (uint8_t)(POCSAG_FDEV_REG >> 8));
+    writeReg(SX1278_REG_FDEVLSB, (uint8_t)POCSAG_FDEV_REG);
+    writeReg(SX1278_REG_FIFOTHRESH, 0x00);
+    if (writeFrequencyRaw(baseFrf) != 0) result = -1;
+
+    if (result != 0) {
+        ESP_LOGE(_tag, "POCSAG TX failed for RIC=%lu", (unsigned long)ric);
+        return -1;
+    }
+    ESP_LOGI(_tag, "POCSAG TX complete: RIC=%lu batches=%u codewords=%u",
+             (unsigned long)ric, (unsigned)encoded.batchCount, (unsigned)streamLength);
     return 0;
 }
 

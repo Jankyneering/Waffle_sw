@@ -38,6 +38,7 @@
 
 #include "UIHandler.h"
 #include "radioHandler.h"
+#include "pocsagEncoder.h"
 #include "messageStore.h"
 
 #include "config.h"
@@ -196,12 +197,19 @@ int WIFI_CHECK_INTERVAL_MIN = 5;  // minutes between DAPNET fetch attempts
 char DAPNET_USER[DAPNET_USER_MAX] = "";
 char DAPNET_PASS[DAPNET_PASS_MAX] = "";
 bool NTFY_ENABLED = false;
+bool POCSAG_BRIDGE_ENABLED = false;
 char NTFY_URL[NTFY_URL_MAX] = "https://ntfy.sh";
 char NTFY_USER[NTFY_USER_MAX] = "";
 char NTFY_PASS[NTFY_PASS_MAX] = "";
 char NTFY_TOPIC[NTFY_TOPIC_MAX] = "";
 int NTFY_POLL_INTERVAL_SEC = 30;
 WiFiNetwork wifiNetworks[MAX_WIFI_NETWORKS];
+
+static SemaphoreHandle_t radioOperationMutex = NULL;
+static volatile bool radioReady = false;
+static volatile bool radioRxActive = false;
+static volatile bool radioBridgeActive = false;
+static volatile bool radioTxActive = false;
 
 // WiFi runtime state (for status icon and task coordination)
 typedef enum {
@@ -649,6 +657,117 @@ static double getRadioFrequency() {
     return frequencySupported(mhz) ? mhz : (FREQUENCY + OFFSET);
 }
 
+static int normalizePocsagText(const char *input, char *output, size_t outputSize, bool truncate) {
+    if (input == NULL || output == NULL || outputSize < 2) return -1;
+    size_t outputLength = 0;
+    for (size_t i = 0; input[i] != 0; i++) {
+        unsigned char c = (unsigned char)input[i];
+        if (truncate && c == '\r') {
+            c = '\n';
+            if (input[i + 1] == '\n') i++;
+        }
+        bool valid = (c >= 0x20 && c <= 0x7E) || (truncate && c == '\n');
+        if (!valid) {
+            if (!truncate) return -1;
+            if (c >= 0x80) {
+                while ((input[i + 1] & 0xC0) == 0x80) i++;
+            }
+            c = c >= 0x80 ? '?' : ' ';
+        }
+        if (outputLength >= POCSAG_TX_MAX_TEXT_LENGTH || outputLength + 1 >= outputSize) {
+            if (!truncate) return -1;
+            break;
+        }
+        output[outputLength++] = (char)c;
+    }
+    if (outputLength == 0) return -1;
+    output[outputLength] = 0;
+    return (int)outputLength;
+}
+
+static bool takeRadioOperationMutex(int timeoutMs) {
+    if (radioOperationMutex == NULL) return false;
+    int64_t deadline = esp_timer_get_time() + (int64_t)timeoutMs * 1000;
+    while (true) {
+        if (xSemaphoreTake(radioOperationMutex, pdMS_TO_TICKS(50)) == pdTRUE) return true;
+        esp_task_wdt_reset();
+        if (esp_timer_get_time() >= deadline) return false;
+    }
+}
+
+static void applyPocsagBridgeState() {
+    bool bridgeActive = radioBridgeActive;
+    bool rxActive = radioRxActive;
+#if defined(SX1278)
+    if (radioReady && takeRadioOperationMutex(5000)) {
+        int result = POCSAG_BRIDGE_ENABLED ? sxradio.stopRx() : sxradio.startRx();
+        if (result == 0) {
+            bridgeActive = POCSAG_BRIDGE_ENABLED;
+            rxActive = !POCSAG_BRIDGE_ENABLED;
+        } else {
+            radioReady = false;
+            bridgeActive = false;
+            rxActive = false;
+            ESP_LOGW(TAG_RADIO, "Could not change radio RX state for bridge mode");
+        }
+        xSemaphoreGive(radioOperationMutex);
+    } else if (radioReady) {
+        ESP_LOGW(TAG_RADIO, "Could not apply POCSAG bridge state; radio is busy");
+    }
+#else
+    bridgeActive = false;
+    rxActive = radioReady;
+    if (POCSAG_BRIDGE_ENABLED) {
+        ESP_LOGW(TAG_RADIO, "POCSAG TX is unsupported; RF reception remains enabled");
+    }
+#endif
+    radioBridgeActive = bridgeActive;
+    radioRxActive = rxActive;
+    uiHandler.setPocsagBridge(radioBridgeActive);
+}
+
+static bool transmitPocsagMessage(int ric, const char *text, bool bridge) {
+#if defined(SX1278)
+    char normalized[POCSAG_TX_MAX_TEXT_LENGTH + 1];
+    int length = normalizePocsagText(text, normalized, sizeof(normalized), bridge);
+    if (ric <= 0 || ric > (int)POCSAG_TX_MAX_RIC || length <= 0) return false;
+    if (!radioReady || !takeRadioOperationMutex(15000)) {
+        ESP_LOGW(TAG_RADIO, "POCSAG TX timed out waiting for the radio");
+        return false;
+    }
+    if (!radioReady) {
+        xSemaphoreGive(radioOperationMutex);
+        return false;
+    }
+
+    UBaseType_t previousPriority = uxTaskPriorityGet(NULL);
+    UBaseType_t txPriority = RadioTaskPriority + 1;
+    if (previousPriority > txPriority) txPriority = previousPriority;
+    vTaskPrioritySet(NULL, txPriority);
+    radioTxActive = true;
+    radioRxActive = false;
+    int result = sxradio.transmitMessage((uint32_t)ric, normalized, (size_t)length);
+    int rxResult = 0;
+    if (!POCSAG_BRIDGE_ENABLED) {
+        rxResult = sxradio.startRx();
+        radioRxActive = rxResult == 0;
+        if (rxResult != 0) radioReady = false;
+    }
+    radioBridgeActive = POCSAG_BRIDGE_ENABLED && radioReady;
+    radioTxActive = false;
+    uiHandler.setPocsagBridge(radioBridgeActive);
+    xSemaphoreGive(radioOperationMutex);
+    vTaskPrioritySet(NULL, previousPriority);
+    return result == 0 && rxResult == 0;
+#else
+    (void)ric;
+    (void)text;
+    (void)bridge;
+    ESP_LOGW(TAG_RADIO, "POCSAG TX is available only with the SX1278 driver");
+    return false;
+#endif
+}
+
 static void applyLogLevels() {
     esp_log_level_set("*", systemLoggerEnabled ? ESP_LOG_INFO : ESP_LOG_NONE);
     for (int i = 0; i < LOGGER_COUNT; i++) {
@@ -699,6 +818,13 @@ static void parseRadioConfig(cJSON *root) {
     cJSON *offset = cJSON_GetObjectItem(root, "OFFSET");
     if (offset != NULL && cJSON_IsNumber(offset)) {
         OFFSET_MHZ = sanitizeFrequencyOffset(offset->valuedouble);
+    }
+}
+
+static void parsePocsagConfig(cJSON *root) {
+    cJSON *bridge = cJSON_GetObjectItem(root, "POCSAG_BRIDGE_ENABLED");
+    if (bridge != NULL && cJSON_IsBool(bridge)) {
+        POCSAG_BRIDGE_ENABLED = cJSON_IsTrue(bridge);
     }
 }
 
@@ -883,6 +1009,7 @@ void readConfig() {
     DAPNET_USER[0] = 0;
     DAPNET_PASS[0] = 0;
     NTFY_ENABLED = false;
+    POCSAG_BRIDGE_ENABLED = false;
     snprintf(NTFY_URL, sizeof(NTFY_URL), "https://ntfy.sh");
     NTFY_USER[0] = 0;
     NTFY_PASS[0] = 0;
@@ -948,6 +1075,7 @@ void readConfig() {
     parseTimeSourceConfig(root);
 
     parseRadioConfig(root);
+    parsePocsagConfig(root);
     parseMessageConfig(root);
     parseDisplayConfig(root);
     parseLoggerConfig(root);
@@ -2140,6 +2268,13 @@ static int processNtfyResponse(char *buffer) {
                     ntfyMessageCount++;
                     processed++;
                     ESP_LOGI(TAG_WIFI, "ntfy RIC %d: %s", msg.ric, matched ? "matched" : "ignored");
+                    if (radioBridgeActive) {
+                        if (transmitPocsagMessage(msg.ric, msg.text, true)) {
+                            ESP_LOGI(TAG_WIFI, "ntfy RIC %d: transmitted by POCSAG bridge", msg.ric);
+                        } else {
+                            ESP_LOGW(TAG_WIFI, "ntfy RIC %d: POCSAG bridge transmission failed", msg.ric);
+                        }
+                    }
                 } else if (status != NTFY_PARSE_OK && msg.id[0] != 0) {
                     ESP_LOGW(TAG_WIFI, "Skipping ntfy message %.32s (status %d)", msg.id, status);
                 }
@@ -2785,26 +2920,62 @@ void vRadioTask(void *pvParameters) {
     applyLogLevels();
     sxradio.setVerboseMode(DEBUG_VERBOSE);
 
-    if (sxradio.startRx() != 0) {
-        ESP_LOGE(TAG_RADIO, "Radio startRx failed! Radio task halting.");
+    int startResult = 0;
+#if defined(SX1278)
+    radioReady = true;
+    if (!takeRadioOperationMutex(5000)) {
+        startResult = -1;
+    } else {
+        startResult = POCSAG_BRIDGE_ENABLED ? sxradio.stopRx() : sxradio.startRx();
+        radioBridgeActive = startResult == 0 && POCSAG_BRIDGE_ENABLED;
+        radioRxActive = startResult == 0 && !POCSAG_BRIDGE_ENABLED;
+        xSemaphoreGive(radioOperationMutex);
+    }
+#else
+    startResult = sxradio.startRx();
+    radioReady = startResult == 0;
+    radioRxActive = radioReady;
+    radioBridgeActive = false;
+#endif
+    uiHandler.setPocsagBridge(radioBridgeActive);
+    if (startResult != 0) {
+        radioReady = false;
+        radioRxActive = false;
+        radioBridgeActive = false;
+        ESP_LOGE(TAG_RADIO, "Radio start failed! Radio task halting.");
         if (wdtSubscribed) esp_task_wdt_delete(NULL);
         vTaskDelete(NULL);
         return;
     }
 
-    ESP_LOGI(TAG_RADIO, "Radio receiving...");
+    if (radioBridgeActive) {
+        ESP_LOGI(TAG_RADIO, "POCSAG bridge mode: RF reception disabled");
+    } else if (radioRxActive) {
+        ESP_LOGI(TAG_RADIO, "Radio receiving...");
+    }
+    char radioMessage[256];
 
     for (;;) {
         esp_task_wdt_reset();
-
-        int avail = sxradio.available();
-        if (avail > 0) {
-            int addr = 0;
-            int len  = sxradio.readMessage((uint8_t *)message, sizeof(message) - 1, &addr);
-            if (len > 0) {
-                message[len] = 0;
-                processIncomingMessage(addr, sxradio.getRSSI(), message);
+        int addr = 0;
+        int rssi = -1;
+        int len = -1;
+        if (radioRxActive) {
+            bool locked = radioOperationMutex == NULL;
+            if (radioOperationMutex != NULL) {
+                locked = xSemaphoreTake(radioOperationMutex, 0) == pdTRUE;
             }
+            if (locked) {
+                if (radioRxActive && sxradio.available() > 0) {
+                    len = sxradio.readMessage((uint8_t *)radioMessage, sizeof(radioMessage) - 1, &addr);
+                    rssi = sxradio.getRSSI();
+                }
+                if (radioOperationMutex != NULL) xSemaphoreGive(radioOperationMutex);
+            }
+        }
+        if (len > 0) {
+            radioMessage[len] = 0;
+            processIncomingMessage(addr, rssi, radioMessage);
         }
 
         vTaskDelay(pdMS_TO_TICKS(20));
@@ -3038,6 +3209,7 @@ static bool saveConfig() {
     cJSON_AddNumberToObject(root, "DISPLAY_SLEEP_TIME", DISPLAY_SLEEP_TIME);
     cJSON_AddNumberToObject(root, "FREQUENCY", FREQUENCY_MHZ);
     cJSON_AddNumberToObject(root, "OFFSET", OFFSET_MHZ);
+    cJSON_AddBoolToObject(root, "POCSAG_BRIDGE_ENABLED", POCSAG_BRIDGE_ENABLED);
     addLoggerConfig(root);
 
     cJSON *addrs = cJSON_CreateArray();
@@ -3123,6 +3295,7 @@ static void serialSendConfig() {
     cJSON_AddNumberToObject(root, "DISPLAY_SLEEP_TIME", DISPLAY_SLEEP_TIME);
     cJSON_AddNumberToObject(root, "FREQUENCY", FREQUENCY_MHZ);
     cJSON_AddNumberToObject(root, "OFFSET", OFFSET_MHZ);
+    cJSON_AddBoolToObject(root, "POCSAG_BRIDGE_ENABLED", POCSAG_BRIDGE_ENABLED);
     addLoggerConfig(root);
     addCustomRingtoneLibrary(root, customRingtones);
 
@@ -3292,6 +3465,31 @@ static void serialHandleCommand(const char *cmd) {
         char versionBuf[128];
         int len = snprintf(versionBuf, sizeof(versionBuf), "VERSION:%s\n", CODE_REV);
         serialWrite(versionBuf, len);
+    } else if (strncmp(cmd, "POCSAG_TX ", 10) == 0) {
+        const char *value = cmd + 10;
+        char *end = NULL;
+        errno = 0;
+        unsigned long ric = strtoul(value, &end, 10);
+        char normalized[POCSAG_TX_MAX_TEXT_LENGTH + 1];
+        int length = end != NULL && *end == ' ' ? normalizePocsagText(end + 1, normalized, sizeof(normalized), false) : -1;
+        if (errno == ERANGE || end == value || end == NULL || *end != ' ' ||
+            ric == 0 || ric > POCSAG_TX_MAX_RIC || length <= 0) {
+            serialWrite("ERR:POCSAG_TX expects a RIC and 1..80 printable ASCII characters\n",
+                        sizeof("ERR:POCSAG_TX expects a RIC and 1..80 printable ASCII characters\n") - 1);
+            return;
+        }
+        if (transmitPocsagMessage((int)ric, normalized, false)) {
+            serialWrite("OK:POCSAG_TX\n", sizeof("OK:POCSAG_TX\n") - 1);
+        } else {
+            serialWrite("ERR:POCSAG_TX failed\n", sizeof("ERR:POCSAG_TX failed\n") - 1);
+        }
+    } else if (strcmp(cmd, "POCSAG_STATUS") == 0) {
+        char statusBuf[160];
+        int len = snprintf(statusBuf, sizeof(statusBuf),
+            "POCSAG_STATUS:bridge=%d,ready=%d,tx=%d,rx=%d\n",
+            radioBridgeActive ? 1 : 0, radioReady ? 1 : 0,
+            radioTxActive ? 1 : 0, radioRxActive ? 1 : 0);
+        serialWrite(statusBuf, len);
     } else if (strncmp(cmd, "SET_TIME ", 9) == 0) {
         const char *value = cmd + 9;
         char *end = NULL;
@@ -3403,6 +3601,7 @@ static void serialHandleCommand(const char *cmd) {
         }
         parseTimeSourceConfig(root);
         parseRadioConfig(root);
+        parsePocsagConfig(root);
         parseMessageConfig(root);
         parseDisplayConfig(root);
         parseLoggerConfig(root);
@@ -3467,6 +3666,7 @@ static void serialHandleCommand(const char *cmd) {
             serialWrite("ERR:Config save failed\n", sizeof("ERR:Config save failed\n") - 1);
             return;
         }
+        applyPocsagBridgeState();
         uiHandler.setMsgNewestFirst(MSG_NEWEST_FIRST);
         uiHandler.setDebugVerbose(DEBUG_VERBOSE);
         uiHandler.setBacklightSleepTime(BACKLIGHT_SLEEP_TIME);
@@ -3502,6 +3702,11 @@ static void serialHandleCommand(const char *cmd) {
         cJSON *ntfyEnabled = cJSON_GetObjectItem(root, "ntfyEnabled");
         if (ntfyEnabled != NULL && cJSON_IsBool(ntfyEnabled)) {
             NTFY_ENABLED = cJSON_IsTrue(ntfyEnabled);
+        }
+        cJSON *pocsagBridge = cJSON_GetObjectItem(root, "pocsagBridge");
+        if (pocsagBridge == NULL) pocsagBridge = cJSON_GetObjectItem(root, "POCSAG_BRIDGE_ENABLED");
+        if (pocsagBridge != NULL && cJSON_IsBool(pocsagBridge)) {
+            POCSAG_BRIDGE_ENABLED = cJSON_IsTrue(pocsagBridge);
         }
         cJSON *ntfyUrl = cJSON_GetObjectItem(root, "ntfyUrl");
         if (ntfyUrl != NULL && cJSON_IsString(ntfyUrl)) {
@@ -3575,6 +3780,7 @@ static void serialHandleCommand(const char *cmd) {
             serialWrite("ERR:Config save failed\n", sizeof("ERR:Config save failed\n") - 1);
             return;
         }
+        applyPocsagBridgeState();
         if (wifiEventGroup != NULL) {
             xEventGroupSetBits(wifiEventGroup, WIFI_CONFIG_BIT);
         }
@@ -3635,6 +3841,7 @@ static void serialHandleCommand(const char *cmd) {
         }
         parseTimeSourceConfig(root);
         parseRadioConfig(root);
+        parsePocsagConfig(root);
         parseMessageConfig(root);
         parseDisplayConfig(root);
         parseLoggerConfig(root);
@@ -3690,6 +3897,7 @@ static void serialHandleCommand(const char *cmd) {
             serialWrite("ERR:Config save failed\n", sizeof("ERR:Config save failed\n") - 1);
             return;
         }
+        applyPocsagBridgeState();
         uiHandler.setMsgNewestFirst(MSG_NEWEST_FIRST);
         uiHandler.setDebugVerbose(DEBUG_VERBOSE);
         uiHandler.setBacklightSleepTime(BACKLIGHT_SLEEP_TIME);
@@ -3960,6 +4168,10 @@ void vSerialTask(void *pvParameters) {
 void app_main() {
     // Create serial mutex before any task can write to stdout
     serialMutex = xSemaphoreCreateMutex();
+    radioOperationMutex = xSemaphoreCreateMutex();
+    if (radioOperationMutex == NULL) {
+        ESP_LOGE(TAG_MAIN, "Failed to create radio operation mutex");
+    }
     messageStoreMutex = xSemaphoreCreateRecursiveMutex();
     if (messageStoreMutex == NULL) {
         ESP_LOGE(TAG_MAIN, "Failed to create incoming message mutex");
@@ -3993,6 +4205,7 @@ void app_main() {
     esp_vfs_spiffs_register(&spiffsConfig);
     recoverMessageStore();
     readConfig();
+    applyPocsagBridgeState();
     applyTimezone();
     dumpMessages();
 

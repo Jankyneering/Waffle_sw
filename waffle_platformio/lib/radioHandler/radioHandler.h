@@ -75,6 +75,11 @@ public:
     // Enter continuous RX mode.
     int startRx();
 
+#if defined(SX1278)
+    int stopRx();
+    int transmitMessage(uint32_t ric, const char *text, size_t length);
+#endif
+
     // Poll radio hardware and process any pending data.
     // Returns number of decoded messages waiting.
     int available();
@@ -175,6 +180,7 @@ private:
 
 #else
     // --- SX1278 packet mode: direct register access ---
+    int writeRegStatus(uint8_t addr, uint8_t value);
     void writeReg(uint8_t addr, uint8_t value);
     uint8_t readReg(uint8_t addr);
     void writeRegs(uint8_t addr, const uint8_t *data, size_t len);
@@ -182,6 +188,8 @@ private:
     void readFifo(uint8_t *data, size_t len);
     int configFSK();
     int setSyncWord(uint32_t syncWord);
+    int writeFrequencyRaw(uint32_t frf);
+    int transmitCodeword(uint32_t codeword, uint32_t baseFrf);
     static void IRAM_ATTR dio0IsrHandler(void *arg);
 #endif
 

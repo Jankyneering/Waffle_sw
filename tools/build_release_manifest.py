@@ -2,19 +2,28 @@ import argparse
 import csv
 import hashlib
 import json
+import math
 import re
 import shutil
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ENVIRONMENT = "lolin-s3-mini-sx1278-debug"
-SDKCONFIG = ROOT / "waffle_platformio" / f"sdkconfig.{ENVIRONMENT}"
+DEFAULT_ENVIRONMENT = "lolin-s3-mini-sx1278-debug"
+ENVIRONMENTS = (DEFAULT_ENVIRONMENT, "lolin-s3-mini-sx1278-release")
+CHANNELS = ("alpha", "nightly", "release")
 PARTITIONS = ROOT / "waffle_platformio" / "partitions.csv"
+DATA_DIR = ROOT / "waffle_platformio" / "data"
 FLASH_SIZE = 4 * 1024 * 1024
 EXPECTED_FLASH = {
     "CONFIG_ESPTOOLPY_FLASHMODE": "dio",
     "CONFIG_ESPTOOLPY_FLASHFREQ": "80m",
     "CONFIG_ESPTOOLPY_FLASHSIZE": "4MB",
+}
+VERSION_PATTERNS = {
+    "alpha": r"alpha-(?:\d{8}-\d{6}|[A-Za-z0-9][A-Za-z0-9_.-]*-\d{8}-\d{6})",
+    "nightly": r"(?:nightly|rc)-\d{8}-\d{6}",
+    "release": r"v\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?",
 }
 
 
@@ -24,6 +33,8 @@ def parse_args():
     parser.add_argument("--built-at", required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--repository", required=True)
+    parser.add_argument("--environment", choices=ENVIRONMENTS, default=DEFAULT_ENVIRONMENT)
+    parser.add_argument("--channel", choices=CHANNELS, default="alpha")
     parser.add_argument("--firmware", type=Path)
     parser.add_argument("--build-dir", type=Path)
     parser.add_argument("--output-dir", type=Path, default=ROOT / "release")
@@ -38,17 +49,17 @@ def partition_rows():
                 yield cells
 
 
-def sdk_value(text, key):
+def sdk_value(text, key, config_path):
     match = re.search(rf'^{re.escape(key)}="([^"]+)"$', text, re.MULTILINE)
     if not match:
-        raise ValueError(f"Missing {key} in {SDKCONFIG}")
+        raise ValueError(f"Missing {key} in {config_path}")
     return match.group(1)
 
 
-def sdk_raw_value(text, key):
+def sdk_raw_value(text, key, config_path):
     match = re.search(rf"^{re.escape(key)}=(\S+)$", text, re.MULTILINE)
     if not match:
-        raise ValueError(f"Missing {key} in {SDKCONFIG}")
+        raise ValueError(f"Missing {key} in {config_path}")
     return match.group(1)
 
 
@@ -60,15 +71,88 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def validate_factory_defaults(data_dir=DATA_DIR):
+    data_dir = Path(data_dir)
+    expected_files = {"config.json", "messages.csv", "ringtones.json"}
+    actual_files = {path.name for path in data_dir.iterdir()}
+    if actual_files != expected_files or any(not (data_dir / name).is_file() for name in actual_files):
+        raise ValueError("Factory data must contain only config.json, messages.csv, and ringtones.json")
+
+    config = json.loads((data_dir / "config.json").read_text())
+    ringtones = json.loads((data_dir / "ringtones.json").read_text())
+    errors = []
+
+    def require(condition, message):
+        if not condition:
+            errors.append(message)
+
+    require(config.get("PAGER_NAME") == "Waffle", "PAGER_NAME must be Waffle")
+    require(config.get("CALLSIGN") in ("", "N0CALL"), "CALLSIGN must be blank or N0CALL")
+    require(config.get("XTIME_ADDRESS") in (-1, 208), "XTIME_ADDRESS must be blank or 208")
+    for key in ("FREQUENCY", "OFFSET"):
+        value = config.get(key)
+        require(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value),
+                f"{key} must be a finite number")
+    for key in ("WIFI_ENABLED", "NTFY_ENABLED", "POCSAG_BRIDGE_ENABLED"):
+        require(config.get(key) is False, f"{key} must be false")
+    for key in ("DAPNET_USER", "DAPNET_PASS", "NTFY_USER", "NTFY_PASS", "NTFY_TOPIC"):
+        require(config.get(key) == "", f"{key} must be blank")
+    require(config.get("NTFY_URL") in ("", "https://ntfy.sh"), "NTFY_URL must be blank or the default service")
+
+    addresses = config.get("ADDRESSES")
+    require(isinstance(addresses, list) and len(addresses) == 32, "ADDRESSES must contain 32 slots")
+    if isinstance(addresses, list):
+        for index, slot in enumerate(addresses):
+            if not isinstance(slot, dict):
+                errors.append(f"ADDRESSES[{index}] must be an object")
+                continue
+            require(slot.get("a") == -1, f"ADDRESSES[{index}].a must be -1")
+            require(slot.get("c") == "", f"ADDRESSES[{index}].c must be blank")
+            for key in ("en", "no", "vi", "bu", "fl", "pr", "rt", "vb"):
+                require(slot.get(key) == 0, f"ADDRESSES[{index}].{key} must be 0")
+
+    networks = config.get("WIFI_NETWORKS")
+    require(isinstance(networks, list), "WIFI_NETWORKS must be an array")
+    if isinstance(networks, list):
+        for index, network in enumerate(networks):
+            if not isinstance(network, dict):
+                errors.append(f"WIFI_NETWORKS[{index}] must be an object")
+                continue
+            require(network.get("ssid") == "", f"WIFI_NETWORKS[{index}].ssid must be blank")
+            require(network.get("pass") == "", f"WIFI_NETWORKS[{index}].pass must be blank")
+
+    custom = ringtones.get("CUSTOM_RINGTONES")
+    require(isinstance(custom, list) and len(custom) == 10, "CUSTOM_RINGTONES must contain 10 slots")
+    if isinstance(custom, list):
+        for index, ringtone in enumerate(custom):
+            if not isinstance(ringtone, dict):
+                errors.append(f"CUSTOM_RINGTONES[{index}] must be an object")
+                continue
+            require(ringtone.get("name") == "", f"CUSTOM_RINGTONES[{index}].name must be blank")
+            require(ringtone.get("notes") == [], f"CUSTOM_RINGTONES[{index}].notes must be empty")
+
+    require((data_dir / "messages.csv").read_bytes().strip() == b"", "messages.csv must be empty")
+    if errors:
+        raise ValueError("Factory defaults are not release-safe: " + "; ".join(errors))
+
+
 def main():
     args = parse_args()
-    if not re.fullmatch(r"alpha-\d{8}-\d{6}", args.version):
-        raise ValueError("Version must use alpha-YYYYMMDD-HHMMSS format")
+    if not re.fullmatch(VERSION_PATTERNS[args.channel], args.version):
+        raise ValueError(f"Version does not match the {args.channel} channel format")
     if not re.fullmatch(r"[0-9a-fA-F]{40}", args.commit):
         raise ValueError("Commit must be a full git SHA")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repository):
         raise ValueError("Repository must use owner/name format")
+    try:
+        datetime.strptime(args.built_at, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError as error:
+        raise ValueError("Built time must use YYYY-MM-DDTHH:MM:SSZ format") from error
+    if args.channel == "release":
+        validate_factory_defaults()
 
+    environment = args.environment
+    sdkconfig_path = ROOT / "waffle_platformio" / f"sdkconfig.{environment}"
     rows = list(partition_rows())
     apps = [row for row in rows if len(row) >= 5 and row[1] == "app"]
     spiffs = [row for row in rows if len(row) >= 5 and row[0] == "spiffs"]
@@ -104,18 +188,18 @@ def main():
     if spiffs_offset + spiffs_size > FLASH_SIZE:
         raise ValueError("Partitions exceed the Lolin S3 Mini 4MB flash")
 
-    sdkconfig = SDKCONFIG.read_text()
-    flash = {key: sdk_value(sdkconfig, key) for key in EXPECTED_FLASH}
+    sdkconfig = sdkconfig_path.read_text()
+    flash = {key: sdk_value(sdkconfig, key, sdkconfig_path) for key in EXPECTED_FLASH}
     if flash != EXPECTED_FLASH:
         raise ValueError(f"Unsupported flash configuration: {flash}")
-    bootloader_offset = int(sdk_raw_value(sdkconfig, "CONFIG_BOOTLOADER_OFFSET_IN_FLASH"), 0)
-    partition_table_offset = int(sdk_raw_value(sdkconfig, "CONFIG_PARTITION_TABLE_OFFSET"), 0)
+    bootloader_offset = int(sdk_raw_value(sdkconfig, "CONFIG_BOOTLOADER_OFFSET_IN_FLASH", sdkconfig_path), 0)
+    partition_table_offset = int(sdk_raw_value(sdkconfig, "CONFIG_PARTITION_TABLE_OFFSET", sdkconfig_path), 0)
     if bootloader_offset != 0x0 or partition_table_offset != 0x8000:
         raise ValueError("Unsupported bootloader or partition-table offset")
     if not bootloader_offset < partition_table_offset < nvs_offset:
         raise ValueError("Bootloader, partition table, and NVS offsets are inconsistent")
 
-    build_dir = args.build_dir or ROOT / "waffle_platformio" / ".pio" / "build" / ENVIRONMENT
+    build_dir = args.build_dir or ROOT / "waffle_platformio" / ".pio" / "build" / environment
     firmware = args.firmware or build_dir / "firmware.bin"
     if not firmware.is_file():
         raise FileNotFoundError(firmware)
@@ -177,7 +261,7 @@ def main():
     args.output_dir.mkdir(parents=True, exist_ok=True)
     for spec in factory_specs:
         shutil.copy2(spec["path"], args.output_dir / spec["name"])
-    shutil.copy2(SDKCONFIG, args.output_dir / SDKCONFIG.name)
+    shutil.copy2(sdkconfig_path, args.output_dir / sdkconfig_path.name)
     shutil.copy2(PARTITIONS, args.output_dir / "partitions.csv")
 
     download_base = f"https://github.com/{args.repository}/releases/download/{args.version}"
@@ -195,7 +279,8 @@ def main():
     manifest = {
         "name": "Waffle",
         "version": args.version,
-        "environment": ENVIRONMENT,
+        "channel": args.channel,
+        "environment": environment,
         "chipFamily": "ESP32-S3",
         "commit": args.commit.lower(),
         "builtAt": args.built_at,
@@ -213,9 +298,19 @@ def main():
     }
     manifest_path = args.output_dir / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+    channel_titles = {
+        "alpha": "Alpha pre-release",
+        "nightly": "Nightly/RC pre-release",
+        "release": "Stable release",
+    }
+    channel_warnings = {
+        "alpha": "Alpha builds may be unstable.",
+        "nightly": "Nightly/RC builds may be unstable.",
+        "release": "This is a stable release.",
+    }
     notes = f"""# Waffle {args.version}
 
-Nightly alpha pre-release for `{ENVIRONMENT}`.
+{channel_titles[args.channel]} for `{environment}` on the `{args.channel}` channel.
 
 - Commit: `{args.commit}`
 - Built: `{args.built_at}`
@@ -224,7 +319,7 @@ Nightly alpha pre-release for `{ENVIRONMENT}`.
 
 The normal WebUI update writes only the app partition at `0x10000` with `eraseAll: false`; SPIFFS configuration and messages are preserved.
 
-Factory recovery erases the entire chip and writes `bootloader.bin`, `partitions.bin`, `ota_data_initial.bin`, `firmware.bin`, and `spiffs.bin`. The default SPIFFS image is built from `waffle_platformio/data`. Factory recovery and full erase permanently remove configuration, messages, and NVS data. Alpha builds may be unstable.
+Factory recovery erases the entire chip and writes `bootloader.bin`, `partitions.bin`, `ota_data_initial.bin`, `firmware.bin`, and `spiffs.bin`. The default SPIFFS image is built from `waffle_platformio/data`. Stable packaging rejects populated RIC slots, personal callsigns, messages, credentials, and custom ringtones; `N0CALL` and time RIC `208` are allowed factory defaults. Factory recovery and full erase permanently remove configuration, messages, and NVS data. {channel_warnings[args.channel]}
 
 If GitHub binary downloads are blocked by browser CORS, download the release assets with the browser links and select them under **Local update files** in the WebUI.
 """

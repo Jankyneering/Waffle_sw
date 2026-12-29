@@ -132,6 +132,7 @@ public:
     void setWifiEnabled(bool enabled);
     bool getWifiEnabled();
     void setWifiRSSI(int rssi);
+    void setPocsagBridge(bool enabled);
 
     // Callsign editing result
     const char *getEditedCallsign();
@@ -238,6 +239,7 @@ private:
     // WiFi state
     int _wifiState = 0;       // 0=off, 1=scanning, 2=connecting, 3=fetching, 4=error, 5=ntfy
     bool _wifiEnabled = false;
+    bool _pocsagBridge = false;
 
     // Callsign editor
     char _editCallsign[UI_CALLSIGN_MAX];
