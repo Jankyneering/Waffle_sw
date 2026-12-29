@@ -65,7 +65,7 @@
 #define SX1278_MODE_SLEEP     0x00
 #define SX1278_MODE_STDBY     0x01
 #define SX1278_MODE_FS        0x02
-#define SX1278_MODE_RX        0x04 // FSK RX (LoRa RX continuous is 0x05)
+#define SX1278_MODE_RX        0x05 // FSK receive mode (0x04 is FSRx)
 #define SX1278_MODE_TX        0x03
 #define SX1278_LONG_RANGE_OFF 0x00
 #define SX1278_LOW_FREQ_ON    0x08
@@ -87,9 +87,8 @@
 #define SX1278_PACKET_MODE_CONTINUOUS 0x00
 #define SX1278_PA_BOOST_10DBM   0xF8
 #define SX1278_OCP_100MA        0x2B
-#define SX1278_PA_DAC_OFF       0x04
-#define SX1278_PA_DAC_KEEP      0xF8 // Preserve reserved/default upper bits (reset value 0x84)
-#define SX1278_PLLHOP_FAST      0x80
+#define SX1278_PA_DAC_NORMAL    0x84 // Default upper bits with high-power DAC disabled
+#define SX1278_PLLHOP_FAST      0xAD // FastHopOn with the reserved reset value 0x2D preserved
 
 // === SX1278 RegDioMapping1: DIO0 = PayloadReady (00 in bits 7-6) ===
 #define SX1278_DIO0_PAYLOADREADY  0x00
@@ -683,17 +682,33 @@ int radioHandler::configureTxPa() {
     int result = 0;
     if (writeRegStatus(SX1278_REG_PACONFIG, SX1278_PA_BOOST_10DBM) != 0) result = -1;
     if (writeRegStatus(SX1278_REG_OCP, SX1278_OCP_100MA) != 0) result = -1;
-    // RegPaDac reset value is 0x84. Preserve its upper bits; writing 0x04
-    // directly also clears bit 7 and can disable the RA-02 PA_BOOST output.
-    uint8_t paDac = 0;
-    if (readRegStatus(SX1278_REG_PADAC, &paDac) != 0) {
+    // Restore the complete reset value, not just the low power-mode bits.
+    // A previous 0x04 write leaves bit 7 cleared until the radio is reset.
+    if (writeRegStatus(SX1278_REG_PADAC, SX1278_PA_DAC_NORMAL) != 0) {
         result = -1;
-    } else if (writeRegStatus(SX1278_REG_PADAC,
-                              (paDac & SX1278_PA_DAC_KEEP) | SX1278_PA_DAC_OFF) != 0) {
-        result = -1;
+    } else {
+        uint8_t paDac = 0;
+        if (readRegStatus(SX1278_REG_PADAC, &paDac) != 0) {
+            result = -1;
+        } else if (paDac != SX1278_PA_DAC_NORMAL) {
+            ESP_LOGW(_tag, "PA_DAC readback 0x%02X, expected 0x%02X",
+                     (unsigned)paDac, (unsigned)SX1278_PA_DAC_NORMAL);
+            result = -1;
+        }
     }
     if (writeRegStatus(SX1278_REG_PARAMP, 0x09) != 0) result = -1;
-    if (writeRegStatus(SX1278_REG_PLLHOP, SX1278_PLLHOP_FAST) != 0) result = -1;
+    if (writeRegStatus(SX1278_REG_PLLHOP, SX1278_PLLHOP_FAST) != 0) {
+        result = -1;
+    } else {
+        uint8_t pllHop = 0;
+        if (readRegStatus(SX1278_REG_PLLHOP, &pllHop) != 0) {
+            result = -1;
+        } else if (pllHop != SX1278_PLLHOP_FAST) {
+            ESP_LOGW(_tag, "PLL_HOP readback 0x%02X, expected 0x%02X",
+                     (unsigned)pllHop, (unsigned)SX1278_PLLHOP_FAST);
+            result = -1;
+        }
+    }
     return result;
 }
 
@@ -856,10 +871,11 @@ int radioHandler::transmitCarrier(uint32_t durationMs) {
 
     if (result == 0) {
         ESP_LOGI(_tag,
-                 "CW TX active for %lu ms: freq=%.4f MHz opmode=0x%02X pa=0x%02X padac=0x%02X ocp=0x%02X frf=0x%02X%02X%02X fdev=0x%02X%02X",
+                 "CW TX active for %lu ms: freq=%.4f MHz opmode=0x%02X pa=0x%02X padac=0x%02X ocp=0x%02X pllhop=0x%02X frf=0x%02X%02X%02X fdev=0x%02X%02X",
                  (unsigned long)durationMs, _frequency,
                  readReg(SX1278_REG_OPMODE), readReg(SX1278_REG_PACONFIG),
                  readReg(SX1278_REG_PADAC), readReg(SX1278_REG_OCP),
+                 readReg(SX1278_REG_PLLHOP),
                  readReg(SX1278_REG_FRFMSB), readReg(SX1278_REG_FRFMID),
                  readReg(SX1278_REG_FRFLSB), readReg(SX1278_REG_FDEVMSB),
                  readReg(SX1278_REG_FDEVLSB));

@@ -14,6 +14,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 RADIO = ROOT / "waffle_platformio/lib/radioHandler/radioHandler_sx1278.cpp"
 MAIN = ROOT / "waffle_platformio/src/main.cpp"
+WEBUI = ROOT / "tools/webserial_config.html"
 WORKFLOW = ROOT / ".github/workflows/build-release.yml"
 
 spec = importlib.util.spec_from_file_location(
@@ -190,6 +191,24 @@ class ReleaseToolTests(unittest.TestCase):
         self.assertGreater(checked, 0)
 
 
+class WebUiTests(unittest.TestCase):
+    def test_custom_command_form_uses_existing_serial_guard(self):
+        html = WEBUI.read_text()
+        for element_id in ("customCommandForm", "customCommand"):
+            self.assertEqual(html.count(f'id="{element_id}"'), 1)
+        self.assertLess(html.index('id="customCommandForm"'), html.index('id="log"'))
+        self.assertIn('maxlength="4095"', html)
+        self.assertIn('placeholder="Custom command, e.g. POCSAG_CW 5"', html)
+
+        handler = html[html.index("$('customCommandForm').addEventListener"):]
+        self.assertIn("event.preventDefault()", handler)
+        self.assertIn("input.value.trim()", handler)
+        self.assertIn("new TextEncoder().encode(command).length", handler)
+        self.assertIn("byteLength > SERIAL_CMD_MAX_BYTES", handler)
+        self.assertIn("await sendCommand(command)", handler)
+        self.assertIn("input.value = ''", handler)
+
+
 class SourceInvariantTests(unittest.TestCase):
     def test_tx_holds_shared_bus_and_checks_register_writes(self):
         source = function_source(RADIO, "int radioHandler::transmitMessage", "int radioHandler::transmitCarrier")
@@ -265,7 +284,7 @@ class SourceInvariantTests(unittest.TestCase):
 
     def test_mode_transitions_use_hardware_ready(self):
         radio = RADIO.read_text()
-        self.assertIn("#define SX1278_MODE_RX        0x04", radio)
+        self.assertIn("#define SX1278_MODE_RX        0x05", radio)
         wait = function_source(RADIO, "int radioHandler::waitForMode", "int radioHandler::enterStandby")
         self.assertIn("SX1278_MODE_READY_TIMEOUT_US", wait)
         self.assertIn("readRegStatus(SX1278_REG_OPMODE", wait)
@@ -281,11 +300,19 @@ class SourceInvariantTests(unittest.TestCase):
         self.assertNotIn("writeReg(", source)
         self.assertGreaterEqual(source.count("writeRegStatus("), 7)
 
-    def test_carrier_diagnostic_and_pa_dac_preservation(self):
+    def test_carrier_diagnostic_and_pa_dac_normal_mode(self):
+        radio = RADIO.read_text()
+        self.assertIn("#define SX1278_PA_DAC_NORMAL    0x84", radio)
+        self.assertIn("#define SX1278_PLLHOP_FAST      0xAD", radio)
         pa = function_source(RADIO, "int radioHandler::configureTxPa", "int radioHandler::transmitMessage")
+        self.assertIn("writeRegStatus(SX1278_REG_PADAC, SX1278_PA_DAC_NORMAL)", pa)
         self.assertIn("readRegStatus(SX1278_REG_PADAC, &paDac)", pa)
-        self.assertIn("(paDac & SX1278_PA_DAC_KEEP) | SX1278_PA_DAC_OFF", pa)
-        self.assertNotIn("writeRegStatus(SX1278_REG_PADAC, SX1278_PA_DAC_OFF)", pa)
+        self.assertIn("paDac != SX1278_PA_DAC_NORMAL", pa)
+        self.assertNotIn("SX1278_PA_DAC_KEEP", pa)
+        self.assertNotIn("SX1278_PA_DAC_OFF", pa)
+        self.assertIn("writeRegStatus(SX1278_REG_PLLHOP, SX1278_PLLHOP_FAST)", pa)
+        self.assertIn("readRegStatus(SX1278_REG_PLLHOP, &pllHop)", pa)
+        self.assertIn("pllHop != SX1278_PLLHOP_FAST", pa)
 
         carrier = function_source(RADIO, "int radioHandler::transmitCarrier", "// IRQ handler")
         self.assertIn("configureTxPa()", carrier)
@@ -293,6 +320,7 @@ class SourceInvariantTests(unittest.TestCase):
         self.assertIn("enterStandby()", carrier)
         self.assertLess(carrier.index("spi_device_acquire_bus"), carrier.index("spi_device_release_bus"))
         self.assertIn("CW TX active for %lu ms", carrier)
+        self.assertIn("pllhop=0x%02X", carrier)
 
         wrapper = function_source(MAIN, "static bool transmitPocsagCarrier", "static void applyLogLevels")
         self.assertIn("sxradio.transmitCarrier(durationMs)", wrapper)

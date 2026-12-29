@@ -941,6 +941,15 @@
                     <div style="color:#666;font-size:0.75em;margin-bottom:6px;">
                         Manual Capture Screen commands and errors remain visible. This browser preference does not change device logging.
                     </div>
+                    <form id="customCommandForm" style="display:flex;gap:8px;margin:10px 0 6px;">
+                        <input type="text" id="customCommand" placeholder="Custom command, e.g. POCSAG_CW 5"
+                               autocomplete="off" spellcheck="false" maxlength="4095"
+                               style="flex:1;min-width:0;font-family:monospace;" aria-label="Custom serial command">
+                        <button type="submit" class="primary">Send</button>
+                    </form>
+                    <div style="color:#666;font-size:0.75em;margin-bottom:8px;">
+                        Enter one command without a newline. Leading/trailing whitespace is removed; destructive commands are not confirmed automatically.
+                    </div>
                     <div id="log"></div>
                     <div style="color:#666; font-size:0.75em; margin-top:6px;">Log persists across disconnects and page reloads (saved in browser).</div>
                 </div>
@@ -3617,6 +3626,27 @@
         $('btnNtfyStatus').addEventListener('click', () => sendCommand('NTFY_STATUS'));
         $('btnPocsagTx').addEventListener('click', transmitManualPocsag);
         $('btnPocsagStatus').addEventListener('click', () => sendCommand('POCSAG_STATUS'));
+        $('customCommandForm').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const input = $('customCommand');
+            const command = input.value.trim();
+            if (!command) {
+                showStatus('Enter a custom command first', true);
+                return;
+            }
+            const byteLength = new TextEncoder().encode(command).length;
+            if (byteLength > SERIAL_CMD_MAX_BYTES) {
+                showStatus(`Command is ${byteLength} bytes; maximum is ${SERIAL_CMD_MAX_BYTES}`, true);
+                return;
+            }
+            const sent = await sendCommand(command);
+            if (sent) {
+                input.value = '';
+                showStatus('Custom command sent', false);
+            } else {
+                showStatus('Could not send the custom command', true);
+            }
+        });
         $('btnPocsagWriteConfig').addEventListener('click', writeConfigToDevice);
         $('pocsagTxText').addEventListener('input', updatePocsagTxCharCount);
         $('pocsagBridgeEnabled').addEventListener('change', updatePocsagBridgeStatus);
