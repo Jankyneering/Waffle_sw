@@ -183,7 +183,6 @@ int UIHandler::splashScreen() {
 #endif
 
     u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
-    u8g2_DrawStr(&u8g2, 0, 64, _code_rev);
     u8g2_DrawStr(&u8g2, 72, 12, "Waffle");
     u8g2_DrawStr(&u8g2, 72, 24, "POCSAG");
     u8g2_DrawStr(&u8g2, 72, 40, _callsign);
@@ -211,6 +210,11 @@ int UIHandler::splashScreen() {
     }
 
     u8g2_DrawStr(&u8g2, 72, 52, resetReason);
+
+    // Code revision cenetered at bottom of screen
+    int codeRevWidth = u8g2_GetStrWidth(&u8g2, _code_rev);
+    int codeRevX = (SCREEN_WIDTH - codeRevWidth) / 2;
+    u8g2_DrawStr(&u8g2, codeRevX, 64, _code_rev);
     u8g2_SendBuffer(&u8g2);
     return 0;
 }
