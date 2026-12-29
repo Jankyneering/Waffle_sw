@@ -77,6 +77,12 @@ Buttons and enabled, non-XTIME RIC messages wake the display and reset its inact
 
 The clock appears only on the main idle screen. RF RSSI bars use UHF radio measurements only; network messages use the existing `-1` no-RF sentinel and do not show RF bars or numeric RSSI. The WiFi icon separately shows the connected AP's signal level, sampled with `esp_wifi_sta_get_ap_info()`.
 
+### RIC notification priorities and patterns
+
+Each RIC has a priority from 0 to 5 (5 is highest), a ringtone pattern, and a vibration pattern. A strictly higher-priority notification replaces the current popup or mark-read screen immediately; equal and lower-priority notifications remain pending. The replaced notification is requeued with its original order, and pending notifications retain FIFO order when no popup is active.
+
+Ringtone and vibration patterns 0–4 select single, double, triple, long, and urgent GPIO rhythms. They apply when the corresponding Notify, Buzz, or Vib option is enabled. The WebUI **Notifications** tab edits these per-RIC settings and provides browser previews. MIDI file import and playback are not implemented yet; the current output is a GPIO beep/vibration pattern, not a MIDI synthesizer.
+
 ## Hardware
 
 | Component | Description |
@@ -330,8 +336,8 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
     "SPIFFS": true
   },
   "ADDRESSES": [
-    {"a": 100, "en": 1, "no": 1, "vi": 0, "bu": 1, "fl": 1, "c": "Emergency"},
-    {"a": -1, "en": 0, "no": 0, "vi": 0, "bu": 0, "fl": 0, "c": ""}
+    {"a": 100, "en": 1, "no": 1, "vi": 0, "bu": 1, "fl": 1, "pr": 5, "rt": 4, "vb": 4, "c": "Emergency"},
+    {"a": -1, "en": 0, "no": 0, "vi": 0, "bu": 0, "fl": 0, "pr": 0, "rt": 0, "vb": 0, "c": ""}
   ],
   "WIFI_ENABLED": false,
   "WIFI_CHECK_INTERVAL_MIN": 5,
@@ -364,6 +370,8 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
   - `en` : `1` stores matching messages; `0` ignores them
   - `no` : `1` enables the master notification switch
   - `vi`, `bu`, `fl` : `1` enables vibration, buzzer, and screen-flash notifications respectively
+  - `pr` : Notification priority from 0 to 5; higher values preempt a displayed popup, default 0
+  - `rt`, `vb` : Ringtone and vibration pattern IDs from 0 to 4, default 0; editable in the WebUI Notifications tab
   - `c` : Optional description string (max 31 chars), shown in the web UI message feed
 
 ### ntfy notifications

@@ -60,14 +60,23 @@ static volatile int RSSI        = -180;
 #define NOTIFY_BUZZER  0x02
 #define NOTIFY_FLASH   0x04
 
-#define MESSAGE_NOTIFICATION_QUEUE_LENGTH 8
+#define MESSAGE_NOTIFICATION_SLOTS 8
 typedef struct {
     char text[512];
     int messageIndex;
     uint8_t mask;
+    uint8_t priority;
+    uint8_t ringtone;
+    uint8_t vibration;
+    uint32_t sequence;
 } MessageNotification;
 
-static QueueHandle_t messageNotificationQueue = NULL;
+static SemaphoreHandle_t notificationMutex = NULL;
+static MessageNotification notificationSlots[MESSAGE_NOTIFICATION_SLOTS];
+static bool notificationSlotUsed[MESSAGE_NOTIFICATION_SLOTS];
+static uint32_t notificationSequence = 0;
+static MessageNotification activeNotification;
+static int activePopupPriority = -1;
 static SemaphoreHandle_t messageStoreMutex = NULL;
 
 class MessageStoreLock {
@@ -106,6 +115,9 @@ typedef struct {
     bool notifyVibrate;   // vibrate on new message
     bool notifyBuzzer;    // beep on new message
     bool notifyFlash;     // flash screen on new message
+    uint8_t priority;
+    uint8_t ringtone;
+    uint8_t vibration;
     char comment[RIC_COMMENT_MAX];
 } RicEntry;
 
@@ -219,6 +231,111 @@ static LoggerState loggerStates[LOGGER_COUNT] = {
     {"SPIFFS", TAG_SPIFFS, ESP_LOG_INFO, true},
 };
 static bool systemLoggerEnabled = true;
+
+static bool submitMessageNotification(const MessageNotification *notification) {
+    if (notificationMutex == NULL ||
+        xSemaphoreTake(notificationMutex, portMAX_DELAY) != pdTRUE) {
+        return false;
+    }
+    int freeIndex = -1;
+    for (int i = 0; i < MESSAGE_NOTIFICATION_SLOTS; i++) {
+        if (!notificationSlotUsed[i]) {
+            freeIndex = i;
+            break;
+        }
+    }
+    if (freeIndex < 0) {
+        int lowest = 0;
+        for (int i = 1; i < MESSAGE_NOTIFICATION_SLOTS; i++) {
+            if (notificationSlots[i].priority < notificationSlots[lowest].priority ||
+                (notificationSlots[i].priority == notificationSlots[lowest].priority &&
+                 notificationSlots[i].sequence < notificationSlots[lowest].sequence)) {
+                lowest = i;
+            }
+        }
+        if (notification->priority >= notificationSlots[lowest].priority) freeIndex = lowest;
+    }
+    if (freeIndex >= 0) {
+        MessageNotification stored = *notification;
+        stored.sequence = ++notificationSequence;
+        notificationSlots[freeIndex] = stored;
+        notificationSlotUsed[freeIndex] = true;
+    }
+    xSemaphoreGive(notificationMutex);
+    return freeIndex >= 0;
+}
+
+static bool takeMessageNotification(MessageNotification *notification, int activePriority,
+                                    const MessageNotification *preempted) {
+    if (notificationMutex == NULL ||
+        xSemaphoreTake(notificationMutex, portMAX_DELAY) != pdTRUE) {
+        return false;
+    }
+    int selected = -1;
+    for (int i = 0; i < MESSAGE_NOTIFICATION_SLOTS; i++) {
+        if (!notificationSlotUsed[i]) continue;
+        if (activePriority >= 0 && notificationSlots[i].priority <= activePriority) continue;
+        if (selected < 0) {
+            selected = i;
+        } else if (activePriority >= 0) {
+            if (notificationSlots[i].priority > notificationSlots[selected].priority ||
+                (notificationSlots[i].priority == notificationSlots[selected].priority &&
+                 notificationSlots[i].sequence > notificationSlots[selected].sequence)) {
+                selected = i;
+            }
+        } else if (notificationSlots[i].sequence < notificationSlots[selected].sequence) {
+            selected = i;
+        }
+    }
+    if (selected >= 0) {
+        *notification = notificationSlots[selected];
+        if (preempted != NULL) {
+            notificationSlots[selected] = *preempted;
+        } else {
+            notificationSlotUsed[selected] = false;
+        }
+    }
+    xSemaphoreGive(notificationMutex);
+    return selected >= 0;
+}
+
+typedef struct {
+    uint16_t onMs;
+    uint16_t offMs;
+} NotificationPulse;
+
+static const NotificationPulse ringtonePatterns[5][3] = {
+    {{BUZZER_BEEP_MS, 0}, {0, 0}, {0, 0}},
+    {{100, 80}, {100, 0}, {0, 0}},
+    {{80, 60}, {80, 60}, {80, 0}},
+    {{500, 0}, {0, 0}, {0, 0}},
+    {{80, 60}, {80, 60}, {300, 0}},
+};
+static const uint8_t ringtonePatternLengths[] = {1, 2, 3, 1, 3};
+static const NotificationPulse vibrationPatterns[5][3] = {
+    {{VIBRATOR_PULSE_MS, 0}, {0, 0}, {0, 0}},
+    {{150, 80}, {150, 0}, {0, 0}},
+    {{100, 60}, {100, 60}, {100, 0}},
+    {{600, 0}, {0, 0}, {0, 0}},
+    {{100, 60}, {100, 60}, {350, 0}},
+};
+static const uint8_t vibrationPatternLengths[] = {1, 2, 3, 1, 3};
+
+static void runNotificationPattern(gpio_num_t pin, const NotificationPulse patterns[][3],
+                                   const uint8_t *lengths, uint8_t pattern) {
+    if (pattern > 4) pattern = 0;
+    for (int i = 0; i < lengths[pattern]; i++) {
+        if (patterns[pattern][i].onMs > 0) {
+            gpio_set_level(pin, 1);
+            vTaskDelay(pdMS_TO_TICKS(patterns[pattern][i].onMs));
+        }
+        gpio_set_level(pin, 0);
+        if (patterns[pattern][i].offMs > 0) {
+            vTaskDelay(pdMS_TO_TICKS(patterns[pattern][i].offMs));
+        }
+    }
+    gpio_set_level(pin, 0);
+}
 
 // Forward declarations (functions defined later in file)
 static void serialWrite(const char *data, size_t len);
@@ -351,6 +468,33 @@ static int sanitizeVerboseMode(int mode) {
                : RADIO_VERBOSE_RIC;
 }
 
+static uint8_t sanitizeRicPriority(int priority) {
+    if (priority < 0) return 0;
+    if (priority > 5) return 5;
+    return (uint8_t)priority;
+}
+
+static uint8_t sanitizeNotificationPattern(int pattern) {
+    if (pattern < 0) return 0;
+    if (pattern > 4) return 4;
+    return (uint8_t)pattern;
+}
+
+static void parseRicNotificationConfig(cJSON *root, RicEntry *ric) {
+    cJSON *priority = cJSON_GetObjectItem(root, "pr");
+    cJSON *ringtone = cJSON_GetObjectItem(root, "rt");
+    cJSON *vibration = cJSON_GetObjectItem(root, "vb");
+    ric->priority = priority != NULL && cJSON_IsNumber(priority)
+                        ? sanitizeRicPriority(priority->valueint)
+                        : 0;
+    ric->ringtone = ringtone != NULL && cJSON_IsNumber(ringtone)
+                        ? sanitizeNotificationPattern(ringtone->valueint)
+                        : 0;
+    ric->vibration = vibration != NULL && cJSON_IsNumber(vibration)
+                         ? sanitizeNotificationPattern(vibration->valueint)
+                         : 0;
+}
+
 static void parseMessageConfig(cJSON *root) {
     cJSON *newestFirst = cJSON_GetObjectItem(root, "MSG_NEWEST_FIRST");
     if (newestFirst != NULL && cJSON_IsBool(newestFirst)) {
@@ -410,6 +554,9 @@ void readConfig() {
         rics[i].notifyVibrate = false;
         rics[i].notifyBuzzer = false;
         rics[i].notifyFlash = false;
+        rics[i].priority = 0;
+        rics[i].ringtone = 0;
+        rics[i].vibration = 0;
         rics[i].comment[0] = 0;
     }
 
@@ -521,6 +668,7 @@ void readConfig() {
                     rics[i].notifyVibrate = (vi != NULL) ? (vi->valueint != 0) : false;
                     rics[i].notifyBuzzer = (bu != NULL) ? (bu->valueint != 0) : false;
                     rics[i].notifyFlash = (fl != NULL) ? (fl->valueint != 0) : false;
+                    parseRicNotificationConfig(addr, &rics[i]);
                     if (c != NULL && cJSON_IsString(c)) {
                         strncpy(rics[i].comment, c->valuestring, RIC_COMMENT_MAX - 1);
                         rics[i].comment[RIC_COMMENT_MAX - 1] = 0;
@@ -1110,25 +1258,29 @@ void vUITask(void *pvParameters) {
         }
 
         // --- New message with notifications ---
-        MessageNotification notification;
         UIState uiState = uiHandler.getState();
-        if (messageNotificationQueue != NULL &&
-            uiState != UI_STATE_POPUP_MESSAGE && uiState != UI_STATE_MARK_READ &&
-            xQueueReceive(messageNotificationQueue, &notification, 0) == pdTRUE) {
+        bool popupActive = uiState == UI_STATE_POPUP_MESSAGE || uiState == UI_STATE_MARK_READ;
+        if (!popupActive) activePopupPriority = -1;
+        MessageNotification notification;
+        const MessageNotification *preempted = popupActive && activePopupPriority >= 0
+                                                   ? &activeNotification
+                                                   : NULL;
+        if ((!popupActive || activePopupPriority >= 0) &&
+            takeMessageNotification(&notification, activePopupPriority, preempted)) {
+            activeNotification = notification;
+            activePopupPriority = notification.priority;
             uiHandler.displayMessage(notification.text);
 
             // Trigger enabled notification methods
             uint8_t mask = notification.mask;
 
             if (mask & NOTIFY_BUZZER) {
-                gpio_set_level(BUZZER, 1);
-                vTaskDelay(pdMS_TO_TICKS(BUZZER_BEEP_MS));
-                gpio_set_level(BUZZER, 0);
+                runNotificationPattern(BUZZER, ringtonePatterns, ringtonePatternLengths,
+                                       notification.ringtone);
             }
             if (mask & NOTIFY_VIBRATE) {
-                gpio_set_level(VIBRATOR, 1);
-                vTaskDelay(pdMS_TO_TICKS(VIBRATOR_PULSE_MS));
-                gpio_set_level(VIBRATOR, 0);
+                runNotificationPattern(VIBRATOR, vibrationPatterns, vibrationPatternLengths,
+                                       notification.vibration);
             }
             if (mask & NOTIFY_FLASH) {
                 for (int f = 0; f < SCREEN_FLASH_COUNT; f++) {
@@ -1232,7 +1384,7 @@ static bool processIncomingMessageLocked(int addr, int rssi, const char *incomin
 
             // Trigger notifications if enabled for this RIC
             if (rics[i].notify) {
-                MessageNotification notification;
+                MessageNotification notification = {};
                 snprintf(notification.text, sizeof(notification.text), "%d: %.500s", address, incomingMessage);
                 notification.messageIndex = -1;
                 if (listedCount > 0 && totalCount < MSG_LINES_MAX) {
@@ -1243,12 +1395,14 @@ static bool processIncomingMessageLocked(int addr, int rssi, const char *incomin
                     }
                 }
                 notification.mask = 0;
+                notification.priority = rics[i].priority;
+                notification.ringtone = rics[i].ringtone;
+                notification.vibration = rics[i].vibration;
                 if (rics[i].notifyVibrate) notification.mask |= NOTIFY_VIBRATE;
                 if (rics[i].notifyBuzzer)  notification.mask |= NOTIFY_BUZZER;
                 if (rics[i].notifyFlash)   notification.mask |= NOTIFY_FLASH;
 
-                if (messageNotificationQueue == NULL ||
-                    xQueueSend(messageNotificationQueue, &notification, 0) != pdTRUE) {
+                if (!submitMessageNotification(&notification)) {
                     ESP_LOGW(TAG_RADIO, "Notification queue unavailable or full; message stored without popup");
                 }
             }
@@ -2345,6 +2499,12 @@ static void serialWrite(const char *data, size_t len) {
     }
 }
 
+static void addRicNotificationConfig(cJSON *entry, const RicEntry *ric) {
+    cJSON_AddNumberToObject(entry, "pr", ric->priority);
+    cJSON_AddNumberToObject(entry, "rt", ric->ringtone);
+    cJSON_AddNumberToObject(entry, "vb", ric->vibration);
+}
+
 static void saveConfig() {
     ESP_LOGI(TAG_SPIFFS, "saveConfig: start");
     cJSON *root = cJSON_CreateObject();
@@ -2369,6 +2529,7 @@ static void saveConfig() {
         cJSON_AddNumberToObject(entry, "vi", rics[i].notifyVibrate ? 1 : 0);
         cJSON_AddNumberToObject(entry, "bu", rics[i].notifyBuzzer ? 1 : 0);
         cJSON_AddNumberToObject(entry, "fl", rics[i].notifyFlash ? 1 : 0);
+        addRicNotificationConfig(entry, &rics[i]);
         cJSON_AddStringToObject(entry, "c", rics[i].comment);
         cJSON_AddItemToArray(addrs, entry);
     }
@@ -2435,6 +2596,7 @@ static void serialSendConfig() {
         cJSON_AddNumberToObject(entry, "vi", rics[i].notifyVibrate ? 1 : 0);
         cJSON_AddNumberToObject(entry, "bu", rics[i].notifyBuzzer ? 1 : 0);
         cJSON_AddNumberToObject(entry, "fl", rics[i].notifyFlash ? 1 : 0);
+        addRicNotificationConfig(entry, &rics[i]);
         cJSON_AddStringToObject(entry, "c", rics[i].comment);
         cJSON_AddItemToArray(addrs, entry);
     }
@@ -2633,6 +2795,9 @@ static void serialHandleCommand(const char *cmd) {
             rics[i].notifyVibrate = false;
             rics[i].notifyBuzzer = false;
             rics[i].notifyFlash = false;
+            rics[i].priority = 0;
+            rics[i].ringtone = 0;
+            rics[i].vibration = 0;
             rics[i].comment[0] = 0;
         }
         serialWrite("OK:BEGIN\n", 10);
@@ -2665,6 +2830,7 @@ static void serialHandleCommand(const char *cmd) {
             rics[index].notifyVibrate = (vi != NULL) ? (vi->valueint != 0) : false;
             rics[index].notifyBuzzer = (bu != NULL) ? (bu->valueint != 0) : false;
             rics[index].notifyFlash = (fl != NULL) ? (fl->valueint != 0) : false;
+            parseRicNotificationConfig(root, &rics[index]);
             if (c != NULL && cJSON_IsString(c)) {
                 strncpy(rics[index].comment, c->valuestring, RIC_COMMENT_MAX - 1);
                 rics[index].comment[RIC_COMMENT_MAX - 1] = 0;
@@ -2866,6 +3032,7 @@ static void serialHandleCommand(const char *cmd) {
                         rics[i].notifyVibrate = (vi != NULL) ? (vi->valueint != 0) : false;
                         rics[i].notifyBuzzer = (bu != NULL) ? (bu->valueint != 0) : false;
                         rics[i].notifyFlash = (fl != NULL) ? (fl->valueint != 0) : false;
+                        parseRicNotificationConfig(addr, &rics[i]);
                         if (c != NULL && cJSON_IsString(c)) {
                             strncpy(rics[i].comment, c->valuestring, RIC_COMMENT_MAX - 1);
                             rics[i].comment[RIC_COMMENT_MAX - 1] = 0;
@@ -2883,6 +3050,9 @@ static void serialHandleCommand(const char *cmd) {
                 rics[i].notifyVibrate = false;
                 rics[i].notifyBuzzer = false;
                 rics[i].notifyFlash = false;
+                rics[i].priority = 0;
+                rics[i].ringtone = 0;
+                rics[i].vibration = 0;
                 rics[i].comment[0] = 0;
             }
         }
@@ -3153,9 +3323,9 @@ void app_main() {
     if (messageStoreMutex == NULL) {
         ESP_LOGE(TAG_MAIN, "Failed to create incoming message mutex");
     }
-    messageNotificationQueue = xQueueCreate(MESSAGE_NOTIFICATION_QUEUE_LENGTH, sizeof(MessageNotification));
-    if (messageNotificationQueue == NULL) {
-        ESP_LOGE(TAG_MAIN, "Failed to create message notification queue");
+    notificationMutex = xSemaphoreCreateMutex();
+    if (notificationMutex == NULL) {
+        ESP_LOGE(TAG_MAIN, "Failed to create message notification mutex");
     }
 
 #if defined(S3MINI) && defined(CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG)

@@ -399,6 +399,7 @@
             <div class="tab-nav">
                 <button class="tab-btn active" data-tab="live">📺 Live</button>
                 <button class="tab-btn" data-tab="settings">⚙️ Settings</button>
+                <button class="tab-btn" data-tab="notifications">🔔 Notifications</button>
                 <button class="tab-btn" data-tab="update">🔄 Update</button>
                 <button class="tab-btn" data-tab="console">🐛 Debug</button>
             </div>
@@ -590,7 +591,7 @@
                         <tbody id="addressTable"></tbody>
                     </table>
                     <label id="ricRangeWarning" style="display:none; margin-top:8px; color:#ffb020;"></label>
-                    <label style="margin-top:8px">On=store messages · Notify=popup alert · Vib/Buzz/Flash=notification methods (active when Notify is on)</label>
+                    <label style="margin-top:8px">On=store messages · Notify=popup alert · Vib/Buzz/Flash=notification methods (active when Notify is on). Priority and ringtone/vibration patterns are edited in the Notifications tab.</label>
                 </details>
 
                 <!-- Actions -->
@@ -618,6 +619,60 @@
                     <button id="btnClearMessages" class="danger">Clear Messages</button>
                     <button id="btnReboot" class="danger">Reboot Device</button>
                     <div id="fileList" style="margin-top:8px;font-family:monospace;font-size:0.85em;color:#aaa;white-space:pre-wrap"></div>
+                </div>
+            </div>
+
+            <!-- === NOTIFICATIONS TAB === -->
+            <div id="tab-notifications" class="tab-panel">
+                <div class="card">
+                    <h2>🔔 RIC notification editor</h2>
+                    <p style="color:#aaa;font-size:0.85em;">
+                        Priority ranges from 0 to 5, with 5 highest. A strictly higher-priority message replaces the current popup;
+                        equal or lower-priority messages remain pending. The replaced popup is queued again.
+                    </p>
+                    <div class="row">
+                        <div>
+                            <label for="notificationRic">RIC slot</label>
+                            <select id="notificationRic"></select>
+                            <div id="notificationRicLabel" style="color:#888;font-size:0.8em;margin-top:4px;"></div>
+                        </div>
+                        <div>
+                            <label for="notificationPriority">Priority (0–5)</label>
+                            <input type="number" id="notificationPriority" value="0" min="0" max="5" step="1" style="width:90px;">
+                        </div>
+                    </div>
+                    <div class="row" style="margin-top:8px;">
+                        <div>
+                            <label for="notificationRingtone">Ringtone pattern</label>
+                            <select id="notificationRingtone">
+                                <option value="0">0 — Single beep</option>
+                                <option value="1">1 — Double beep</option>
+                                <option value="2">2 — Triple beep</option>
+                                <option value="3">3 — Long beep</option>
+                                <option value="4">4 — Urgent rhythm</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="notificationVibration">Vibration pattern</label>
+                            <select id="notificationVibration">
+                                <option value="0">0 — Single pulse</option>
+                                <option value="1">1 — Double pulse</option>
+                                <option value="2">2 — Triple pulse</option>
+                                <option value="3">3 — Long pulse</option>
+                                <option value="4">4 — Urgent rhythm</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="screen-controls" style="margin-top:12px;">
+                        <button id="btnPreviewRingtone" type="button">Preview ringtone</button>
+                        <button id="btnPreviewVibration" type="button">Preview vibration</button>
+                        <span id="notificationPreviewStatus" style="color:#888;font-size:0.8em;"></span>
+                    </div>
+                    <label style="display:block;margin-top:10px;font-size:0.8em;color:#666;">
+                        Patterns use the pager's GPIO beep and vibration outputs and apply when Notify is enabled for the RIC.
+                        Click Write to Device in Settings to save changes. Browser previews use Web Audio and, when available, the browser vibration API.
+                        MIDI file import and playback are not supported yet; they remain part of the upcoming buzzer integration.
+                    </label>
                 </div>
             </div>
 
@@ -1151,7 +1206,11 @@
                     <td><input type="checkbox" id="addr_${i}_vi"></td>
                     <td><input type="checkbox" id="addr_${i}_bu"></td>
                     <td><input type="checkbox" id="addr_${i}_fl"></td>
-                    <td><input type="text" id="addr_${i}_c" maxlength="31" placeholder="Comment"></td>
+                    <td><input type="text" id="addr_${i}_c" maxlength="31" placeholder="Comment">
+                        <input type="hidden" id="addr_${i}_pr" value="0">
+                        <input type="hidden" id="addr_${i}_rt" value="0">
+                        <input type="hidden" id="addr_${i}_vb" value="0">
+                    </td>
                 `;
                 tbody.appendChild(tr);
                 $(`addr_${i}_a`).addEventListener('input', validateRicRange);
@@ -1182,6 +1241,11 @@
             return invalid;
         }
 
+        function notificationSetting(value, maximum) {
+            const parsed = Number.parseInt(value, 10);
+            return Number.isFinite(parsed) ? Math.min(maximum, Math.max(0, parsed)) : 0;
+        }
+
         function getAddressesFromTable() {
             const addrs = [];
             for (let i = 0; i < MAX_RICS; i++) {
@@ -1193,6 +1257,9 @@
                     vi: $(`addr_${i}_vi`).checked ? 1 : 0,
                     bu: $(`addr_${i}_bu`).checked ? 1 : 0,
                     fl: $(`addr_${i}_fl`).checked ? 1 : 0,
+                    pr: notificationSetting($(`addr_${i}_pr`).value, 5),
+                    rt: notificationSetting($(`addr_${i}_rt`).value, 4),
+                    vb: notificationSetting($(`addr_${i}_vb`).value, 4),
                     c: $(`addr_${i}_c`).value || ''
                 });
             }
@@ -1212,6 +1279,9 @@
                     $(`addr_${i}_vi`).checked = !!entry.vi;
                     $(`addr_${i}_bu`).checked = !!entry.bu;
                     $(`addr_${i}_fl`).checked = !!entry.fl;
+                    $(`addr_${i}_pr`).value = notificationSetting(entry.pr, 5);
+                    $(`addr_${i}_rt`).value = notificationSetting(entry.rt, 4);
+                    $(`addr_${i}_vb`).value = notificationSetting(entry.vb, 4);
                     $(`addr_${i}_c`).value = entry.c || '';
                 } else {
                     $(`addr_${i}_a`).value = -1;
@@ -1220,10 +1290,112 @@
                     $(`addr_${i}_vi`).checked = false;
                     $(`addr_${i}_bu`).checked = false;
                     $(`addr_${i}_fl`).checked = false;
+                    $(`addr_${i}_pr`).value = 0;
+                    $(`addr_${i}_rt`).value = 0;
+                    $(`addr_${i}_vb`).value = 0;
                     $(`addr_${i}_c`).value = '';
                 }
             }
             validateRicRange();
+        }
+
+        const RINGTONE_PREVIEW_PATTERNS = [
+            [[200, 0]],
+            [[100, 80], [100, 0]],
+            [[80, 60], [80, 60], [80, 0]],
+            [[500, 0]],
+            [[80, 60], [80, 60], [300, 0]]
+        ];
+        const VIBRATION_PREVIEW_PATTERNS = [
+            [[300, 0]],
+            [[150, 80], [150, 0]],
+            [[100, 60], [100, 60], [100, 0]],
+            [[600, 0]],
+            [[100, 60], [100, 60], [350, 0]]
+        ];
+        let notificationAudioContext = null;
+
+        function notificationSlot() {
+            return notificationSetting($('notificationRic').value, MAX_RICS - 1);
+        }
+
+        function updateNotificationRicLabel(slot) {
+            const address = $(`addr_${slot}_a`).value || '-1';
+            const comment = $(`addr_${slot}_c`).value || '';
+            $('notificationRicLabel').textContent = `Slot ${slot} · RIC ${address}${comment ? ` · ${comment}` : ''}`;
+        }
+
+        function refreshNotificationEditor() {
+            const slot = notificationSlot();
+            updateNotificationRicLabel(slot);
+            $('notificationPriority').value = notificationSetting($(`addr_${slot}_pr`).value, 5);
+            $('notificationRingtone').value = String(notificationSetting($(`addr_${slot}_rt`).value, 4));
+            $('notificationVibration').value = String(notificationSetting($(`addr_${slot}_vb`).value, 4));
+        }
+
+        function storeNotificationEditor() {
+            const slot = notificationSlot();
+            $(`addr_${slot}_pr`).value = notificationSetting($('notificationPriority').value, 5);
+            $(`addr_${slot}_rt`).value = notificationSetting($('notificationRingtone').value, 4);
+            $(`addr_${slot}_vb`).value = notificationSetting($('notificationVibration').value, 4);
+            updateNotificationRicLabel(slot);
+        }
+
+        async function previewNotificationPattern(ringtone) {
+            const select = ringtone ? $('notificationRingtone') : $('notificationVibration');
+            const patterns = ringtone ? RINGTONE_PREVIEW_PATTERNS : VIBRATION_PREVIEW_PATTERNS;
+            const pattern = patterns[notificationSetting(select.value, 4)];
+            const status = $('notificationPreviewStatus');
+            if (ringtone) {
+                const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+                if (!AudioContextClass) {
+                    status.textContent = 'Web Audio is unavailable in this browser';
+                    return;
+                }
+                if (!notificationAudioContext) notificationAudioContext = new AudioContextClass();
+                await notificationAudioContext.resume();
+                let cursor = notificationAudioContext.currentTime + 0.03;
+                for (const [onMs, offMs] of pattern) {
+                    if (onMs > 0) {
+                        const oscillator = notificationAudioContext.createOscillator();
+                        const gain = notificationAudioContext.createGain();
+                        oscillator.type = 'square';
+                        oscillator.frequency.value = 2000;
+                        gain.gain.setValueAtTime(0.12, cursor);
+                        gain.gain.setValueAtTime(0, cursor + onMs / 1000);
+                        oscillator.connect(gain);
+                        gain.connect(notificationAudioContext.destination);
+                        oscillator.start(cursor);
+                        oscillator.stop(cursor + onMs / 1000);
+                    }
+                    cursor += (onMs + offMs) / 1000;
+                }
+                status.textContent = 'Ringtone preview playing';
+            } else {
+                const vibrationPattern = [];
+                for (const [onMs, offMs] of pattern) vibrationPattern.push(onMs, offMs);
+                if (navigator.vibrate) navigator.vibrate(vibrationPattern);
+                status.textContent = `Vibration: ${vibrationPattern.join(' / ')} ms`;
+            }
+        }
+
+        function buildNotificationEditor() {
+            const select = $('notificationRic');
+            select.innerHTML = '';
+            for (let i = 0; i < MAX_RICS; i++) {
+                const option = document.createElement('option');
+                option.value = String(i);
+                option.textContent = `Slot ${i}`;
+                select.appendChild(option);
+            }
+            select.value = '0';
+            select.addEventListener('change', refreshNotificationEditor);
+            $('notificationPriority').addEventListener('input', storeNotificationEditor);
+            $('notificationRingtone').addEventListener('change', storeNotificationEditor);
+            $('notificationVibration').addEventListener('change', storeNotificationEditor);
+            $('btnPreviewRingtone').addEventListener('click', () => previewNotificationPattern(true));
+            $('btnPreviewVibration').addEventListener('click', () => previewNotificationPattern(false));
+            refreshNotificationEditor();
         }
 
         // === Serial connection ===
@@ -1448,6 +1620,7 @@
             $('ntfyStatus').textContent = config.NTFY_ENABLED ? 'Enabled; check status' : 'Disabled';
             $('ntfyStatus').style.color = '#888';
             setWiFiNetworksToTable(config.WIFI_NETWORKS || []);
+            if (typeof refreshNotificationEditor === 'function') refreshNotificationEditor();
         }
 
         function handleLine(line) {
@@ -2399,6 +2572,8 @@
                     updateConnBadge(!!port);
                     if (releaseCache.length === 0) loadReleases();
                     if (port) requestDeviceVersion();
+                } else if (tabId === 'notifications') {
+                    refreshNotificationEditor();
                 }
             });
         });
@@ -3018,6 +3193,7 @@
         }
 
         buildAddressTable();
+        buildNotificationEditor();
         buildWiFiTable();
         clearScreen();
         restoreLog();
