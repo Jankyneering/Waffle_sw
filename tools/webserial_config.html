@@ -399,7 +399,6 @@
             <div class="tab-nav">
                 <button class="tab-btn active" data-tab="live">📺 Live</button>
                 <button class="tab-btn" data-tab="settings">⚙️ Settings</button>
-                <button class="tab-btn" data-tab="notifications">🔔 Notifications</button>
                 <button class="tab-btn" data-tab="update">🔄 Update</button>
                 <button class="tab-btn" data-tab="console">🐛 Debug</button>
             </div>
@@ -591,41 +590,12 @@
                         <tbody id="addressTable"></tbody>
                     </table>
                     <label id="ricRangeWarning" style="display:none; margin-top:8px; color:#ffb020;"></label>
-                    <label style="margin-top:8px">On=store messages · Notify=popup alert · Vib/Buzz/Flash=notification methods (active when Notify is on). Priority and ringtone/vibration patterns are edited in the Notifications tab.</label>
+                    <label style="margin-top:8px">On=store messages · Notify=popup alert · Vib/Buzz/Flash=notification methods (active when Notify is on). Priority and ringtone/vibration patterns are edited in the Notifications section below.</label>
                 </details>
 
-                <!-- Actions -->
-                <div class="card">
-                    <h2>Actions</h2>
-                    <button id="btnGetConfig">Read from Device</button>
-                    <button id="btnSetConfig" class="primary">Write to Device</button>
-                    <button id="btnSaveConfig">Save Config to File</button>
-                    <button id="btnSaveFullBackup">Save Full Backup</button>
-                    <label style="display:block;margin-top:10px;">Restore a config-only or full pager backup
-                        <input type="file" id="configRestoreFile" accept=".json,application/json" style="display:block;margin-top:4px;">
-                    </label>
-                    <button id="btnRestoreConfig" style="margin-top:6px;">Restore Backup from File</button>
-                    <div id="configBackupStatus" style="color:#aaa;font-size:0.8em;margin-top:8px;">
-                        Backups include WiFi, DAPNET, and ntfy credentials; store it securely. Full backups also include all messages.
-                    </div>
-                    <div id="configProgress" style="display:none; margin-top:8px;">
-                        <div style="background:#0f3460; border-radius:4px; height:20px; overflow:hidden;">
-                            <div id="configProgressBar" style="background:#ffd700; height:100%; width:0%; transition:width 0.2s;"></div>
-                        </div>
-                        <div id="configProgressText" style="font-size:0.85em; color:#aaa; margin-top:4px;"></div>
-                    </div>
-                    <button id="btnGetMessages">Read All Messages</button>
-                    <button id="btnSpiffsLs">List SPIFFS Files</button>
-                    <button id="btnClearMessages" class="danger">Clear Messages</button>
-                    <button id="btnReboot" class="danger">Reboot Device</button>
-                    <div id="fileList" style="margin-top:8px;font-family:monospace;font-size:0.85em;color:#aaa;white-space:pre-wrap"></div>
-                </div>
-            </div>
-
-            <!-- === NOTIFICATIONS TAB === -->
-            <div id="tab-notifications" class="tab-panel">
-                <div class="card">
-                    <h2>🔔 RIC notification editor</h2>
+                <!-- Notifications -->
+                <details class="card collapsible-card" id="notificationsCard">
+                    <summary>🔔 RIC notification editor</summary>
                     <p style="color:#aaa;font-size:0.85em;">
                         Priority ranges from 0 to 5, with 5 highest. A strictly higher-priority message replaces the current popup;
                         equal or lower-priority messages remain pending. The replaced popup is queued again.
@@ -687,10 +657,37 @@
                     </div>
                     <label style="display:block;margin-top:10px;font-size:0.8em;color:#666;">
                         Patterns use the pager's GPIO beep and vibration outputs and apply when Notify is enabled for the RIC.
-                        Click Write to Device in Settings to save changes. Browser previews use Web Audio and, when available, the browser vibration API.
+                        Click Write to Device in Actions below to save changes. Browser previews use Web Audio and, when available, the browser vibration API.
                         Custom melodies use PWM and require a passive piezo buzzer on the BUZZER pin; preset patterns retain the original GPIO on/off behavior.
                         MIDI import converts a monophonic melody to the same bounded notes format; chords are flattened in time order.
                     </label>
+                </details>
+
+                <!-- Actions -->
+                <div class="card">
+                    <h2>Actions</h2>
+                    <button id="btnGetConfig">Read from Device</button>
+                    <button id="btnSetConfig" class="primary">Write to Device</button>
+                    <button id="btnSaveConfig">Save Config to File</button>
+                    <button id="btnSaveFullBackup">Save Full Backup</button>
+                    <label style="display:block;margin-top:10px;">Restore a config-only or full pager backup
+                        <input type="file" id="configRestoreFile" accept=".json,application/json" style="display:block;margin-top:4px;">
+                    </label>
+                    <button id="btnRestoreConfig" style="margin-top:6px;">Restore Backup from File</button>
+                    <div id="configBackupStatus" style="color:#aaa;font-size:0.8em;margin-top:8px;">
+                        Backups include WiFi, DAPNET, and ntfy credentials; store it securely. Full backups also include all messages.
+                    </div>
+                    <div id="configProgress" style="display:none; margin-top:8px;">
+                        <div style="background:#0f3460; border-radius:4px; height:20px; overflow:hidden;">
+                            <div id="configProgressBar" style="background:#ffd700; height:100%; width:0%; transition:width 0.2s;"></div>
+                        </div>
+                        <div id="configProgressText" style="font-size:0.85em; color:#aaa; margin-top:4px;"></div>
+                    </div>
+                    <button id="btnGetMessages">Read All Messages</button>
+                    <button id="btnSpiffsLs">List SPIFFS Files</button>
+                    <button id="btnClearMessages" class="danger">Clear Messages</button>
+                    <button id="btnReboot" class="danger">Reboot Device</button>
+                    <div id="fileList" style="margin-top:8px;font-family:monospace;font-size:0.85em;color:#aaa;white-space:pre-wrap"></div>
                 </div>
             </div>
 
@@ -3046,7 +3043,7 @@
                     updateConnBadge(!!port);
                     if (releaseCache.length === 0) loadReleases();
                     if (port) requestDeviceVersion();
-                } else if (tabId === 'notifications') {
+                } else if (tabId === 'settings') {
                     refreshNotificationEditor();
                 }
             });
