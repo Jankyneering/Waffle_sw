@@ -1,0 +1,32 @@
+name: Stable Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable version tag, for example v0.0.1
+        required: true
+        type: string
+      ref:
+        description: Branch or commit to build
+        required: true
+        default: main
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: ${{ github.event_name == 'push' || inputs.version != '' }}
+    uses: ./.github/workflows/build-release.yml
+    with:
+      channel: release
+      ref: ${{ inputs.ref || github.ref_name }}
+      branch: ${{ inputs.ref || github.ref_name }}
+      version: ${{ inputs.version || github.ref_name }}
+      environment: lolin-s3-mini-sx1278-release
+    secrets: inherit

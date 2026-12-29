@@ -757,8 +757,8 @@
                 <div class="card">
                     <h2>🔄 Firmware Update</h2>
                     <p style="color:#aaa;font-size:0.85em;">
-                        Install the latest alpha or select an older release to roll back. Only
-                        <code>lolin-s3-mini-sx1278-debug</code> images for ESP32-S3 with 4MB flash are accepted.
+                        Install a feature alpha, stable release, or nightly/RC build, or select an older build to roll back.
+                        Only the Lolin S3 Mini SX1278 debug/release images for ESP32-S3 with 4MB flash are accepted.
                     </p>
                     <div class="row" style="align-items:center;">
                         <div>
@@ -769,6 +769,17 @@
                             <button id="btnCheckVersion">Check Device Version</button>
                             <button id="btnRefreshReleases">Refresh Releases</button>
                         </div>
+                    </div>
+                    <div class="row" style="margin-top:12px;align-items:flex-end;">
+                        <div>
+                            <label for="releaseChannel">Release channel</label>
+                            <select id="releaseChannel">
+                                <option value="alpha">Alpha — feature branches</option>
+                                <option value="release">Release — main</option>
+                                <option value="nightly">Nightly / RC — dev (latest 5)</option>
+                            </select>
+                        </div>
+                        <div style="color:#666;font-size:0.8em;">Channel filtering does not change the installed firmware.</div>
                     </div>
                     <label for="releaseSelect" style="display:block;margin-top:12px;">Available releases</label>
                     <select id="releaseSelect" style="width:100%;margin-top:4px;">
@@ -809,7 +820,7 @@
                 <div class="card">
                     <h3>Install selected release</h3>
                     <p style="color:#ffb020;font-size:0.85em;">
-                        Alpha firmware may be unstable. The updater writes only the app partition with
+                        Prerelease firmware may be unstable. The updater writes only the app partition with
                         <code>eraseAll: false</code>, preserving SPIFFS configuration and messages. Do not unplug
                         or reset the device while flashing.
                     </p>
@@ -882,6 +893,15 @@
                     <div style="color:#666;font-size:0.75em;margin-bottom:6px;">
                         Manual Capture Screen commands and errors remain visible. This browser preference does not change device logging.
                     </div>
+                    <form id="customCommandForm" style="display:flex;gap:8px;margin:10px 0 6px;">
+                        <input type="text" id="customCommand" placeholder="Custom command, e.g. VERSION"
+                               autocomplete="off" spellcheck="false" maxlength="4095"
+                               style="flex:1;min-width:0;font-family:monospace;" aria-label="Custom serial command">
+                        <button type="submit" class="primary">Send</button>
+                    </form>
+                    <div style="color:#666;font-size:0.75em;margin-bottom:8px;">
+                        Enter one command without a newline. Leading/trailing whitespace is removed; destructive commands are not confirmed automatically.
+                    </div>
                     <div id="log"></div>
                     <div style="color:#666; font-size:0.75em; margin-top:6px;">Log persists across disconnects and page reloads (saved in browser).</div>
                 </div>
@@ -936,7 +956,7 @@
                             </label>
                         </div>
                     </div>
-                    <div class="logging-footer">Changes apply immediately and are saved to the device. RIC logging and firmware logger switches are independent.</div>
+                    <div class="logging-footer">Received RIC logging applies immediately. Firmware logger switches are saved with <strong>Write to Device</strong>. The two settings are independent.</div>
                 </div>
             </div>
         </div>
@@ -965,6 +985,9 @@
         let flashInProgress = false;
         let currentVersion = 'Unknown';
         let releaseCache = [];
+        let allReleaseCache = [];
+        let releasesLoaded = false;
+        let releaseChannel = 'alpha';
         let currentRelease = null;
         let currentManifest = null;
         let manifestRequest = 0;
@@ -992,6 +1015,7 @@
         const SCREEN_H = 64;
         const GITHUB_REPOSITORY = 'Jankyneering/Waffle_sw';
         const UPDATE_ENVIRONMENT = 'lolin-s3-mini-sx1278-debug';
+        const UPDATE_ENVIRONMENTS = Object.freeze([UPDATE_ENVIRONMENT, 'lolin-s3-mini-sx1278-release']);
         const ESPTOOL_MODULE_URL = 'https://unpkg.com/@espressif/esptool-js@0.8.3/bundle.js';
         const UPDATE_LAYOUT = Object.freeze({
             chipFamily: 'ESP32-S3',
@@ -2842,41 +2866,66 @@
             throw lastError || new Error('Release asset download failed');
         }
 
+        function releaseChannelFor(release) {
+            const tag = String(release.tag_name || '');
+            if (!release.prerelease && /^v\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(tag)) return 'release';
+            if (/^(?:nightly|rc)-\d{8}-\d{6}$/.test(tag)) return 'nightly';
+            if (/^alpha-/.test(tag)) return 'alpha';
+            return '';
+        }
+
+        async function applyReleaseChannel() {
+            if (flashInProgress) return;
+            if (!releasesLoaded) {
+                await loadReleases();
+                return;
+            }
+            const select = $('releaseSelect');
+            const matching = allReleaseCache.filter(release => releaseChannelFor(release) === releaseChannel);
+            releaseCache = releaseChannel === 'nightly' ? matching.slice(0, 5) : matching;
+            select.innerHTML = '';
+            manifestRequest++;
+            currentRelease = null;
+            currentManifest = null;
+            clearLocalFiles();
+            if (releaseCache.length === 0) {
+                select.appendChild(new Option(`No ${releaseChannel} releases with updater manifests found`, ''));
+                select.disabled = true;
+                $('selectedReleaseName').textContent = 'No release selected';
+                $('releaseNotes').textContent = `No compatible ${releaseChannel} releases were found.`;
+                updateReleaseLinks();
+                updateReleaseMatch();
+                setInstallReady();
+                updateFactoryAvailability();
+                return;
+            }
+            for (const release of releaseCache) {
+                const date = new Date(release.published_at).toLocaleString();
+                select.appendChild(new Option(`${release.tag_name} (${releaseChannel}) — ${date}`, release.tag_name));
+            }
+            select.disabled = false;
+            select.value = releaseCache[0].tag_name;
+            await selectRelease();
+        }
+
         async function loadReleases() {
             if (flashInProgress) return;
             const button = $('btnRefreshReleases');
             const select = $('releaseSelect');
             button.disabled = true;
             select.disabled = true;
+            releaseChannel = $('releaseChannel').value;
             $('releaseNotes').textContent = 'Loading releases…';
             try {
                 const releases = await fetchJson(
-                    `https://api.github.com/repos/${GITHUB_REPOSITORY}/releases?per_page=50`
+                    `https://api.github.com/repos/${GITHUB_REPOSITORY}/releases?per_page=100`
                 );
                 if (flashInProgress) return;
-                releaseCache = releases
+                allReleaseCache = releases
                     .filter(release => !release.draft && releaseAsset(release, 'firmware.bin') && releaseAsset(release, 'manifest.json'))
                     .sort((a, b) => new Date(b.published_at) - new Date(a.published_at));
-                select.innerHTML = '';
-                if (releaseCache.length === 0) {
-                    select.appendChild(new Option('No releases with updater manifests found', ''));
-                    currentRelease = null;
-                    currentManifest = null;
-                    clearLocalFiles();
-                    $('selectedReleaseName').textContent = 'No release selected';
-                    $('releaseNotes').textContent = 'No compatible releases were found.';
-                    setInstallReady();
-                    updateFactoryAvailability();
-                    return;
-                }
-                for (const release of releaseCache) {
-                    const date = new Date(release.published_at).toLocaleString();
-                    const label = `${release.tag_name}${release.prerelease ? ' (alpha)' : ''} — ${date}`;
-                    select.appendChild(new Option(label, release.tag_name));
-                }
-                select.disabled = false;
-                select.value = releaseCache[0].tag_name;
-                await selectRelease();
+                releasesLoaded = true;
+                await applyReleaseChannel();
             } catch (e) {
                 if (flashInProgress) return;
                 select.innerHTML = '';
@@ -2892,13 +2941,16 @@
             if (!manifest || typeof manifest !== 'object') throw new Error('Invalid release manifest');
             const expected = {
                 ...UPDATE_LAYOUT,
-                environment: UPDATE_ENVIRONMENT,
-                version: release.tag_name
+                version: release.tag_name,
+                channel: releaseChannel
             };
             for (const [key, value] of Object.entries(expected)) {
                 if (manifest[key] !== value) {
                     throw new Error(`Unsupported manifest ${key}: ${manifest[key]}`);
                 }
+            }
+            if (!UPDATE_ENVIRONMENTS.includes(manifest.environment)) {
+                throw new Error(`Unsupported manifest environment: ${manifest.environment}`);
             }
             if (manifest.name !== 'Waffle') throw new Error('Manifest is not for Waffle');
             const firmwareAsset = releaseAsset(release, 'firmware.bin');
@@ -3420,7 +3472,7 @@
                 if (tabId === 'update') {
                     updateMode = true;
                     updateConnBadge(!!port);
-                    if (releaseCache.length === 0) loadReleases();
+                    if (!releasesLoaded) loadReleases();
                     if (port) requestDeviceVersion();
                 } else if (tabId === 'settings') {
                     refreshNotificationEditor();
@@ -3435,8 +3487,33 @@
 
         $('btnGetConfig').addEventListener('click', () => sendCommand('CONFIG_GET'));
         $('btnNtfyStatus').addEventListener('click', () => sendCommand('NTFY_STATUS'));
+        $('customCommandForm').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const input = $('customCommand');
+            const command = input.value.trim();
+            if (!command) {
+                showStatus('Enter a custom command first', true);
+                return;
+            }
+            const byteLength = new TextEncoder().encode(command).length;
+            if (byteLength > SERIAL_CMD_MAX_BYTES) {
+                showStatus(`Command is ${byteLength} bytes; maximum is ${SERIAL_CMD_MAX_BYTES}`, true);
+                return;
+            }
+            const sent = await sendCommand(command);
+            if (sent) {
+                input.value = '';
+                showStatus('Custom command sent', false);
+            } else {
+                showStatus('Could not send the custom command', true);
+            }
+        });
         $('btnCheckVersion').addEventListener('click', requestDeviceVersion);
         $('btnRefreshReleases').addEventListener('click', loadReleases);
+        $('releaseChannel').addEventListener('change', () => {
+            releaseChannel = $('releaseChannel').value;
+            applyReleaseChannel();
+        });
         $('releaseSelect').addEventListener('change', selectRelease);
         $('btnFlashRelease').addEventListener('click', flashSelectedRelease);
         $('manifestFile').addEventListener('change', useLocalManifest);
@@ -3446,22 +3523,6 @@
         $('btnEraseFlash').addEventListener('click', eraseEntireFlash);
         $('messageOrder').addEventListener('change', () => {
             messageNewestFirst = $('messageOrder').value !== 'oldest';
-        });
-        const loggerControls = {
-            logSystem: 'SYSTEM',
-            logMain: 'MAIN',
-            logRadio: 'RADIO',
-            logWifi: 'WIFI',
-            logSpiffs: 'SPIFFS',
-            logUi: 'UI',
-            logLed: 'LED'
-        };
-        Object.entries(loggerControls).forEach(([id, logger]) => {
-            $(id).addEventListener('change', () => {
-                sendCommand('CONFIG_SET ' + JSON.stringify({
-                    LOGGERS: { [logger]: $(id).checked }
-                }));
-            });
         });
         $('debugVerbose').addEventListener('change', () => {
             sendCommand('CONFIG_SET ' + JSON.stringify({
