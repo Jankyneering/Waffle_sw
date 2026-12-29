@@ -68,7 +68,6 @@
 #define SX1278_MODE_RX        0x05 // FSK receive mode (0x04 is FSRx)
 #define SX1278_MODE_TX        0x03
 #define SX1278_OPMODE_MODE_MASK          0x07
-#define SX1278_OPMODE_FSK_RX_READ_MASK   0x06 // RadioLib #276: FSK RX bit 0 can read back incorrectly
 #define SX1278_LONG_RANGE_OFF 0x00
 #define SX1278_LOW_FREQ_ON    0x08
 #define SX1278_OPMODE_FSK_LF  (SX1278_LONG_RANGE_OFF | SX1278_LOW_FREQ_ON)
@@ -318,8 +317,11 @@ int radioHandler::writeFrequencyRaw(uint32_t frf) {
 
 int radioHandler::setFrequency(float mhz) {
     uint32_t frf = (uint32_t)((double)mhz * 1000000.0 / SX1278_FSTEP);
-    int result = writeFrequencyRaw(frf);
-    if (result != 0) return result;
+    // Keep the original known-working RX retune sequence. TX uses its raw
+    // frequency writer directly for timing-critical frequency hops.
+    writeReg(SX1278_REG_FRFMSB, (uint8_t)(frf >> 16));
+    writeReg(SX1278_REG_FRFMID, (uint8_t)(frf >> 8));
+    writeReg(SX1278_REG_FRFLSB, (uint8_t)(frf));
     _frequency = mhz;
     ESP_LOGI(_tag, "Freq: %.4f MHz (reg=0x%06X)", mhz, frf);
     return 0;
@@ -513,12 +515,6 @@ int radioHandler::waitForMode(uint8_t expectedMode, uint8_t *lastMode, uint8_t *
     if (lastMode == nullptr || lastIrqFlags == nullptr) return -1;
     *lastMode = 0xFF;
     *lastIrqFlags = 0xFF;
-    // The SX1278 can report FSRx (0x04) after an FSK RX (0x05) write even
-    // though reception starts. Match RadioLib's workaround and ignore only
-    // bit 0 for RX; TX, standby and ModeReady retain their exact checks.
-    uint8_t modeMask = (expectedMode & SX1278_OPMODE_MODE_MASK) == SX1278_MODE_RX
-                           ? SX1278_OPMODE_FSK_RX_READ_MASK
-                           : SX1278_OPMODE_MODE_MASK;
     int64_t deadline = esp_timer_get_time() + SX1278_MODE_READY_TIMEOUT_US;
     do {
         uint8_t mode = 0;
@@ -527,7 +523,7 @@ int radioHandler::waitForMode(uint8_t expectedMode, uint8_t *lastMode, uint8_t *
         *lastMode = mode;
         if (readRegStatus(SX1278_REG_IRQFLAGS1, &irqFlags) != 0) return -1;
         *lastIrqFlags = irqFlags;
-        if ((mode & modeMask) == (expectedMode & modeMask) &&
+        if ((mode & SX1278_OPMODE_MODE_MASK) == (expectedMode & SX1278_OPMODE_MODE_MASK) &&
             (irqFlags & SX1278_IRQ1_MODEREADY) != 0) {
             return 0;
         }
@@ -590,8 +586,10 @@ int radioHandler::enterStandby(int64_t *nextBitDeadlineUs) {
 }
 
 int radioHandler::startRx() {
+    // Restore the simple standby -> RX sequence from the last known-working
+    // receiver (d70816c). TX mode verification must not gate basic reception.
     _rxActive = false;
-    int result = enterStandby();
+    writeReg(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_STDBY);
     vTaskDelay(pdMS_TO_TICKS(5));
 
     _msgActive = false;
@@ -603,37 +601,16 @@ int radioHandler::startRx() {
     }
     readReg(SX1278_REG_IRQFLAGS1);
     readReg(SX1278_REG_IRQFLAGS2);
-    if (writeRegStatus(SX1278_REG_PACKETCONFIG2, SX1278_PACKET_MODE_FSK) != 0) result = -1;
-    if (writeRegStatus(SX1278_REG_FIFOTHRESH, 0x00) != 0) result = -1;
-    if (writeRegStatus(SX1278_REG_DIOMAPPING1, SX1278_DIO0_PAYLOADREADY) != 0) result = -1;
-    if (writeRegStatus(SX1278_REG_DIOMAPPING2, 0x00) != 0) result = -1;
-    if (writeRegStatus(SX1278_REG_FDEVMSB, (uint8_t)(POCSAG_FDEV_REG >> 8)) != 0) result = -1;
-    if (writeRegStatus(SX1278_REG_FDEVLSB, (uint8_t)POCSAG_FDEV_REG) != 0) result = -1;
-    uint32_t baseFrf = (uint32_t)((double)_frequency * 1000000.0 / SX1278_FSTEP);
-    if (writeFrequencyRaw(baseFrf) != 0) result = -1;
-    if (result != 0) {
-        writeRegStatus(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_STDBY);
-        return result;
-    }
 
-    result = writeRegStatus(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_RX);
-    if (result != 0) return result;
-    uint8_t mode = 0xFF;
-    uint8_t irqFlags = 0xFF;
-    if (waitForMode(SX1278_MODE_RX, &mode, &irqFlags) != 0) {
-        ESP_LOGE(_tag, "Could not verify RX mode (opmode=0x%02X irq1=0x%02X)",
-                 (unsigned)mode, (unsigned)irqFlags);
-        return -1;
-    }
+    writeReg(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_RX);
     _rxActive = true;
-    ESP_LOGI(_tag, "RX started (opmode=0x%02X irq1=0x%02X)",
-             (unsigned)mode, (unsigned)irqFlags);
+    ESP_LOGI(_tag, "RX started (opmode=0x%02X)", readReg(SX1278_REG_OPMODE));
     return 0;
 }
 
 int radioHandler::stopRx() {
     _rxActive = false;
-    int result = enterStandby();
+    writeReg(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_STDBY);
     vTaskDelay(pdMS_TO_TICKS(5));
     if (_irqSemaphore != nullptr) {
         while (xSemaphoreTake(_irqSemaphore, 0) == pdTRUE) {}
@@ -642,7 +619,7 @@ int radioHandler::stopRx() {
     _msgLen = 0;
     _bitBuffer = 0;
     _bitCount = 0;
-    return result;
+    return 0;
 }
 
 static uint32_t pocsagTxFrequency(uint32_t codeword, int bit, uint32_t baseFrf) {

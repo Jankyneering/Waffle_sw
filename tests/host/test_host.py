@@ -282,7 +282,7 @@ class SourceInvariantTests(unittest.TestCase):
         )
         self.assertNotIn("POCSAG_TX_BIT_DURATION_US", codeword)
 
-    def test_mode_transitions_use_hardware_ready(self):
+    def test_tx_mode_transitions_use_hardware_ready(self):
         radio = RADIO.read_text()
         self.assertIn("#define SX1278_MODE_RX        0x05", radio)
         wait = function_source(RADIO, "int radioHandler::waitForMode", "int radioHandler::enterStandby")
@@ -290,19 +290,30 @@ class SourceInvariantTests(unittest.TestCase):
         self.assertIn("readRegStatus(SX1278_REG_OPMODE", wait)
         self.assertIn("readRegStatus(SX1278_REG_IRQFLAGS1", wait)
         self.assertIn("SX1278_IRQ1_MODEREADY", wait)
-        self.assertIn("#define SX1278_OPMODE_FSK_RX_READ_MASK   0x06", radio)
-        self.assertIn("? SX1278_OPMODE_FSK_RX_READ_MASK", wait)
-        self.assertIn(": SX1278_OPMODE_MODE_MASK;", wait)
-        self.assertIn("(mode & modeMask) == (expectedMode & modeMask)", wait)
+        self.assertIn("(mode & SX1278_OPMODE_MODE_MASK)", wait)
         self.assertNotIn("vTaskDelay", wait)
-        start = function_source(RADIO, "int radioHandler::startRx", "int radioHandler::stopRx")
-        self.assertIn("waitForMode(SX1278_MODE_RX", start)
-        self.assertLess(start.index("waitForMode(SX1278_MODE_RX"), start.index("_rxActive = true;"))
 
-    def test_rx_restoration_checks_register_writes(self):
-        source = function_source(RADIO, "int radioHandler::startRx", "int radioHandler::stopRx")
-        self.assertNotIn("writeReg(", source)
-        self.assertGreaterEqual(source.count("writeRegStatus("), 7)
+    def test_rx_restoration_uses_known_working_sequence(self):
+        start = function_source(RADIO, "int radioHandler::startRx", "int radioHandler::stopRx")
+        self.assertNotIn("enterStandby", start)
+        self.assertNotIn("waitForMode", start)
+        self.assertNotIn("writeRegStatus", start)
+        self.assertNotIn("writeFrequencyRaw", start)
+        self.assertLess(
+            start.index("writeReg(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_STDBY)"),
+            start.index("writeReg(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_RX)"),
+        )
+        self.assertLess(start.index("SX1278_MODE_RX"), start.index("_rxActive = true;"))
+
+        stop = function_source(RADIO, "int radioHandler::stopRx", "static uint32_t pocsagTxFrequency")
+        self.assertNotIn("enterStandby", stop)
+        self.assertIn("writeReg(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_STDBY)", stop)
+
+        retune = function_source(RADIO, "int radioHandler::setFrequency", "int radioHandler::setSyncWord")
+        self.assertNotIn("writeFrequencyRaw", retune)
+        self.assertIn("writeReg(SX1278_REG_FRFMSB", retune)
+        self.assertIn("writeReg(SX1278_REG_FRFMID", retune)
+        self.assertIn("writeReg(SX1278_REG_FRFLSB", retune)
 
     def test_carrier_diagnostic_and_pa_dac_normal_mode(self):
         radio = RADIO.read_text()
