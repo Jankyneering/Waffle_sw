@@ -202,19 +202,16 @@ class SourceInvariantTests(unittest.TestCase):
         self.assertIn("POCSAG_TX_TIMING_TOLERANCE_US", RADIO.read_text())
         self.assertIn("PocsagTxTiming timing = {};", source)
         self.assertIn("timing.nextDeadlineUs = timing.startUs;", source)
-        self.assertEqual(source.count("SX1278_MODE_TX"), 1)
+        self.assertEqual(source.count("SX1278_MODE_TX"), 2)
+        tx_write = source.index("SX1278_OPMODE_FSK_LF | SX1278_MODE_TX")
+        tx_ready = source.index("waitForMode(SX1278_MODE_TX")
+        tx_start = source.index("timing.startUs = esp_timer_get_time();")
         self.assertLess(
             source.index("writeFrequencyRaw(pocsagTxFrequency(stream[0], 31, baseFrf))"),
-            source.index("timing.startUs = esp_timer_get_time();"),
+            tx_write,
         )
-        self.assertLess(
-            source.index("timing.startUs = esp_timer_get_time();"),
-            source.index("SX1278_MODE_TX"),
-        )
-        self.assertIn(
-            "writeRegStatus(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_TX)",
-            source,
-        )
+        self.assertLess(tx_write, tx_ready)
+        self.assertLess(tx_ready, tx_start)
         final_standby = "enterStandby(streamCompleted ? &timing.nextDeadlineUs : nullptr)"
         self.assertIn("bool streamCompleted = false;", source)
         self.assertIn("streamCompleted = result == 0 && timing.bitIndex == streamLength * 32;", source)
@@ -231,8 +228,12 @@ class SourceInvariantTests(unittest.TestCase):
         self.assertLess(source.index("spi_device_release_bus"), source.index("_deferTxErrors = false;"))
         self.assertLess(source.index("_deferTxErrors = false;"), source.index("if (timing.errorPending)"))
         self.assertLess(source.index("spi_device_release_bus"), source.index("if (_spiError.pending)"))
-        self.assertLess(source.index("spi_device_release_bus"), source.index("if (_standbyErrorPending)"))
-        self.assertIn("if (_spiError.pending || _standbyErrorPending) result = -1;", source)
+        self.assertLess(source.index("spi_device_release_bus"), source.index("if (_standbyError.pending)"))
+        self.assertLess(source.index("spi_device_release_bus"), source.index("if (_txEntryError.pending)"))
+        self.assertIn(
+            "if (_spiError.pending || _standbyError.pending || _txEntryError.pending) result = -1;",
+            source,
+        )
         self.assertIn("TX stream bit %lu (codeword bit %d) started %lld us late", source)
         self.assertIn("TX stream bit %lu (codeword bit %d) overran deadline by %lld us", source)
         self.assertIn("SPI write reg=0x%02X", radio)
@@ -240,14 +241,14 @@ class SourceInvariantTests(unittest.TestCase):
 
         standby = function_source(RADIO, "int radioHandler::enterStandby", "int radioHandler::startRx")
         self.assertIn("attempt < 3", standby)
-        self.assertIn("readRegStatus", standby)
-        self.assertIn("(mode & 0x07) == SX1278_MODE_STDBY", standby)
+        self.assertIn("waitForMode(SX1278_MODE_STDBY", standby)
         self.assertIn("pocsagTxStandbyTimingInit", standby)
         self.assertIn("bool wasPending = timing.pending;", standby)
-        self.assertIn("return timing.ok ? 0 : -1;", standby)
+        self.assertIn("int64_t writeStarted = esp_timer_get_time();", standby)
+        self.assertIn("return timing.ok && !transitionFailed ? 0 : -1;", standby)
         self.assertNotIn("vTaskDelay", standby)
         self.assertIn("if (_deferTxErrors)", standby)
-        self.assertIn("_standbyErrorPending = true;", standby)
+        self.assertIn("_standbyError.pending = true;", standby)
 
         codeword = function_source(RADIO, "int radioHandler::transmitCodeword", "int radioHandler::transmitMessage")
         self.assertIn("writeStarted", codeword)
@@ -261,6 +262,19 @@ class SourceInvariantTests(unittest.TestCase):
             codeword,
         )
         self.assertNotIn("POCSAG_TX_BIT_DURATION_US", codeword)
+
+    def test_mode_transitions_use_hardware_ready(self):
+        radio = RADIO.read_text()
+        self.assertIn("#define SX1278_MODE_RX        0x04", radio)
+        wait = function_source(RADIO, "int radioHandler::waitForMode", "int radioHandler::enterStandby")
+        self.assertIn("SX1278_MODE_READY_TIMEOUT_US", wait)
+        self.assertIn("readRegStatus(SX1278_REG_OPMODE", wait)
+        self.assertIn("readRegStatus(SX1278_REG_IRQFLAGS1", wait)
+        self.assertIn("SX1278_IRQ1_MODEREADY", wait)
+        self.assertNotIn("vTaskDelay", wait)
+        start = function_source(RADIO, "int radioHandler::startRx", "int radioHandler::stopRx")
+        self.assertIn("waitForMode(SX1278_MODE_RX", start)
+        self.assertLess(start.index("waitForMode(SX1278_MODE_RX"), start.index("_rxActive = true;"))
 
     def test_rx_restoration_checks_register_writes(self):
         source = function_source(RADIO, "int radioHandler::startRx", "int radioHandler::stopRx")

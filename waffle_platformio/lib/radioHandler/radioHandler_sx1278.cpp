@@ -65,7 +65,7 @@
 #define SX1278_MODE_SLEEP     0x00
 #define SX1278_MODE_STDBY     0x01
 #define SX1278_MODE_FS        0x02
-#define SX1278_MODE_RX        0x05
+#define SX1278_MODE_RX        0x04 // FSK RX (LoRa RX continuous is 0x05)
 #define SX1278_MODE_TX        0x03
 #define SX1278_LONG_RANGE_OFF 0x00
 #define SX1278_LOW_FREQ_ON    0x08
@@ -118,6 +118,7 @@
 #define POCSAG_FDEV_REG     74
 #define POCSAG_TX_MIN_FDEV_REG ((600UL * (1UL << 19)) / SX1278_FXOSC)
 #define POCSAG_TX_TIMING_TOLERANCE_US 50
+#define SX1278_MODE_READY_TIMEOUT_US 5000
 
 // RX bandwidth: ~15.6 kHz (wide enough for 1200bd + 4.5kHz deviation)
 // RegRxBw = 0x05 (mantissa 16, exponent 5)
@@ -506,46 +507,77 @@ int radioHandler::begin(float frequencyMHz, const char *tag, esp_log_level_t lev
     return 0;
 }
 
+int radioHandler::waitForMode(uint8_t expectedMode, uint8_t *lastMode, uint8_t *lastIrqFlags) {
+    if (lastMode == nullptr || lastIrqFlags == nullptr) return -1;
+    *lastMode = 0xFF;
+    *lastIrqFlags = 0xFF;
+    int64_t deadline = esp_timer_get_time() + SX1278_MODE_READY_TIMEOUT_US;
+    do {
+        uint8_t mode = 0;
+        uint8_t irqFlags = 0;
+        if (readRegStatus(SX1278_REG_OPMODE, &mode) != 0) return -1;
+        *lastMode = mode;
+        if (readRegStatus(SX1278_REG_IRQFLAGS1, &irqFlags) != 0) return -1;
+        *lastIrqFlags = irqFlags;
+        if ((mode & 0x07) == (expectedMode & 0x07) &&
+            (irqFlags & SX1278_IRQ1_MODEREADY) != 0) {
+            return 0;
+        }
+    } while (esp_timer_get_time() < deadline);
+    return -1;
+}
+
 int radioHandler::enterStandby(int64_t *nextBitDeadlineUs) {
     PocsagTxStandbyTiming timing;
     pocsagTxStandbyTimingInit(&timing, nextBitDeadlineUs != nullptr);
+    bool transitionFailed = false;
+    uint8_t mode = 0xFF;
+    uint8_t irqFlags = 0xFF;
+    auto recordError = [this](bool timingError, int64_t offsetUs,
+                              uint8_t lastMode, uint8_t lastIrqFlags) {
+        if (_deferTxErrors) {
+            if (!_standbyError.pending) {
+                _standbyError.pending = true;
+                _standbyError.timing = timingError;
+                _standbyError.offsetUs = offsetUs;
+                _standbyError.mode = lastMode;
+                _standbyError.irqFlags = lastIrqFlags;
+            }
+            return;
+        }
+        if (timingError) {
+            ESP_LOGE(_tag, "Standby missed final TX deadline by %lld us (opmode=0x%02X irq1=0x%02X)",
+                     (long long)offsetUs, (unsigned)lastMode, (unsigned)lastIrqFlags);
+        } else {
+            ESP_LOGE(_tag, "Could not verify SX1278 standby mode after three attempts (opmode=0x%02X irq1=0x%02X)",
+                     (unsigned)lastMode, (unsigned)lastIrqFlags);
+        }
+    };
+
     for (int attempt = 0; attempt < 3; attempt++) {
+        // The RF deadline applies to issuing the stop command, not to the
+        // radio's subsequent hardware mode-transition time.
+        int64_t writeStarted = esp_timer_get_time();
         if (writeRegStatus(SX1278_REG_OPMODE,
-                           SX1278_OPMODE_FSK_LF | SX1278_MODE_STDBY) == 0) {
-            int64_t completed = esp_timer_get_time();
-            bool wasPending = timing.pending;
-            bool timingOk = pocsagTxStandbyTimingCheck(
-                &timing, completed,
-                nextBitDeadlineUs != nullptr ? *nextBitDeadlineUs : 0,
-                POCSAG_TX_TIMING_TOLERANCE_US);
-            if (wasPending && !timingOk) {
-                if (_deferTxErrors) {
-                    if (!_standbyErrorPending) {
-                        _standbyErrorPending = true;
-                        _standbyTimingError = true;
-                        _standbyErrorOffsetUs = completed - *nextBitDeadlineUs;
-                    }
-                } else {
-                    ESP_LOGE(_tag, "Standby missed final TX deadline by %lld us",
-                             (long long)(completed - *nextBitDeadlineUs));
-                }
-            }
-            uint8_t mode = 0;
-            if (readRegStatus(SX1278_REG_OPMODE, &mode) == 0 &&
-                (mode & 0x07) == SX1278_MODE_STDBY) {
-                return timing.ok ? 0 : -1;
-            }
+                           SX1278_OPMODE_FSK_LF | SX1278_MODE_STDBY) != 0) {
+            continue;
         }
-    }
-    if (_deferTxErrors) {
-        if (!_standbyErrorPending) {
-            _standbyErrorPending = true;
-            _standbyTimingError = false;
-            _standbyErrorOffsetUs = 0;
+        bool wasPending = timing.pending;
+        bool timingOk = pocsagTxStandbyTimingCheck(
+            &timing, writeStarted,
+            nextBitDeadlineUs != nullptr ? *nextBitDeadlineUs : 0,
+            POCSAG_TX_TIMING_TOLERANCE_US);
+        int waitResult = waitForMode(SX1278_MODE_STDBY, &mode, &irqFlags);
+        if (wasPending && !timingOk) {
+            recordError(true, writeStarted - *nextBitDeadlineUs, mode, irqFlags);
         }
-    } else {
-        ESP_LOGE(_tag, "Could not verify SX1278 standby mode after three attempts");
+        if (waitResult == 0) {
+            if (transitionFailed) recordError(false, 0, mode, irqFlags);
+            return timing.ok && !transitionFailed ? 0 : -1;
+        }
+        transitionFailed = true;
     }
+    recordError(false, 0, mode, irqFlags);
     return -1;
 }
 
@@ -578,8 +610,16 @@ int radioHandler::startRx() {
 
     result = writeRegStatus(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_RX);
     if (result != 0) return result;
+    uint8_t mode = 0xFF;
+    uint8_t irqFlags = 0xFF;
+    if (waitForMode(SX1278_MODE_RX, &mode, &irqFlags) != 0) {
+        ESP_LOGE(_tag, "Could not verify RX mode (opmode=0x%02X irq1=0x%02X)",
+                 (unsigned)mode, (unsigned)irqFlags);
+        return -1;
+    }
     _rxActive = true;
-    ESP_LOGI(_tag, "RX started (opmode=0x%02X)", readReg(SX1278_REG_OPMODE));
+    ESP_LOGI(_tag, "RX started (opmode=0x%02X irq1=0x%02X)",
+             (unsigned)mode, (unsigned)irqFlags);
     return 0;
 }
 
@@ -655,9 +695,8 @@ int radioHandler::transmitMessage(uint32_t ric, const char *text, size_t length)
     // Do not let serial logging extend a timing-critical transmission.
     // Record diagnostics and emit them after standby and bus release.
     memset(&_spiError, 0, sizeof(_spiError));
-    _standbyErrorPending = false;
-    _standbyTimingError = false;
-    _standbyErrorOffsetUs = 0;
+    memset(&_standbyError, 0, sizeof(_standbyError));
+    memset(&_txEntryError, 0, sizeof(_txEntryError));
     _deferTxErrors = true;
 
     const uint32_t baseFrf = (uint32_t)((double)_frequency * 1000000.0 / SX1278_FSTEP);
@@ -678,13 +717,26 @@ int radioHandler::transmitMessage(uint32_t ric, const char *text, size_t length)
         writeFrequencyRaw(pocsagTxFrequency(stream[0], 31, baseFrf)) != 0) {
         result = -1;
     }
-    // The first frequency is loaded while in standby. Start the schedule
-    // immediately before TX entry so its SPI latency is checked as bit 0.
-    timing.startUs = esp_timer_get_time();
-    timing.nextDeadlineUs = timing.startUs;
-    if (result == 0 &&
-        writeRegStatus(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_TX) != 0) {
-        result = -1;
+    // The first frequency is loaded while in standby. Start bit 0 only after
+    // the hardware reports TX ready, excluding mode-transition latency from
+    // the data-bit schedule without hiding a failed TX entry.
+    if (result == 0) {
+        if (writeRegStatus(SX1278_REG_OPMODE,
+                           SX1278_OPMODE_FSK_LF | SX1278_MODE_TX) != 0) {
+            result = -1;
+        } else {
+            uint8_t mode = 0xFF;
+            uint8_t irqFlags = 0xFF;
+            if (waitForMode(SX1278_MODE_TX, &mode, &irqFlags) != 0) {
+                result = -1;
+                _txEntryError.pending = true;
+                _txEntryError.mode = mode;
+                _txEntryError.irqFlags = irqFlags;
+            } else {
+                timing.startUs = esp_timer_get_time();
+                timing.nextDeadlineUs = timing.startUs;
+            }
+        }
     }
 
     // Only a fully transmitted stream has a final deadline.
@@ -707,7 +759,7 @@ int radioHandler::transmitMessage(uint32_t ric, const char *text, size_t length)
     if (writeFrequencyRaw(baseFrf) != 0) result = -1;
     spi_device_release_bus(_spi);
     _deferTxErrors = false;
-    if (_spiError.pending || _standbyErrorPending) result = -1;
+    if (_spiError.pending || _standbyError.pending || _txEntryError.pending) result = -1;
 
     if (timing.errorPending) {
         if (timing.errorStartLate) {
@@ -720,12 +772,18 @@ int radioHandler::transmitMessage(uint32_t ric, const char *text, size_t length)
                      (long long)timing.errorOffsetUs);
         }
     }
-    if (_standbyErrorPending) {
-        if (_standbyTimingError) {
-            ESP_LOGE(_tag, "Standby missed final TX deadline by %lld us",
-                     (long long)_standbyErrorOffsetUs);
+    if (_txEntryError.pending) {
+        ESP_LOGE(_tag, "Could not verify TX mode (opmode=0x%02X irq1=0x%02X)",
+                 (unsigned)_txEntryError.mode, (unsigned)_txEntryError.irqFlags);
+    }
+    if (_standbyError.pending) {
+        if (_standbyError.timing) {
+            ESP_LOGE(_tag, "Standby missed final TX deadline by %lld us (opmode=0x%02X irq1=0x%02X)",
+                     (long long)_standbyError.offsetUs,
+                     (unsigned)_standbyError.mode, (unsigned)_standbyError.irqFlags);
         } else {
-            ESP_LOGE(_tag, "Could not verify SX1278 standby mode after three attempts");
+            ESP_LOGE(_tag, "Could not verify SX1278 standby mode after three attempts (opmode=0x%02X irq1=0x%02X)",
+                     (unsigned)_standbyError.mode, (unsigned)_standbyError.irqFlags);
         }
     }
     if (_spiError.pending) {

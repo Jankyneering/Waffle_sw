@@ -29,7 +29,7 @@ typedef struct {
 uint8_t pocsagReverse7Bits(uint8_t value);
 uint32_t pocsagTxBitOffsetUs(uint32_t bitIndex);
 void pocsagTxStandbyTimingInit(PocsagTxStandbyTiming *timing, bool checkDeadline);
-bool pocsagTxStandbyTimingCheck(PocsagTxStandbyTiming *timing, int64_t completedUs,
+bool pocsagTxStandbyTimingCheck(PocsagTxStandbyTiming *timing, int64_t writeStartedUs,
                                 int64_t finalDeadlineUs, int64_t toleranceUs);
 uint32_t pocsagEncodeCodeword(uint32_t data);
 bool pocsagEncodeMessage(uint32_t ric, const char *text, size_t length, PocsagTxMessage *output);

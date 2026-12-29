@@ -242,8 +242,8 @@ static bool testStandbyTimingRetry() {
     CHECK(pocsagTxStandbyTimingCheck(&timing, 10000, 0, 50));
     CHECK(!timing.pending);
 
-    // A successful standby write followed by a failed readback latches the
-    // original on-time result; a later retry must not turn it into a failure.
+    // The RF timing result is latched independently of later readback
+    // retries. enterStandby separately remembers any transition failure.
     pocsagTxStandbyTimingInit(&timing, true);
     CHECK(pocsagTxStandbyTimingCheck(&timing, 1050, 1000, 50));
     CHECK(!timing.pending);

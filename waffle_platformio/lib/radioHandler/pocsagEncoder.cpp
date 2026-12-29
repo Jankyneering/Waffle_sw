@@ -23,12 +23,12 @@ void pocsagTxStandbyTimingInit(PocsagTxStandbyTiming *timing, bool checkDeadline
     timing->ok = true;
 }
 
-bool pocsagTxStandbyTimingCheck(PocsagTxStandbyTiming *timing, int64_t completedUs,
+bool pocsagTxStandbyTimingCheck(PocsagTxStandbyTiming *timing, int64_t writeStartedUs,
                                 int64_t finalDeadlineUs, int64_t toleranceUs) {
     if (timing == NULL) return false;
     if (!timing->pending) return timing->ok;
     timing->pending = false;
-    timing->ok = completedUs <= finalDeadlineUs + toleranceUs;
+    timing->ok = writeStartedUs <= finalDeadlineUs + toleranceUs;
     return timing->ok;
 }
 

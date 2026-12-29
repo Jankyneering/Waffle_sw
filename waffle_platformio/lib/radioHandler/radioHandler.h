@@ -185,6 +185,7 @@ private:
     // --- SX1278 packet mode: direct register access ---
     int writeRegStatus(uint8_t addr, uint8_t value);
     int readRegStatus(uint8_t addr, uint8_t *value);
+    int waitForMode(uint8_t expectedMode, uint8_t *lastMode, uint8_t *lastIrqFlags);
     int enterStandby(int64_t *nextBitDeadlineUs = nullptr);
     void writeReg(uint8_t addr, uint8_t value);
     uint8_t readReg(uint8_t addr);
@@ -213,12 +214,18 @@ private:
         uint32_t frf;
         int code;
     } PocsagSpiError;
+    typedef struct {
+        bool pending;
+        bool timing;
+        int64_t offsetUs;
+        uint8_t mode;
+        uint8_t irqFlags;
+    } PocsagModeError;
 
     bool _deferTxErrors = false;
     PocsagSpiError _spiError = {};
-    bool _standbyErrorPending = false;
-    bool _standbyTimingError = false;
-    int64_t _standbyErrorOffsetUs = 0;
+    PocsagModeError _standbyError = {};
+    PocsagModeError _txEntryError = {};
 
     int transmitCodeword(uint32_t codeword, uint32_t baseFrf, PocsagTxTiming *timing);
     static void IRAM_ATTR dio0IsrHandler(void *arg);
