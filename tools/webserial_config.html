@@ -511,8 +511,8 @@
                         </label>
                     </div>
                     <div>
-                        <label for="timezoneOffset">UTC offset (hours)</label>
-                        <input type="number" id="timezoneOffset" value="0" min="-12" max="14" step="1" style="width:120px;">
+                        <label for="timezoneOffset">UTC offset (hours; fractions supported)</label>
+                        <input type="number" id="timezoneOffset" value="0" min="-12" max="14" step="any" style="width:140px;">
                     </div>
                     <div id="timeSourceHelp" style="color:#aaa;font-size:0.8em;margin-top:8px;">
                         Time RIC mode: only the configured time RIC updates the clock automatically; WiFi NTP is ignored.
@@ -520,13 +520,19 @@
                     <div style="color:#666;font-size:0.8em;margin-top:6px;">
                         RIC 200/216 are treated as UTC; RIC 208/224 as local wall time. The fixed UTC offset is used for local display and local-RIC conversion; daylight saving time is not automatic.
                     </div>
+                    <div style="margin-top:8px;">
+                        <label for="timeUseBrowserOffset" style="display:flex;gap:6px;align-items:center;">
+                            <input type="checkbox" id="timeUseBrowserOffset" checked>
+                            Use the browser's current UTC offset when setting time
+                        </label>
+                    </div>
                     <div class="screen-controls" style="margin-top:10px;align-items:center;">
                         <button id="btnSetTime" type="button">Set time from WebUI</button>
                         <span id="timeSetStatus" style="color:#888;font-size:0.8em;"></span>
                     </div>
                     <div style="color:#666;font-size:0.8em;margin-top:6px;">
-                        Set time from WebUI sends the browser's current Unix time once, regardless of the automatic source. It can initialize the clock before the first time RIC arrives.
-                        Use Actions → Write to Device to apply source, RIC, and offset changes; the manual button acts immediately.
+                        Set time from WebUI sends the browser's current Unix time once, regardless of the automatic source. With browser offset enabled, it also saves the detected fixed offset (including fractional-hour and current DST offsets). It can initialize the clock before the first time RIC arrives.
+                        NTP supplies UTC only and cannot detect the region or DST; after a DST change, use this button again or edit the offset. Use Actions → Write to Device to apply source, RIC, and offset changes; the manual button acts immediately.
                     </div>
                 </details>
 
@@ -977,6 +983,7 @@
         let messageExportTimer = null;
         let messageRestorePending = null;
         let configUploadPending = null;
+        let configUploadActive = false;
         let fullBackupInProgress = false;
 
         const $ = id => document.getElementById(id);
@@ -1133,6 +1140,10 @@
         }
 
         function sendScreenCapture(automatic = false) {
+            if (configUploadActive) {
+                if (!automatic) showStatus('Wait for the configuration upload to finish before capturing the screen', true);
+                return Promise.resolve(false);
+            }
             const request = { automatic, hide: automatic && automaticScreenCaptureLogsHidden() };
             screenCaptureRequests.push(request);
             const result = sendCommand('SCREEN_CAPTURE', !request.hide);
@@ -1284,6 +1295,43 @@
         const MAX_RICS = 32;
         const POCSAG_MAX_RIC = 2097151;
         const MAX_WIFI_NETWORKS = 32;
+        const SERIAL_CMD_MAX_BYTES = 4095;
+
+        function configUtf8Length(value) {
+            return new TextEncoder().encode(String(value ?? '')).length;
+        }
+
+        function validateConfigTextField(value, maximum, label) {
+            const text = String(value ?? '');
+            if (configUtf8Length(text) > maximum) {
+                throw new Error(`${label} exceeds ${maximum} UTF-8 bytes`);
+            }
+            return text;
+        }
+
+        function normalizedTimezoneOffset(value) {
+            const offset = Number(value);
+            if (!Number.isFinite(offset) || offset < -12 || offset > 14) {
+                throw new Error('UTC offset must be between -12 and +14 hours');
+            }
+            return Math.round(offset * 60) / 60;
+        }
+
+        function validateConfigUploadFields(addrs, wifiNets) {
+            validateConfigTextField($('pagerName').value, 31, 'Pager name');
+            validateConfigTextField($('callsign').value, 31, 'Callsign');
+            validateConfigTextField($('dapnetUser').value, 31, 'DAPNET username');
+            validateConfigTextField($('dapnetPass').value, 63, 'DAPNET password');
+            validateConfigTextField($('ntfyUrl').value.trim(), 255, 'ntfy URL');
+            validateConfigTextField($('ntfyUser').value, 63, 'ntfy username');
+            validateConfigTextField($('ntfyPass').value, 127, 'ntfy password');
+            validateConfigTextField($('ntfyTopic').value.trim(), 127, 'ntfy topic');
+            addrs.forEach((entry, index) => validateConfigTextField(entry.c, 31, `RIC slot ${index} comment`));
+            wifiNets.forEach((entry, index) => {
+                validateConfigTextField(entry.ssid, 31, `WiFi slot ${index} SSID`);
+                validateConfigTextField(entry.pass, 63, `WiFi slot ${index} password`);
+            });
+        }
 
         function buildWiFiTable() {
             const tbody = $('wifiTable');
@@ -2284,7 +2332,7 @@
             $('xtimeAddress').disabled = wifi && !fallback;
             $('timeSourceHelp').textContent = wifi
                 ? (fallback
-                    ? 'WiFi mode: NTP is preferred. When WiFi or NTP is unavailable, direct time RIC updates are allowed; a successful NTP sync suppresses fallback again. Push-delivered stale time updates remain blocked.'
+                    ? 'WiFi mode: NTP is preferred. When WiFi or NTP is unavailable, direct time RIC updates are allowed; a successful NTP sync suppresses fallback again. Fresh push-delivered time updates are transport-adjusted; stale or backward updates remain blocked.'
                     : 'WiFi mode: NTP updates the clock when connected; time RIC messages are ignored. The UTC offset is applied to the displayed local time.')
                 : 'Time RIC mode: only the configured time RIC updates the clock automatically; WiFi NTP is ignored.';
         }
@@ -2385,7 +2433,7 @@
                 if (hex.length >= SCREEN_W * SCREEN_H / 8 * 2) {
                     renderScreen(hex);
                 }
-            } else if (screenCaptureActive) {
+            } else if (screenCaptureActive && !line.startsWith('OK:') && !line.startsWith('ERR:')) {
                 // Hex data line during screen capture
                 if (/^[0-9A-Fa-f]+$/.test(line)) {
                     screenHexLines.push(line);
@@ -2482,6 +2530,10 @@
                     showStatus(line.substring(3), false);
                 }
             } else if (line.startsWith('ERR:')) {
+                if (configUploadActive && line === 'ERR:Display not ready yet') {
+                    log(line);
+                    return;
+                }
                 if (settleConfigUploadCommand(new Error(line.substring(4)), line)) return;
                 if (settleMessageRestore(new Error(line.substring(4)), line)) return;
                 if (line.includes('SET_TIME')) $('timeSetStatus').textContent = line.substring(4);
@@ -2606,14 +2658,24 @@
             });
         }
 
+        function configUploadStage(command) {
+            const parts = String(command).split(' ');
+            const indexed = parts[0] === 'RIC_SET' || parts[0] === 'WIFI_SET' || parts[0] === 'RINGTONE_SET';
+            return parts.slice(0, indexed ? 2 : 1).join(' ');
+        }
+
         function settleConfigUploadCommand(error, line = '') {
             const pending = configUploadPending;
             if (!pending) return false;
             if (!error && line !== pending.expected && !line.startsWith(pending.expected + ' ')) return false;
             clearTimeout(pending.timer);
             configUploadPending = null;
-            if (error) pending.reject(error);
-            else pending.resolve(line);
+            if (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                pending.reject(new Error(`${pending.stage}: ${message}`));
+            } else {
+                pending.resolve(line);
+            }
             return true;
         }
 
@@ -2621,8 +2683,13 @@
             if (configUploadPending) {
                 return Promise.reject(new Error('Another configuration command is already pending'));
             }
+            const stage = configUploadStage(command);
+            const byteLength = configUtf8Length(command);
+            if (byteLength > SERIAL_CMD_MAX_BYTES) {
+                return Promise.reject(new Error(`${stage}: command is ${byteLength} bytes; the pager accepts at most ${SERIAL_CMD_MAX_BYTES}`));
+            }
             return new Promise((resolve, reject) => {
-                configUploadPending = { expected, resolve, reject, timer: null };
+                configUploadPending = { expected, stage, byteLength, resolve, reject, timer: null };
                 configUploadPending.timer = setTimeout(() => {
                     settleConfigUploadCommand(new Error(`Timed out waiting for ${expected}`));
                 }, timeoutMs);
@@ -3389,12 +3456,17 @@
         }
 
         async function writeConfigToDevice() {
+            if (configUploadActive) {
+                showStatus('A configuration upload is already in progress', true);
+                return false;
+            }
             const btn = $('btnSetConfig');
             btn.disabled = true;
             const progress = $('configProgress');
             const bar = $('configProgressBar');
             const text = $('configProgressText');
             progress.style.display = 'block';
+            configUploadActive = true;
 
             let addrs;
             let wifiNets;
@@ -3412,6 +3484,8 @@
                 addrs = getAddressesFromTable();
                 wifiNets = getWiFiNetworksFromTable();
                 customRingtoneData = getCustomRingtonesFromEditor();
+                validateConfigUploadFields(addrs, wifiNets);
+                const timezoneOffset = normalizedTimezoneOffset($('timezoneOffset').value);
                 const frequency = parseFloat($('frequency').value);
                 const frequencyOffset = parseFloat($('frequencyOffset').value);
                 if (!Number.isFinite(frequency) || frequency < 137 || frequency > 960) {
@@ -3457,7 +3531,7 @@
                     PAGER_NAME: $('pagerName').value,
                     CALLSIGN: $('callsign').value,
                     XTIME_ADDRESS: parseInt($('xtimeAddress').value) || 208,
-                    TIMEZONE_OFFSET_H: parseInt($('timezoneOffset').value) || 0,
+                    TIMEZONE_OFFSET_H: timezoneOffset,
                     TIME_SOURCE: Number($('timeSource').value) === 1 ? 1 : 0,
                     TIME_RIC_FALLBACK: $('timeRicFallback').checked,
                     MSG_NEWEST_FIRST: messageNewestFirst,
@@ -3499,7 +3573,7 @@
                 await send('WIFI_BEGIN ' + JSON.stringify({
                     enabled: $('wifiEnabled').checked,
                     interval: parseInt($('wifiInterval').value) || 5,
-                    timezone: parseInt($('timezoneOffset').value) || 0,
+                    timezone: timezoneOffset,
                     user: $('dapnetUser').value,
                     pass: $('dapnetPass').value,
                     ntfyEnabled: $('ntfyEnabled').checked,
@@ -3563,6 +3637,7 @@
                 showStatus('Config write failed: ' + e.message, true);
                 return false;
             } finally {
+                configUploadActive = false;
                 btn.disabled = false;
             }
         }
@@ -3925,18 +4000,41 @@
                 showStatus('Connect the device before setting its time', true);
                 return false;
             }
-            const epoch = Math.floor(Date.now() / 1000);
-            if (!Number.isFinite(epoch) || epoch <= 0) {
-                $('timeSetStatus').textContent = 'The browser clock is unavailable';
-                showStatus('Cannot set time from an invalid browser clock', true);
+            try {
+                const now = new Date();
+                const epoch = Math.floor(now.getTime() / 1000);
+                if (!Number.isFinite(epoch) || epoch <= 0) {
+                    throw new Error('The browser clock is unavailable');
+                }
+                let command = `SET_TIME ${epoch}`;
+                let offsetStatus = '';
+                const useBrowserOffset = $('timeUseBrowserOffset') && $('timeUseBrowserOffset').checked;
+                if (useBrowserOffset) {
+                    const offsetMinutes = -now.getTimezoneOffset();
+                    if (!Number.isInteger(offsetMinutes)) {
+                        throw new Error('The browser UTC offset is unavailable');
+                    }
+                    const offset = normalizedTimezoneOffset(offsetMinutes / 60);
+                    const offsetArgument = (offsetMinutes / 60).toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
+                    command += ` ${offsetArgument}`;
+                    $('timezoneOffset').value = String(offset);
+                    let zone = '';
+                    try {
+                        zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+                    } catch (e) {}
+                    offsetStatus = `; browser offset ${offset} hours${zone ? ` (${zone})` : ''}`;
+                }
+                const sent = await sendCommand(command);
+                $('timeSetStatus').textContent = sent
+                    ? `Sent Unix time ${epoch}${offsetStatus}; waiting for device acknowledgement`
+                    : 'Could not send the time command';
+                showStatus(sent ? 'Time command sent' : 'Could not set time', !sent);
+                return sent;
+            } catch (e) {
+                $('timeSetStatus').textContent = e.message;
+                showStatus('Could not set time: ' + e.message, true);
                 return false;
             }
-            const sent = await sendCommand(`SET_TIME ${epoch}`);
-            $('timeSetStatus').textContent = sent
-                ? `Sent Unix time ${epoch}; waiting for device acknowledgement`
-                : 'Could not send the time command';
-            showStatus(sent ? 'Time command sent' : 'Could not set time', !sent);
-            return sent;
         }
 
         $('btnSetConfig').addEventListener('click', writeConfigToDevice);

@@ -81,11 +81,11 @@ The clock appears only on the main idle screen. RF RSSI bars use UHF radio measu
 
 **Settings → Time settings** selects the automatic clock source. `TIME_SOURCE: 0` uses the configured time RIC and is the default, including for older configurations; `TIME_SOURCE: 1` uses WiFi NTP. RIC mode ignores NTP. WiFi mode ignores time-RIC updates unless `TIME_RIC_FALLBACK` is enabled and NTP is unavailable. Changing the source invalidates the previous automatic clock until the new source or a manual update sets it.
 
-RIC 200/216 XTIME messages are treated as UTC. RIC 208/224 messages are treated as local wall time and converted to the internal UTC clock using `TIMEZONE_OFFSET_H`; the same fixed offset is used for local display. Daylight saving time is not automatic, so the offset must match the time RIC's local timezone. WiFi mode uses NTP for the UTC clock and applies the offset for display. Optional `TIME_RIC_FALLBACK` allows direct RIC updates while WiFi or NTP is unavailable; a successful NTP sync suppresses fallback again. The option defaults to off.
+RIC 200/216 XTIME messages are treated as UTC. RIC 208/224 messages are treated as local wall time and converted to the internal UTC clock using `TIMEZONE_OFFSET_H`; the same fixed offset is used for local display. The offset is expressed in hours and supports fractional values rounded to the nearest minute. Daylight saving time is not automatic, so the offset must match the time RIC's local timezone. WiFi mode uses NTP for the UTC clock and applies the saved offset for display. Optional `TIME_RIC_FALLBACK` allows direct RIC updates while WiFi or NTP is unavailable; a successful NTP sync suppresses fallback again. The option defaults to off.
 
-Push-delivered XTIME messages from ntfy or DAPNET cannot initialize the clock or move it backward. They are also ignored when their message timestamp is more than 60 seconds old, preventing delayed or cached copies from resetting the seconds to `00`. Direct RF and simulated RF time messages retain the existing update behavior.
+Push-delivered XTIME messages from ntfy or DAPNET cannot initialize an invalid clock or move it backward. Fresh messages use their timestamp to compensate for transport delay and XTIME's minute precision, allowing a slow clock to be corrected without resetting it to an old minute. Messages more than 60 seconds old, timestamps more than 300 seconds ahead of the pager, content/timestamp mismatches over 90 seconds, and forward corrections over 300 seconds are rejected. Direct RF and simulated RF time messages retain the existing update behavior.
 
-**Set time from WebUI** sends the browser's current Unix time once with `SET_TIME <epoch>`, regardless of the selected automatic source. The pager displays that UTC timestamp using its configured offset. This manual update can initialize the clock before the first time RIC arrives, including the initial ntfy timestamp baseline; subsequent automatic updates still follow the selected source.
+**Set time from WebUI** sends the browser's current Unix time with `SET_TIME <epoch> [offset-hours]`, regardless of the selected automatic source. When **Use the browser's current UTC offset when setting time** is enabled (the default), the WebUI detects the current browser offset, including fractional-hour and current DST offsets, sends it as the optional second argument, and saves it on the pager. Disable that option to retain the manually configured offset and use the legacy one-argument command. This manual update can initialize the clock before the first time RIC arrives, including the initial ntfy timestamp baseline; subsequent automatic updates still follow the selected source. NTP supplies UTC only and cannot detect an IANA region or DST rules, so the saved fixed offset must be refreshed after a DST change.
 
 ### RIC notification priorities, patterns, and melodies
 
@@ -382,9 +382,9 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
 - `PAGER_NAME` : Optional pager name, up to 31 UTF-8 bytes, used in full-backup metadata and filenames. Defaults to `Waffle` when absent.
 - `CALLSIGN` : Your callsign, will be displayed on the screen.
 - `XTIME_ADDRESS` : The address of the XTIME POCSAG messages used when `TIME_SOURCE` is RIC. DAPNET uses RIC 200/216 for UTC and RIC 208/224 for local German time; the default is 208.
-- `TIMEZONE_OFFSET_H` : Fixed UTC offset in hours (-12 to +14) for local display and for converting local RIC timestamps to the internal UTC clock. Daylight saving time is not automatic.
-- `TIME_SOURCE` : Automatic clock source: `0` selects the time RIC (default, including when absent from older configs), and `1` selects WiFi NTP. The unselected automatic source is ignored unless fallback is enabled. `SET_TIME <epoch>` remains available as a one-shot manual update.
-- `TIME_RIC_FALLBACK` : Optional boolean, default `false`. In WiFi/NTP mode, `true` allows direct time-RIC updates while WiFi is disconnected or NTP has not succeeded. A successful NTP sync suppresses fallback until the next outage. Push-delivered stale/backward time updates remain blocked.
+- `TIMEZONE_OFFSET_H` : Fixed UTC offset in hours (-12 to +14), rounded to the nearest minute and accepting fractional values, for local display and for converting local RIC timestamps to the internal UTC clock. Daylight saving time is not automatic.
+- `TIME_SOURCE` : Automatic clock source: `0` selects the time RIC (default, including when absent from older configs), and `1` selects WiFi NTP. The unselected automatic source is ignored unless fallback is enabled. `SET_TIME <epoch> [offset-hours]` remains available as a one-shot manual update.
+- `TIME_RIC_FALLBACK` : Optional boolean, default `false`. In WiFi/NTP mode, `true` allows direct time-RIC updates while WiFi is disconnected or NTP has not succeeded. A successful NTP sync suppresses fallback until the next outage. Fresh push-delivered updates are transport-adjusted; stale/backward time updates remain blocked.
 - `MSG_NEWEST_FIRST` : Stored-message order. `true` shows newest messages first (default); `false` shows oldest first. Also editable in the device Settings menu and web UI.
 - `DEBUG_VERBOSE` : Received-RIC debug logging: `0` disables per-RIC/message logs, `1` logs every decoded RIC and completed-message length without message text (default), and `2` includes detailed address and full-message logs. Also editable in the device Settings menu and web UI; changes apply immediately.
 - `BACKLIGHT_SLEEP_TIME` : Backlight ON time after user or subscribed-RIC activity, from 10 to 120 seconds. Defaults to 10 when absent.
@@ -510,13 +510,14 @@ SX1278 (FSK) or SX1262 (GFSK) ──DIO IRQ──> radioHandler
 
 ## Serial Command Reference
 
-The device listens on UART0 at 115200 baud. Commands are newline-terminated ASCII strings.
+The device listens on UART0 at 115200 baud. Commands are newline-terminated ASCII strings. A command may contain at most 4095 UTF-8 bytes; oversized commands are discarded through the next newline and return `ERR:Command too long` rather than being parsed after truncation. The WebUI validates field and command sizes before upload and suspends screen captures while writing configuration so their responses cannot be confused with configuration acknowledgements.
 
 ```
 PING                      -> PONG
 CONFIG_GET                -> CONFIG:{"CALLSIGN":"...","XTIME_ADDRESS":208,...}
 CONFIG_SET {"CALLSIGN":..} -> OK:Config saved
-SET_TIME <unix-epoch>     -> OK:SET_TIME or ERR:<reason>
+SET_TIME <unix-epoch> [offset-hours]
+                           -> OK:SET_TIME or ERR:<reason>; optional offset is saved
 MSG_GET                   -> MSGS_BEGIN\n<csv lines>\nMSGS_END
 MSG_CLEAR                 -> OK:Messages cleared
 MSG_RESTORE_BEGIN         -> OK:MSG_RESTORE_BEGIN

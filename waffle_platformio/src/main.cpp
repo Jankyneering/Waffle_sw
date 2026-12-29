@@ -157,7 +157,7 @@ typedef struct {
 char CALLSIGN[32] = "N0CALL";
 char PAGER_NAME[32] = "Waffle";
 int XTIME_ADDRESS = 208;
-int TIMEZONE_OFFSET_H = 0;
+double TIMEZONE_OFFSET_H = 0;
 typedef enum {
     TIME_SOURCE_RIC = 0,
     TIME_SOURCE_WIFI = 1
@@ -594,10 +594,15 @@ esp_vfs_spiffs_conf_t spiffsConfig = {
     .format_if_mount_failed = true,
 };
 
-static int sanitizeTimezoneOffset(int offset) {
+static double sanitizeTimezoneOffset(double offset) {
+    if (!isfinite(offset)) return 0;
     if (offset < -12) return -12;
     if (offset > 14) return 14;
-    return offset;
+    return round(offset * 60.0) / 60.0;
+}
+
+static int timezoneOffsetMinutes() {
+    return (int)lround(TIMEZONE_OFFSET_H * 60.0);
 }
 
 static TimeSource sanitizeTimeSource(int source) {
@@ -826,10 +831,15 @@ static void parseDisplayConfig(cJSON *root) {
 
 static void applyTimezone() {
     char tz[32];
-    if (TIMEZONE_OFFSET_H == 0) {
+    int offsetMinutes = timezoneOffsetMinutes();
+    if (offsetMinutes == 0) {
         snprintf(tz, sizeof(tz), "UTC0");
     } else {
-        snprintf(tz, sizeof(tz), "UTC%+d", -TIMEZONE_OFFSET_H);
+        int posixMinutes = -offsetMinutes;
+        char sign = posixMinutes < 0 ? '-' : '+';
+        int absoluteMinutes = abs(posixMinutes);
+        snprintf(tz, sizeof(tz), "UTC%c%d:%02d", sign,
+                 absoluteMinutes / 60, absoluteMinutes % 60);
     }
     if (setenv("TZ", tz, 1) != 0) {
         ESP_LOGE(TAG_MAIN, "Failed to set timezone");
@@ -933,7 +943,7 @@ void readConfig() {
 
     cJSON *timezoneOffset = cJSON_GetObjectItem(root, "TIMEZONE_OFFSET_H");
     if (timezoneOffset != NULL && cJSON_IsNumber(timezoneOffset)) {
-        TIMEZONE_OFFSET_H = sanitizeTimezoneOffset(timezoneOffset->valueint);
+        TIMEZONE_OFFSET_H = sanitizeTimezoneOffset(timezoneOffset->valuedouble);
     }
     parseTimeSourceConfig(root);
 
@@ -1115,6 +1125,9 @@ static bool ricTimeUpdateAllowed() {
 }
 
 #define PUSH_XTIME_MAX_AGE_SEC 60
+#define PUSH_XTIME_MAX_FUTURE_SKEW_SEC 300
+#define PUSH_XTIME_MAX_CONTENT_SKEW_SEC 90
+#define PUSH_XTIME_MAX_FORWARD_CORRECTION_SEC 300
 
 void setTime(const char *msg, bool fromPush = false, time_t messageTimestamp = 0) {
     if (!ricTimeUpdateAllowed()) {
@@ -1160,13 +1173,35 @@ void setTime(const char *msg, bool fromPush = false, time_t messageTimestamp = 0
             return;
         }
         time_t now = time(NULL);
-        bool stale = messageTimestamp > 0 && fabs(difftime(now, messageTimestamp)) > PUSH_XTIME_MAX_AGE_SEC;
-        if (stale || t < now) {
-            ESP_LOGI(TAG_MAIN, "Ignoring stale or backward push XTIME update");
+        double age = messageTimestamp > 0 ? difftime(now, messageTimestamp) : 0;
+        double contentSkew = difftime(t, messageTimestamp > 0 ? messageTimestamp : now);
+        bool stale = messageTimestamp > 0 &&
+                     (age > PUSH_XTIME_MAX_AGE_SEC || age < -PUSH_XTIME_MAX_FUTURE_SKEW_SEC);
+        if (stale || fabs(contentSkew) > PUSH_XTIME_MAX_CONTENT_SKEW_SEC) {
+            ESP_LOGI(TAG_MAIN, "Ignoring stale or inconsistent push XTIME update");
             return;
         }
+
+        double transportDelay = messageTimestamp > 0 ? fmax(0.0, age) : 0.0;
+        double reference = messageTimestamp > 0
+                               ? fmax((double)t, (double)messageTimestamp)
+                               : (double)t;
+        double adjusted = reference + transportDelay;
+        double delta = adjusted - (double)now;
+        if (delta < 0) {
+            ESP_LOGI(TAG_MAIN, "Keeping current clock; push XTIME would move it backward");
+            return;
+        }
+        if (delta > PUSH_XTIME_MAX_FORWARD_CORRECTION_SEC) {
+            ESP_LOGI(TAG_MAIN, "Ignoring excessive forward push XTIME correction");
+            return;
+        }
+        t = (time_t)adjusted;
     }
     ESP_LOGI(TAG_RADIO, "Setting time from %s: %s", utc ? "UTC" : "local", asctime(&tm));
+    if (fromPush) {
+        ESP_LOGI(TAG_RADIO, "Push transport-adjusted epoch: %ld", (long)t);
+    }
     setClockFromEpoch(t);
 }
 
@@ -2565,7 +2600,7 @@ static bool syncTimeOverWifi() {
     localtime_r(&now, &timeInfo);
     char timeStr[32];
     strftime(timeStr, sizeof(timeStr), "%Y-%m-%d %H:%M:%S", &timeInfo);
-    ESP_LOGI(TAG_WIFI, "Time synced over WiFi: %s (UTC%+d)", timeStr, TIMEZONE_OFFSET_H);
+    ESP_LOGI(TAG_WIFI, "Time synced over WiFi: %s (UTC offset %.2f hours)", timeStr, TIMEZONE_OFFSET_H);
     ntpTimeAvailable = true;
     markClockUpdated();
     return true;
@@ -3262,13 +3297,38 @@ static void serialHandleCommand(const char *cmd) {
         char *end = NULL;
         errno = 0;
         long long epoch = strtoll(value, &end, 10);
-        if (errno == ERANGE || end == value || *end != '\0' || epoch <= 0 ||
-            (long long)(time_t)epoch != epoch) {
+        bool valid = errno != ERANGE && end != value && epoch > 0 &&
+                     (long long)(time_t)epoch == epoch;
+        double offset = TIMEZONE_OFFSET_H;
+        bool hasOffset = false;
+        if (valid && *end != '\0') {
+            if (*end != ' ') {
+                valid = false;
+            } else {
+                const char *offsetValue = end + 1;
+                char *offsetEnd = NULL;
+                errno = 0;
+                offset = strtod(offsetValue, &offsetEnd);
+                hasOffset = true;
+                valid = errno != ERANGE && offsetEnd != offsetValue && *offsetEnd == '\0' &&
+                        isfinite(offset) && offset >= -12 && offset <= 14;
+                if (valid) offset = sanitizeTimezoneOffset(offset);
+            }
+        }
+        if (!valid) {
             serialWrite("ERR:Invalid SET_TIME\n", sizeof("ERR:Invalid SET_TIME\n") - 1);
             return;
         }
+        if (hasOffset) {
+            TIMEZONE_OFFSET_H = offset;
+            applyTimezone();
+        }
         if (!setClockFromEpoch((time_t)epoch)) {
             serialWrite("ERR:SET_TIME failed\n", sizeof("ERR:SET_TIME failed\n") - 1);
+            return;
+        }
+        if (hasOffset && !saveConfig()) {
+            serialWrite("ERR:Config save failed\n", sizeof("ERR:Config save failed\n") - 1);
             return;
         }
         serialWrite("OK:SET_TIME\n", sizeof("OK:SET_TIME\n") - 1);
@@ -3338,7 +3398,7 @@ static void serialHandleCommand(const char *cmd) {
         }
         cJSON *timezone = cJSON_GetObjectItem(root, "TIMEZONE_OFFSET_H");
         if (timezone != NULL && cJSON_IsNumber(timezone)) {
-            TIMEZONE_OFFSET_H = sanitizeTimezoneOffset(timezone->valueint);
+            TIMEZONE_OFFSET_H = sanitizeTimezoneOffset(timezone->valuedouble);
             applyTimezone();
         }
         parseTimeSourceConfig(root);
@@ -3471,7 +3531,7 @@ static void serialHandleCommand(const char *cmd) {
         }
         cJSON *timezone = cJSON_GetObjectItem(root, "timezone");
         if (timezone != NULL && cJSON_IsNumber(timezone)) {
-            TIMEZONE_OFFSET_H = sanitizeTimezoneOffset(timezone->valueint);
+            TIMEZONE_OFFSET_H = sanitizeTimezoneOffset(timezone->valuedouble);
             applyTimezone();
         }
         parseTimeSourceConfig(root);
@@ -3570,7 +3630,7 @@ static void serialHandleCommand(const char *cmd) {
         }
         cJSON *timezone = cJSON_GetObjectItem(root, "TIMEZONE_OFFSET_H");
         if (timezone != NULL && cJSON_IsNumber(timezone)) {
-            TIMEZONE_OFFSET_H = sanitizeTimezoneOffset(timezone->valueint);
+            TIMEZONE_OFFSET_H = sanitizeTimezoneOffset(timezone->valuedouble);
             applyTimezone();
         }
         parseTimeSourceConfig(root);
@@ -3672,7 +3732,7 @@ static void serialHandleCommand(const char *cmd) {
             fclose(out);
             serialWrite("OK:Message deleted\n", 19);
         } else {
-            serialWrite("ERR:Write failed\n", 16);
+            serialWrite("ERR:Write failed\n", sizeof("ERR:Write failed\n") - 1);
         }
     } else if (strncmp(cmd, "MSG_READ ", 9) == 0) {
         MessageStoreLock lock;
@@ -3707,7 +3767,7 @@ static void serialHandleCommand(const char *cmd) {
                 fclose(out);
                 serialWrite("OK:Message updated\n", 19);
             } else {
-                serialWrite("ERR:Write failed\n", 16);
+                serialWrite("ERR:Write failed\n", sizeof("ERR:Write failed\n") - 1);
             }
         } else {
             serialWrite("ERR:Invalid index\n", 18);
@@ -3750,14 +3810,14 @@ static void serialHandleCommand(const char *cmd) {
             serialWrite("FILES_END\n", 10);
             closedir(dir);
         } else {
-            serialWrite("ERR:Cannot open /spiffs\n", 23);
+            serialWrite("ERR:Cannot open /spiffs\n", sizeof("ERR:Cannot open /spiffs\n") - 1);
         }
     } else if (strncmp(cmd, "SPLASH", 6) == 0) {
         // Redisplay splash screen on demand (no reset needed)
         if (displayReady) {
             uiHandler.splashScreen(true);
             displayActivityPending = true;
-            serialWrite("OK:Splash shown\n", 15);
+            serialWrite("OK:Splash shown\n", sizeof("OK:Splash shown\n") - 1);
             serialWrite("EVT:SCREEN\n", 11); // trigger web tool capture
         } else {
             serialWrite("ERR:Display not ready\n", 22);
@@ -3816,13 +3876,13 @@ static void serialHandleCommand(const char *cmd) {
         int simRic = atoi(p);
         const char *sp1 = strchr(p, ' ');
         if (sp1 == NULL) {
-            serialWrite("ERR:Usage: SIM_MSG <ric> <rssi> <text>\n", 36);
+            serialWrite("ERR:Usage: SIM_MSG <ric> <rssi> <text>\n", sizeof("ERR:Usage: SIM_MSG <ric> <rssi> <text>\n") - 1);
             return;
         }
         int simRssi = atoi(sp1 + 1);
         const char *sp2 = strchr(sp1 + 1, ' ');
         if (sp2 == NULL) {
-            serialWrite("ERR:Usage: SIM_MSG <ric> <rssi> <text>\n", 36);
+            serialWrite("ERR:Usage: SIM_MSG <ric> <rssi> <text>\n", sizeof("ERR:Usage: SIM_MSG <ric> <rssi> <text>\n") - 1);
             return;
         }
         const char *simText = sp2 + 1;
@@ -3861,6 +3921,7 @@ void vSerialTask(void *pvParameters) {
     ESP_LOGI(TAG_MAIN, "Serial command interface ready (stdin/stdout)");
 
     int cmdLen = 0;
+    bool cmdOverflow = false;
     uint8_t rxBuf[64];
 
     for (;;) {
@@ -3869,20 +3930,23 @@ void vSerialTask(void *pvParameters) {
             for (int i = 0; i < len; i++) {
                 char c = (char)rxBuf[i];
                 if (c == '\n' || c == '\r') {
-                    if (cmdLen > 0) {
+                    if (cmdOverflow) {
+                        serialWrite("ERR:Command too long\n", sizeof("ERR:Command too long\n") - 1);
+                        cmdOverflow = false;
+                        cmdLen = 0;
+                    } else if (cmdLen > 0) {
                         cmdBuf[cmdLen] = 0;
                         ESP_LOGI(TAG_MAIN, "Serial cmd (%d bytes): %.40s", cmdLen, cmdBuf);
                         serialHandleCommand(cmdBuf);
                         cmdLen = 0;
                     }
-                } else if (cmdLen < SERIAL_CMD_MAX - 1) {
-                    cmdBuf[cmdLen++] = c;
-                } else {
-                    // Buffer full — command will be truncated
-                    static bool overflowWarned = false;
-                    if (!overflowWarned) {
-                        ESP_LOGW(TAG_MAIN, "Serial cmd buffer overflow! Command truncated.");
-                        overflowWarned = true;
+                } else if (!cmdOverflow) {
+                    if (cmdLen < SERIAL_CMD_MAX - 1) {
+                        cmdBuf[cmdLen++] = c;
+                    } else {
+                        cmdOverflow = true;
+                        cmdLen = 0;
+                        ESP_LOGW(TAG_MAIN, "Serial cmd buffer overflow; discarding command");
                     }
                 }
             }
