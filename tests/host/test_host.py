@@ -202,25 +202,65 @@ class SourceInvariantTests(unittest.TestCase):
         self.assertIn("POCSAG_TX_TIMING_TOLERANCE_US", RADIO.read_text())
         self.assertIn("PocsagTxTiming timing = {};", source)
         self.assertIn("timing.nextDeadlineUs = timing.startUs;", source)
-        self.assertIn("enterStandby(&timing.nextDeadlineUs)", source)
-        self.assertLess(source.rindex("enterStandby(&timing.nextDeadlineUs)"), source.index("spi_device_release_bus"))
+        self.assertEqual(source.count("SX1278_MODE_TX"), 1)
+        self.assertLess(
+            source.index("writeFrequencyRaw(pocsagTxFrequency(stream[0], 31, baseFrf))"),
+            source.index("timing.startUs = esp_timer_get_time();"),
+        )
+        self.assertLess(
+            source.index("timing.startUs = esp_timer_get_time();"),
+            source.index("SX1278_MODE_TX"),
+        )
+        self.assertIn(
+            "writeRegStatus(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_TX)",
+            source,
+        )
+        final_standby = "enterStandby(streamCompleted ? &timing.nextDeadlineUs : nullptr)"
+        self.assertIn("bool streamCompleted = false;", source)
+        self.assertIn("streamCompleted = result == 0 && timing.bitIndex == streamLength * 32;", source)
+        self.assertIn(final_standby, source)
+        self.assertLess(source.rindex(final_standby), source.index("spi_device_release_bus"))
+
+    def test_tx_defers_diagnostics_and_latches_standby_timing(self):
+        radio = RADIO.read_text()
+        source = function_source(RADIO, "int radioHandler::transmitMessage", "// IRQ handler")
+        self.assertNotIn("esp_task_wdt", radio)
+        mutex = function_source(MAIN, "static bool takeRadioOperationMutex", "static bool applyPocsagBridgeState")
+        self.assertNotIn("esp_task_wdt_reset", mutex)
+        self.assertIn("_deferTxErrors = true;", source)
+        self.assertLess(source.index("spi_device_release_bus"), source.index("_deferTxErrors = false;"))
+        self.assertLess(source.index("_deferTxErrors = false;"), source.index("if (timing.errorPending)"))
+        self.assertLess(source.index("spi_device_release_bus"), source.index("if (_spiError.pending)"))
+        self.assertLess(source.index("spi_device_release_bus"), source.index("if (_standbyErrorPending)"))
+        self.assertIn("if (_spiError.pending || _standbyErrorPending) result = -1;", source)
+        self.assertIn("TX stream bit %lu (codeword bit %d) started %lld us late", source)
+        self.assertIn("TX stream bit %lu (codeword bit %d) overran deadline by %lld us", source)
+        self.assertIn("SPI write reg=0x%02X", radio)
+        self.assertIn("SPI frequency write frf=0x%06X", radio)
+
         standby = function_source(RADIO, "int radioHandler::enterStandby", "int radioHandler::startRx")
         self.assertIn("attempt < 3", standby)
         self.assertIn("readRegStatus", standby)
         self.assertIn("(mode & 0x07) == SX1278_MODE_STDBY", standby)
-        self.assertIn("completed <= *nextBitDeadlineUs + POCSAG_TX_TIMING_TOLERANCE_US", standby)
+        self.assertIn("pocsagTxStandbyTimingInit", standby)
+        self.assertIn("bool wasPending = timing.pending;", standby)
+        self.assertIn("return timing.ok ? 0 : -1;", standby)
+        self.assertNotIn("vTaskDelay", standby)
+        self.assertIn("if (_deferTxErrors)", standby)
+        self.assertIn("_standbyErrorPending = true;", standby)
+
         codeword = function_source(RADIO, "int radioHandler::transmitCodeword", "int radioHandler::transmitMessage")
         self.assertIn("writeStarted", codeword)
         self.assertNotIn("carrierStarted", codeword)
+        self.assertNotIn("ESP_LOGE", codeword)
+        self.assertNotIn("SX1278_MODE_TX", codeword)
+        self.assertIn("if (streamBit != 0", codeword)
+        self.assertIn("timing->errorPending = true;", codeword)
         self.assertIn(
             "timing->nextDeadlineUs = timing->startUs + pocsagTxBitOffsetUs(timing->bitIndex);",
             codeword,
         )
         self.assertNotIn("POCSAG_TX_BIT_DURATION_US", codeword)
-        self.assertIn("TX stream bit %lu (codeword bit %d) started %lld us late", codeword)
-        self.assertIn("TX stream bit %lu (codeword bit %d) overran deadline by %lld us", codeword)
-        self.assertIn("SPI write reg=0x%02X", RADIO.read_text())
-        self.assertIn("SPI frequency write frf=0x%06X", RADIO.read_text())
 
     def test_rx_restoration_checks_register_writes(self):
         source = function_source(RADIO, "int radioHandler::startRx", "int radioHandler::stopRx")

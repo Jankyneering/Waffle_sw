@@ -198,7 +198,27 @@ private:
         int64_t startUs;
         int64_t nextDeadlineUs;
         uint32_t bitIndex;
+        bool errorPending;
+        bool errorStartLate;
+        uint32_t errorBit;
+        int errorCodewordBit;
+        int64_t errorOffsetUs;
     } PocsagTxTiming;
+    typedef struct {
+        bool pending;
+        bool read;
+        bool frequency;
+        uint8_t reg;
+        uint8_t value;
+        uint32_t frf;
+        int code;
+    } PocsagSpiError;
+
+    bool _deferTxErrors = false;
+    PocsagSpiError _spiError = {};
+    bool _standbyErrorPending = false;
+    bool _standbyTimingError = false;
+    int64_t _standbyErrorOffsetUs = 0;
 
     int transmitCodeword(uint32_t codeword, uint32_t baseFrf, PocsagTxTiming *timing);
     static void IRAM_ATTR dio0IsrHandler(void *arg);

@@ -690,7 +690,8 @@ static bool takeRadioOperationMutex(int timeoutMs) {
     int64_t deadline = esp_timer_get_time() + (int64_t)timeoutMs * 1000;
     while (true) {
         if (xSemaphoreTake(radioOperationMutex, pdMS_TO_TICKS(50)) == pdTRUE) return true;
-        esp_task_wdt_reset();
+        // Serial and WiFi callers are not TWDT subscribers. Their maximum
+        // wait is below the 30 s watchdog timeout, so do not reset it here.
         if (esp_timer_get_time() >= deadline) return false;
     }
 }

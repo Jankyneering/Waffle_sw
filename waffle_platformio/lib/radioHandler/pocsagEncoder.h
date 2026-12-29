@@ -21,8 +21,16 @@ typedef struct {
     size_t batchCount;
 } PocsagTxMessage;
 
+typedef struct {
+    bool pending;
+    bool ok;
+} PocsagTxStandbyTiming;
+
 uint8_t pocsagReverse7Bits(uint8_t value);
 uint32_t pocsagTxBitOffsetUs(uint32_t bitIndex);
+void pocsagTxStandbyTimingInit(PocsagTxStandbyTiming *timing, bool checkDeadline);
+bool pocsagTxStandbyTimingCheck(PocsagTxStandbyTiming *timing, int64_t completedUs,
+                                int64_t finalDeadlineUs, int64_t toleranceUs);
 uint32_t pocsagEncodeCodeword(uint32_t data);
 bool pocsagEncodeMessage(uint32_t ric, const char *text, size_t length, PocsagTxMessage *output);
 size_t pocsagSerializeMessage(const PocsagTxMessage *message, uint32_t *output, size_t capacity);

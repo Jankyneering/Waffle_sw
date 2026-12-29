@@ -236,13 +236,44 @@ static bool testBitTiming() {
     return true;
 }
 
+static bool testStandbyTimingRetry() {
+    PocsagTxStandbyTiming timing;
+    pocsagTxStandbyTimingInit(&timing, false);
+    CHECK(pocsagTxStandbyTimingCheck(&timing, 10000, 0, 50));
+    CHECK(!timing.pending);
+
+    // A successful standby write followed by a failed readback latches the
+    // original on-time result; a later retry must not turn it into a failure.
+    pocsagTxStandbyTimingInit(&timing, true);
+    CHECK(pocsagTxStandbyTimingCheck(&timing, 1050, 1000, 50));
+    CHECK(!timing.pending);
+    CHECK(pocsagTxStandbyTimingCheck(&timing, 5000, 1000, 50));
+    CHECK(timing.ok);
+
+    // A late first write remains a failure even if a later retry is on time.
+    pocsagTxStandbyTimingInit(&timing, true);
+    CHECK(!pocsagTxStandbyTimingCheck(&timing, 1051, 1000, 50));
+    CHECK(!pocsagTxStandbyTimingCheck(&timing, 1000, 1000, 50));
+    CHECK(!timing.ok);
+
+    // No check means the first write failed. A later successful write is
+    // checked against the original RF deadline rather than being excused.
+    pocsagTxStandbyTimingInit(&timing, true);
+    CHECK(timing.pending);
+    CHECK(!pocsagTxStandbyTimingCheck(&timing, 5000, 1000, 50));
+    CHECK(!timing.ok);
+    CHECK(!pocsagTxStandbyTimingCheck(NULL, 1000, 1000, 50));
+    return true;
+}
+
 int main() {
     if (!testCodewords() || !testValidation() || !testMessages() ||
-        !testSerializationValidation() || !testBitTiming()) {
+        !testSerializationValidation() || !testBitTiming() || !testStandbyTimingRetry()) {
         return 1;
     }
     std::cout << "pocsag_encoder_test: all tests passed (20,000 codewords; "
-                 "250 randomized messages plus boundaries; exact bit timing)"
+                 "250 randomized messages plus boundaries; exact bit timing; "
+                 "standby retry timing)"
               << std::endl;
     return 0;
 }

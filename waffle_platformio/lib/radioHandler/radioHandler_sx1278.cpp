@@ -23,7 +23,6 @@
 
 #include <string.h>
 #include <stdlib.h>
-#include <esp_task_wdt.h>
 #include <esp_timer.h>
 #include <freertos/task.h>
 
@@ -155,7 +154,19 @@ int radioHandler::writeRegStatus(uint8_t addr, uint8_t value) {
     esp_err_t result = spi_device_transmit(_spi, &t);
     xSemaphoreGive(_spiMutex);
     if (result != ESP_OK) {
-        ESP_LOGE(_tag, "SPI write reg=0x%02X value=0x%02X failed: %d", addr, value, result);
+        if (_deferTxErrors) {
+            if (!_spiError.pending) {
+                _spiError.pending = true;
+                _spiError.read = false;
+                _spiError.frequency = false;
+                _spiError.reg = addr;
+                _spiError.value = value;
+                _spiError.frf = 0;
+                _spiError.code = result;
+            }
+        } else {
+            ESP_LOGE(_tag, "SPI write reg=0x%02X value=0x%02X failed: %d", addr, value, result);
+        }
     }
     return result == ESP_OK ? 0 : -1;
 }
@@ -181,6 +192,16 @@ int radioHandler::readRegStatus(uint8_t addr, uint8_t *value) {
     xSemaphoreGive(_spiMutex);
     if (result == ESP_OK) {
         *value = rxBuf[1];
+    } else if (_deferTxErrors) {
+        if (!_spiError.pending) {
+            _spiError.pending = true;
+            _spiError.read = true;
+            _spiError.frequency = false;
+            _spiError.reg = addr;
+            _spiError.value = 0;
+            _spiError.frf = 0;
+            _spiError.code = result;
+        }
     } else {
         ESP_LOGE(_tag, "SPI read reg=0x%02X failed: %d", addr, result);
     }
@@ -275,7 +296,19 @@ int radioHandler::writeFrequencyRaw(uint32_t frf) {
     esp_err_t result = spi_device_transmit(_spi, &transaction);
     xSemaphoreGive(_spiMutex);
     if (result != ESP_OK) {
-        ESP_LOGE(_tag, "SPI frequency write frf=0x%06X failed: %d", frf, result);
+        if (_deferTxErrors) {
+            if (!_spiError.pending) {
+                _spiError.pending = true;
+                _spiError.read = false;
+                _spiError.frequency = true;
+                _spiError.reg = SX1278_REG_FRFMSB;
+                _spiError.value = 0;
+                _spiError.frf = frf;
+                _spiError.code = result;
+            }
+        } else {
+            ESP_LOGE(_tag, "SPI frequency write frf=0x%06X failed: %d", frf, result);
+        }
     }
     return result == ESP_OK ? 0 : -1;
 }
@@ -474,24 +507,45 @@ int radioHandler::begin(float frequencyMHz, const char *tag, esp_log_level_t lev
 }
 
 int radioHandler::enterStandby(int64_t *nextBitDeadlineUs) {
+    PocsagTxStandbyTiming timing;
+    pocsagTxStandbyTimingInit(&timing, nextBitDeadlineUs != nullptr);
     for (int attempt = 0; attempt < 3; attempt++) {
-        if (writeRegStatus(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_STDBY) == 0) {
+        if (writeRegStatus(SX1278_REG_OPMODE,
+                           SX1278_OPMODE_FSK_LF | SX1278_MODE_STDBY) == 0) {
             int64_t completed = esp_timer_get_time();
-            bool timingOk = nextBitDeadlineUs == nullptr ||
-                            completed <= *nextBitDeadlineUs + POCSAG_TX_TIMING_TOLERANCE_US;
-            if (!timingOk) {
-                ESP_LOGE(_tag, "Standby missed final TX deadline by %lld us",
-                         (long long)(completed - *nextBitDeadlineUs));
+            bool wasPending = timing.pending;
+            bool timingOk = pocsagTxStandbyTimingCheck(
+                &timing, completed,
+                nextBitDeadlineUs != nullptr ? *nextBitDeadlineUs : 0,
+                POCSAG_TX_TIMING_TOLERANCE_US);
+            if (wasPending && !timingOk) {
+                if (_deferTxErrors) {
+                    if (!_standbyErrorPending) {
+                        _standbyErrorPending = true;
+                        _standbyTimingError = true;
+                        _standbyErrorOffsetUs = completed - *nextBitDeadlineUs;
+                    }
+                } else {
+                    ESP_LOGE(_tag, "Standby missed final TX deadline by %lld us",
+                             (long long)(completed - *nextBitDeadlineUs));
+                }
             }
             uint8_t mode = 0;
             if (readRegStatus(SX1278_REG_OPMODE, &mode) == 0 &&
                 (mode & 0x07) == SX1278_MODE_STDBY) {
-                return timingOk ? 0 : -1;
+                return timing.ok ? 0 : -1;
             }
         }
-        if (attempt < 2) vTaskDelay(pdMS_TO_TICKS(1));
     }
-    ESP_LOGE(_tag, "Could not verify SX1278 standby mode after three attempts");
+    if (_deferTxErrors) {
+        if (!_standbyErrorPending) {
+            _standbyErrorPending = true;
+            _standbyTimingError = false;
+            _standbyErrorOffsetUs = 0;
+        }
+    } else {
+        ESP_LOGE(_tag, "Could not verify SX1278 standby mode after three attempts");
+    }
     return -1;
 }
 
@@ -543,36 +597,44 @@ int radioHandler::stopRx() {
     return result;
 }
 
+static uint32_t pocsagTxFrequency(uint32_t codeword, int bit, uint32_t baseFrf) {
+    return (codeword & (1UL << bit)) != 0
+               ? baseFrf - POCSAG_FDEV_REG
+               : baseFrf + POCSAG_FDEV_REG;
+}
+
 int radioHandler::transmitCodeword(uint32_t codeword, uint32_t baseFrf, PocsagTxTiming *timing) {
     if (timing == nullptr) return -1;
     for (int bit = 31; bit >= 0; bit--) {
-        // Deadline values are FRF-write start times on one absolute schedule.
-        // SPI latency stays inside the bit window instead of accumulating.
+        // The first frequency is preloaded before TX starts. Later bits need
+        // only one FRF write; rewriting OPMODE every bit adds jitter.
         uint32_t streamBit = timing->bitIndex;
         int64_t writeStarted = esp_timer_get_time();
         if (writeStarted > timing->nextDeadlineUs + POCSAG_TX_TIMING_TOLERANCE_US) {
-            ESP_LOGE(_tag, "TX stream bit %lu (codeword bit %d) started %lld us late",
-                     (unsigned long)streamBit, bit,
-                     (long long)(writeStarted - timing->nextDeadlineUs));
+            timing->errorPending = true;
+            timing->errorStartLate = true;
+            timing->errorBit = streamBit;
+            timing->errorCodewordBit = bit;
+            timing->errorOffsetUs = writeStarted - timing->nextDeadlineUs;
             return -1;
         }
-        uint32_t frf = (codeword & (1UL << bit)) != 0
-                           ? baseFrf - POCSAG_FDEV_REG
-                           : baseFrf + POCSAG_FDEV_REG;
-        if (writeFrequencyRaw(frf) != 0) return -1;
-        if (writeRegStatus(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_TX) != 0) return -1;
+        if (streamBit != 0 &&
+            writeFrequencyRaw(pocsagTxFrequency(codeword, bit, baseFrf)) != 0) {
+            return -1;
+        }
         timing->bitIndex++;
         timing->nextDeadlineUs = timing->startUs + pocsagTxBitOffsetUs(timing->bitIndex);
         while (esp_timer_get_time() < timing->nextDeadlineUs) {}
         int64_t completed = esp_timer_get_time();
         if (completed > timing->nextDeadlineUs + POCSAG_TX_TIMING_TOLERANCE_US) {
-            ESP_LOGE(_tag, "TX stream bit %lu (codeword bit %d) overran deadline by %lld us",
-                     (unsigned long)streamBit, bit,
-                     (long long)(completed - timing->nextDeadlineUs));
+            timing->errorPending = true;
+            timing->errorStartLate = false;
+            timing->errorBit = streamBit;
+            timing->errorCodewordBit = bit;
+            timing->errorOffsetUs = completed - timing->nextDeadlineUs;
             return -1;
         }
     }
-    esp_task_wdt_reset();
     return 0;
 }
 
@@ -590,6 +652,13 @@ int radioHandler::transmitMessage(uint32_t ric, const char *text, size_t length)
         ESP_LOGE(_tag, "Could not acquire SPI bus for POCSAG TX: %d", busResult);
         return -1;
     }
+    // Do not let serial logging extend a timing-critical transmission.
+    // Record diagnostics and emit them after standby and bus release.
+    memset(&_spiError, 0, sizeof(_spiError));
+    _standbyErrorPending = false;
+    _standbyTimingError = false;
+    _standbyErrorOffsetUs = 0;
+    _deferTxErrors = true;
 
     const uint32_t baseFrf = (uint32_t)((double)_frequency * 1000000.0 / SX1278_FSTEP);
     int result = stopRx();
@@ -605,8 +674,21 @@ int radioHandler::transmitMessage(uint32_t ric, const char *text, size_t length)
     if (writeRegStatus(SX1278_REG_PACKETCONFIG2, SX1278_PACKET_MODE_CONTINUOUS) != 0) result = -1;
 
     PocsagTxTiming timing = {};
+    if (result == 0 &&
+        writeFrequencyRaw(pocsagTxFrequency(stream[0], 31, baseFrf)) != 0) {
+        result = -1;
+    }
+    // The first frequency is loaded while in standby. Start the schedule
+    // immediately before TX entry so its SPI latency is checked as bit 0.
     timing.startUs = esp_timer_get_time();
     timing.nextDeadlineUs = timing.startUs;
+    if (result == 0 &&
+        writeRegStatus(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_TX) != 0) {
+        result = -1;
+    }
+
+    // Only a fully transmitted stream has a final deadline.
+    bool streamCompleted = false;
     if (result == 0) {
         for (size_t i = 0; i < streamLength; i++) {
             if (transmitCodeword(stream[i], baseFrf, &timing) != 0) {
@@ -614,15 +696,50 @@ int radioHandler::transmitMessage(uint32_t ric, const char *text, size_t length)
                 break;
             }
         }
+        streamCompleted = result == 0 && timing.bitIndex == streamLength * 32;
     }
 
-    if (enterStandby(&timing.nextDeadlineUs) != 0) result = -1;
+    if (enterStandby(streamCompleted ? &timing.nextDeadlineUs : nullptr) != 0) result = -1;
     if (writeRegStatus(SX1278_REG_PACKETCONFIG2, SX1278_PACKET_MODE_FSK) != 0) result = -1;
     if (writeRegStatus(SX1278_REG_FDEVMSB, (uint8_t)(POCSAG_FDEV_REG >> 8)) != 0) result = -1;
     if (writeRegStatus(SX1278_REG_FDEVLSB, (uint8_t)POCSAG_FDEV_REG) != 0) result = -1;
     if (writeRegStatus(SX1278_REG_FIFOTHRESH, 0x00) != 0) result = -1;
     if (writeFrequencyRaw(baseFrf) != 0) result = -1;
     spi_device_release_bus(_spi);
+    _deferTxErrors = false;
+    if (_spiError.pending || _standbyErrorPending) result = -1;
+
+    if (timing.errorPending) {
+        if (timing.errorStartLate) {
+            ESP_LOGE(_tag, "TX stream bit %lu (codeword bit %d) started %lld us late",
+                     (unsigned long)timing.errorBit, timing.errorCodewordBit,
+                     (long long)timing.errorOffsetUs);
+        } else {
+            ESP_LOGE(_tag, "TX stream bit %lu (codeword bit %d) overran deadline by %lld us",
+                     (unsigned long)timing.errorBit, timing.errorCodewordBit,
+                     (long long)timing.errorOffsetUs);
+        }
+    }
+    if (_standbyErrorPending) {
+        if (_standbyTimingError) {
+            ESP_LOGE(_tag, "Standby missed final TX deadline by %lld us",
+                     (long long)_standbyErrorOffsetUs);
+        } else {
+            ESP_LOGE(_tag, "Could not verify SX1278 standby mode after three attempts");
+        }
+    }
+    if (_spiError.pending) {
+        if (_spiError.frequency) {
+            ESP_LOGE(_tag, "SPI frequency write frf=0x%06X failed: %d",
+                     (unsigned)_spiError.frf, _spiError.code);
+        } else if (_spiError.read) {
+            ESP_LOGE(_tag, "SPI read reg=0x%02X failed: %d",
+                     (unsigned)_spiError.reg, _spiError.code);
+        } else {
+            ESP_LOGE(_tag, "SPI write reg=0x%02X value=0x%02X failed: %d",
+                     (unsigned)_spiError.reg, (unsigned)_spiError.value, _spiError.code);
+        }
+    }
 
     if (result != 0) {
         ESP_LOGE(_tag, "POCSAG TX failed for RIC=%lu", (unsigned long)ric);

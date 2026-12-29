@@ -17,6 +17,21 @@ uint32_t pocsagTxBitOffsetUs(uint32_t bitIndex) {
     return (uint32_t)(((uint64_t)bitIndex * 1000000ULL) / POCSAG_TX_BITRATE);
 }
 
+void pocsagTxStandbyTimingInit(PocsagTxStandbyTiming *timing, bool checkDeadline) {
+    if (timing == NULL) return;
+    timing->pending = checkDeadline;
+    timing->ok = true;
+}
+
+bool pocsagTxStandbyTimingCheck(PocsagTxStandbyTiming *timing, int64_t completedUs,
+                                int64_t finalDeadlineUs, int64_t toleranceUs) {
+    if (timing == NULL) return false;
+    if (!timing->pending) return timing->ok;
+    timing->pending = false;
+    timing->ok = completedUs <= finalDeadlineUs + toleranceUs;
+    return timing->ok;
+}
+
 uint32_t pocsagEncodeCodeword(uint32_t data) {
     data &= 0x1FFFFFUL;
     uint32_t codeword = data << 11;
