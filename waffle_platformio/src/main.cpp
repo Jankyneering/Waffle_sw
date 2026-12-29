@@ -470,7 +470,7 @@ static void playNotificationRingtone(const MessageNotification *notification) {
 
 // Forward declarations (functions defined later in file)
 static void serialWrite(const char *data, size_t len);
-static void saveConfig();
+static bool saveConfig();
 static int loadMessageSummaries(int *listedCount = nullptr);
 static void loadRicSummaries();
 
@@ -2721,9 +2721,13 @@ static void addRicNotificationConfig(cJSON *entry, const RicEntry *ric) {
     cJSON_AddItemToObject(entry, "notes", notes);
 }
 
-static void saveConfig() {
+static bool saveConfig() {
     ESP_LOGI(TAG_SPIFFS, "saveConfig: start");
     cJSON *root = cJSON_CreateObject();
+    if (root == NULL) {
+        ESP_LOGE(TAG_SPIFFS, "saveConfig: allocation failed");
+        return false;
+    }
     cJSON_AddStringToObject(root, "PAGER_NAME", PAGER_NAME);
     cJSON_AddStringToObject(root, "CALLSIGN", CALLSIGN);
     cJSON_AddNumberToObject(root, "XTIME_ADDRESS", XTIME_ADDRESS);
@@ -2776,18 +2780,33 @@ static void saveConfig() {
     ESP_LOGI(TAG_SPIFFS, "saveConfig: JSON built, printing...");
 
     char *jsonStr = cJSON_PrintUnformatted(root);
+    bool saved = false;
     if (jsonStr != NULL) {
         ESP_LOGI(TAG_SPIFFS, "saveConfig: JSON printed (%d bytes), writing...", (int)strlen(jsonStr));
         FILE *f = fopen("/spiffs/config.json", "w");
         if (f != NULL) {
-            fputs(jsonStr, f);
-            fclose(f);
-            ESP_LOGI(TAG_SPIFFS, "Config saved");
+            bool writeOk = fputs(jsonStr, f) >= 0;
+            if (fclose(f) != 0) writeOk = false;
+            if (writeOk) {
+                saved = true;
+                ESP_LOGI(TAG_SPIFFS, "Config saved");
+            } else {
+                ESP_LOGE(TAG_SPIFFS, "Config write failed");
+            }
+        } else {
+            ESP_LOGE(TAG_SPIFFS, "Could not open config file for writing");
         }
         free(jsonStr);
+    } else {
+        ESP_LOGE(TAG_SPIFFS, "saveConfig: JSON allocation failed");
     }
     cJSON_Delete(root);
-    ESP_LOGI(TAG_SPIFFS, "saveConfig: done");
+    if (saved) {
+        ESP_LOGI(TAG_SPIFFS, "saveConfig: done");
+    } else {
+        ESP_LOGE(TAG_SPIFFS, "saveConfig: failed");
+    }
+    return saved;
 }
 
 static void serialSendConfig() {
@@ -2993,7 +3012,7 @@ static void serialHandleCommand(const char *cmd) {
         const char *json = cmd + 13;
         cJSON *root = cJSON_Parse(json);
         if (root == NULL) {
-            serialWrite("ERR:Invalid JSON\n", 16);
+            serialWrite("ERR:Invalid JSON\n", sizeof("ERR:Invalid JSON\n") - 1);
             return;
         }
         cJSON *pagerName = cJSON_GetObjectItem(root, "PAGER_NAME");
@@ -3036,20 +3055,20 @@ static void serialHandleCommand(const char *cmd) {
             rics[i].ringtoneName[0] = 0;
             rics[i].comment[0] = 0;
         }
-        serialWrite("OK:BEGIN\n", 10);
+        serialWrite("OK:BEGIN\n", sizeof("OK:BEGIN\n") - 1);
     } else if (strncmp(cmd, "RIC_SET ", 8) == 0) {
         // Set a single RIC: RIC_SET <index> <json>
         const char *p = cmd + 8;
         int index = atoi(p);
         const char *space = strchr(p, ' ');
         if (space == NULL || index < 0 || index >= MAX_RICS) {
-            serialWrite("ERR:Bad RIC_SET\n", 15);
+            serialWrite("ERR:Bad RIC_SET\n", sizeof("ERR:Bad RIC_SET\n") - 1);
             return;
         }
         const char *json = space + 1;
         cJSON *root = cJSON_Parse(json);
         if (root == NULL) {
-            serialWrite("ERR:Invalid JSON\n", 16);
+            serialWrite("ERR:Invalid JSON\n", sizeof("ERR:Invalid JSON\n") - 1);
             return;
         }
         cJSON *a  = cJSON_GetObjectItem(root, "a");
@@ -3079,7 +3098,10 @@ static void serialHandleCommand(const char *cmd) {
         serialWrite("OK:RIC\n", 7);
     } else if (strncmp(cmd, "CONFIG_END", 10) == 0) {
         // Finalize RIC-by-RIC upload: save to SPIFFS
-        saveConfig();
+        if (!saveConfig()) {
+            serialWrite("ERR:Config save failed\n", sizeof("ERR:Config save failed\n") - 1);
+            return;
+        }
         uiHandler.setMsgNewestFirst(MSG_NEWEST_FIRST);
         uiHandler.setDebugVerbose(DEBUG_VERBOSE);
         uiHandler.setBacklightSleepTime(BACKLIGHT_SLEEP_TIME);
@@ -3092,7 +3114,7 @@ static void serialHandleCommand(const char *cmd) {
         const char *json = cmd + 11;
         cJSON *root = cJSON_Parse(json);
         if (root == NULL) {
-            serialWrite("ERR:Invalid JSON\n", 16);
+            serialWrite("ERR:Invalid JSON\n", sizeof("ERR:Invalid JSON\n") - 1);
             return;
         }
         cJSON *en = cJSON_GetObjectItem(root, "enabled");
@@ -3161,13 +3183,13 @@ static void serialHandleCommand(const char *cmd) {
         int index = atoi(p);
         const char *space = strchr(p, ' ');
         if (space == NULL || index < 0 || index >= MAX_WIFI_NETWORKS) {
-            serialWrite("ERR:Bad WIFI_SET\n", 16);
+            serialWrite("ERR:Bad WIFI_SET\n", sizeof("ERR:Bad WIFI_SET\n") - 1);
             return;
         }
         const char *json = space + 1;
         cJSON *root = cJSON_Parse(json);
         if (root == NULL) {
-            serialWrite("ERR:Invalid JSON\n", 16);
+            serialWrite("ERR:Invalid JSON\n", sizeof("ERR:Invalid JSON\n") - 1);
             return;
         }
         cJSON *ssid = cJSON_GetObjectItem(root, "ssid");
@@ -3184,7 +3206,10 @@ static void serialHandleCommand(const char *cmd) {
         serialWrite("OK:WIFI\n", 8);
     } else if (strncmp(cmd, "WIFI_END", 8) == 0) {
         // Finalize WiFi config upload
-        saveConfig();
+        if (!saveConfig()) {
+            serialWrite("ERR:Config save failed\n", sizeof("ERR:Config save failed\n") - 1);
+            return;
+        }
         if (wifiEventGroup != NULL) {
             xEventGroupSetBits(wifiEventGroup, WIFI_CONFIG_BIT);
         }
@@ -3219,7 +3244,7 @@ static void serialHandleCommand(const char *cmd) {
         const char *json = cmd + 11;
         cJSON *root = cJSON_Parse(json);
         if (root == NULL) {
-            serialWrite("ERR:Invalid JSON\n", 16);
+            serialWrite("ERR:Invalid JSON\n", sizeof("ERR:Invalid JSON\n") - 1);
             return;
         }
 
@@ -3298,7 +3323,10 @@ static void serialHandleCommand(const char *cmd) {
         }
 
         cJSON_Delete(root);
-        saveConfig();
+        if (!saveConfig()) {
+            serialWrite("ERR:Config save failed\n", sizeof("ERR:Config save failed\n") - 1);
+            return;
+        }
         uiHandler.setMsgNewestFirst(MSG_NEWEST_FIRST);
         uiHandler.setDebugVerbose(DEBUG_VERBOSE);
         uiHandler.setBacklightSleepTime(BACKLIGHT_SLEEP_TIME);

@@ -946,6 +946,7 @@
         let messageExportReject = null;
         let messageExportTimer = null;
         let messageRestorePending = null;
+        let configUploadPending = null;
         let fullBackupInProgress = false;
 
         const $ = id => document.getElementById(id);
@@ -2021,6 +2022,7 @@
             let closed = true;
             try {
                 settlePing(false);
+                settleConfigUploadCommand(new Error('Disconnected during config upload'));
                 settleMessageExport(new Error('Disconnected during message export'), null);
                 settleMessageRestore(new Error('Disconnected during message restore'), '');
 
@@ -2096,6 +2098,7 @@
             }
             // Loop exited — handle disconnection
             settlePing(false);
+            settleConfigUploadCommand(new Error('Serial connection lost during config upload'));
             settleMessageExport(new Error('Serial connection lost during message export'), null);
             settleMessageRestore(new Error('Serial connection lost during message restore'), '');
             if (!disconnecting && port) {
@@ -2329,6 +2332,7 @@
                     showStatus('Device clock updated', false);
                     return;
                 }
+                if (settleConfigUploadCommand(null, line)) return;
                 if (settleMessageRestore(null, line)) return;
                 log(line);
                 // Don't show toast for expected button/config ACKs — only log them
@@ -2336,6 +2340,7 @@
                     showStatus(line.substring(3), false);
                 }
             } else if (line.startsWith('ERR:')) {
+                if (settleConfigUploadCommand(new Error(line.substring(4)), line)) return;
                 if (settleMessageRestore(new Error(line.substring(4)), line)) return;
                 if (line.includes('SET_TIME')) $('timeSetStatus').textContent = line.substring(4);
                 log(line);
@@ -2456,6 +2461,32 @@
                 Promise.resolve(sendCommand('MSG_GET')).then(sent => {
                     if (sent === false) settleMessageExport(new Error('Could not send MSG_GET'), null);
                 }).catch(error => settleMessageExport(error, null));
+            });
+        }
+
+        function settleConfigUploadCommand(error, line = '') {
+            const pending = configUploadPending;
+            if (!pending) return false;
+            if (!error && line !== pending.expected && !line.startsWith(pending.expected + ' ')) return false;
+            clearTimeout(pending.timer);
+            configUploadPending = null;
+            if (error) pending.reject(error);
+            else pending.resolve(line);
+            return true;
+        }
+
+        function sendConfigUploadCommand(command, expected, timeoutMs = 5000) {
+            if (configUploadPending) {
+                return Promise.reject(new Error('Another configuration command is already pending'));
+            }
+            return new Promise((resolve, reject) => {
+                configUploadPending = { expected, resolve, reject, timer: null };
+                configUploadPending.timer = setTimeout(() => {
+                    settleConfigUploadCommand(new Error(`Timed out waiting for ${expected}`));
+                }, timeoutMs);
+                Promise.resolve(sendCommand(command)).then(sent => {
+                    if (sent === false) settleConfigUploadCommand(new Error('Serial write failed during config upload'));
+                }).catch(error => settleConfigUploadCommand(error));
             });
         }
 
@@ -3195,6 +3226,34 @@
                 DEBUG_VERBOSE: parseInt($('debugVerbose').value, 10)
             }));
         });
+        function verifyUploadedNotifications(expectedAddresses, storedConfig) {
+            if (!storedConfig || !Array.isArray(storedConfig.ADDRESSES)) {
+                throw new Error('Pager did not return a valid configuration for verification');
+            }
+            for (let i = 0; i < expectedAddresses.length; i++) {
+                const expected = expectedAddresses[i];
+                const stored = storedConfig.ADDRESSES[i];
+                const expectedRingtone = notificationSetting(expected.rt, NOTIFICATION_CUSTOM_RINGTONE);
+                const storedRingtone = notificationSetting(stored && stored.rt, NOTIFICATION_CUSTOM_RINGTONE);
+                if (expectedRingtone !== storedRingtone) {
+                    throw new Error(`RIC slot ${i} ringtone was not retained (expected ${expectedRingtone}, got ${storedRingtone}). Flash current firmware with custom-melody support and retry.`);
+                }
+                const expectedNotes = normalizeNotificationMelody(expected.notes);
+                const storedNotes = normalizeNotificationMelody(stored && stored.notes);
+                const expectedName = normalizeRingtoneName(expected.rn);
+                const storedName = normalizeRingtoneName(stored && stored.rn);
+                if (expectedRingtone === NOTIFICATION_CUSTOM_RINGTONE || storedRingtone === NOTIFICATION_CUSTOM_RINGTONE ||
+                    expectedNotes.length > 0 || storedNotes.length > 0 || expectedName || storedName) {
+                    if (JSON.stringify(expectedNotes) !== JSON.stringify(storedNotes)) {
+                        throw new Error(`RIC slot ${i} custom notes were not retained (expected ${expectedNotes.length}, got ${storedNotes.length}). Flash current firmware with custom-melody support and retry.`);
+                    }
+                    if (expectedName !== storedName) {
+                        throw new Error(`RIC slot ${i} custom ringtone name was not retained`);
+                    }
+                }
+            }
+        }
+
         async function writeConfigToDevice() {
             const btn = $('btnSetConfig');
             btn.disabled = true;
@@ -3206,9 +3265,8 @@
             let addrs;
             let wifiNets;
             const total = MAX_RICS + MAX_WIFI_NETWORKS + 4; // CONFIG_BEGIN + 32 RICs + CONFIG_END + WIFI_BEGIN + 32 WIFI_SETs + WIFI_END
-            const send = async command => {
-                const sent = await sendCommand(command);
-                if (sent === false) throw new Error('Serial write failed during config upload');
+            const send = async (command, expected, timeoutMs = 5000) => {
+                await sendConfigUploadCommand(command, expected, timeoutMs);
             };
 
             try {
@@ -3279,7 +3337,7 @@
                     },
                     FREQUENCY: frequency,
                     OFFSET: frequencyOffset
-                }));
+                }), 'OK:BEGIN');
                 await sleep(200);
 
                 // Step 2: Send each RIC individually
@@ -3287,13 +3345,13 @@
                     const pct = Math.round((i + 1) / total * 100);
                     bar.style.width = pct + '%';
                     text.textContent = `Writing RIC ${i + 1}/${MAX_RICS}...`;
-                    await send(`RIC_SET ${i} ${JSON.stringify(addrs[i])}`);
+                    await send(`RIC_SET ${i} ${JSON.stringify(addrs[i])}`, 'OK:RIC');
                     await sleep(80); // small delay to avoid overwhelming serial
                 }
 
                 // Step 3: CONFIG_END to save RICs
                 text.textContent = 'Saving RIC config...';
-                await send('CONFIG_END');
+                await send('CONFIG_END', 'OK:Config saved', 15000);
                 await sleep(300);
 
                 // Step 4: WIFI_BEGIN with header
@@ -3312,7 +3370,7 @@
                     ntfyPass: $('ntfyPass').value,
                     ntfyTopic: ntfyTopic,
                     ntfyPollInterval: ntfyPollInterval
-                }));
+                }), 'OK:WIFI_BEGIN');
                 await sleep(200);
 
                 // Step 5: Send each WiFi network individually
@@ -3320,15 +3378,24 @@
                     pct = Math.round((MAX_RICS + 2 + i) / total * 100);
                     bar.style.width = pct + '%';
                     text.textContent = `Writing WiFi network ${i + 1}/${MAX_WIFI_NETWORKS}...`;
-                    await send(`WIFI_SET ${i} ${JSON.stringify(wifiNets[i])}`);
+                    await send(`WIFI_SET ${i} ${JSON.stringify(wifiNets[i])}`, 'OK:WIFI');
                     await sleep(80);
                 }
 
                 // Step 6: WIFI_END to save
                 bar.style.width = '100%';
                 text.textContent = 'Saving WiFi config...';
-                await send('WIFI_END');
+                await send('WIFI_END', 'OK:WiFi saved', 15000);
                 await sleep(300);
+
+                const hasCustomNotifications = addrs.some(entry =>
+                    notificationSetting(entry.rt, NOTIFICATION_CUSTOM_RINGTONE) === NOTIFICATION_CUSTOM_RINGTONE ||
+                    normalizeNotificationMelody(entry.notes).length > 0 || normalizeRingtoneName(entry.rn).length > 0);
+                if (hasCustomNotifications) {
+                    text.textContent = 'Verifying saved ringtones...';
+                    const storedConfig = await requestFullBackupConfig(30000);
+                    verifyUploadedNotifications(addrs, storedConfig);
+                }
 
                 text.textContent = 'Config written successfully!';
                 if (invalidRics.length) {
@@ -3552,15 +3619,15 @@
             }
         }
 
-        function requestFullBackupConfig() {
+        function requestFullBackupConfig(timeoutMs = 5000) {
             if (configExportResolve) return Promise.reject(new Error('A configuration export is already in progress'));
             return new Promise((resolve, reject) => {
                 configExportResolve = resolve;
                 configExportTimer = setTimeout(() => {
                     configExportResolve = null;
                     configExportTimer = null;
-                    reject(new Error('No CONFIG response received within 5 seconds'));
-                }, 5000);
+                    reject(new Error(`No CONFIG response received within ${timeoutMs / 1000} seconds`));
+                }, timeoutMs);
                 Promise.resolve(sendCommand('CONFIG_GET')).then(sent => {
                     if (sent === false) {
                         clearTimeout(configExportTimer);
