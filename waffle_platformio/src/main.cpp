@@ -20,6 +20,7 @@
 #include <esp_netif_sntp.h>
 #include <nvs_flash.h>
 #include <ctype.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <math.h>
 #include <freertos/FreeRTOS.h>
@@ -145,6 +146,11 @@ char CALLSIGN[32] = "N0CALL";
 char PAGER_NAME[32] = "Waffle";
 int XTIME_ADDRESS = 208;
 int TIMEZONE_OFFSET_H = 0;
+typedef enum {
+    TIME_SOURCE_RIC = 0,
+    TIME_SOURCE_WIFI = 1
+} TimeSource;
+static TimeSource TIME_SOURCE = TIME_SOURCE_RIC;
 bool MSG_NEWEST_FIRST = true;
 int DEBUG_VERBOSE = RADIO_VERBOSE_RIC;
 int BACKLIGHT_SLEEP_TIME = DEFAULT_BACKLIGHT_SLEEP_TIME;
@@ -512,6 +518,21 @@ static int sanitizeTimezoneOffset(int offset) {
     return offset;
 }
 
+static TimeSource sanitizeTimeSource(int source) {
+    return source == TIME_SOURCE_WIFI ? TIME_SOURCE_WIFI : TIME_SOURCE_RIC;
+}
+
+static void parseTimeSourceConfig(cJSON *root) {
+    cJSON *source = cJSON_GetObjectItem(root, "TIME_SOURCE");
+    if (source == NULL) return;
+    TimeSource next = cJSON_IsNumber(source) ? sanitizeTimeSource(source->valueint) : TIME_SOURCE_RIC;
+    if (TIME_SOURCE == next) return;
+    TIME_SOURCE = next;
+    clockValid = false;
+    gotXTIME = false;
+    if (displayReady) uiHandler.setXTIME(false);
+}
+
 static bool frequencySupported(double mhz) {
     if (!isfinite(mhz)) return false;
 #ifdef SX1262
@@ -733,6 +754,7 @@ void readConfig() {
     WIFI_ENABLED = false;
     WIFI_CHECK_INTERVAL_MIN = 5;
     TIMEZONE_OFFSET_H = 0;
+    TIME_SOURCE = TIME_SOURCE_RIC;
     MSG_NEWEST_FIRST = true;
     DEBUG_VERBOSE = RADIO_VERBOSE_RIC;
     BACKLIGHT_SLEEP_TIME = DEFAULT_BACKLIGHT_SLEEP_TIME;
@@ -803,6 +825,7 @@ void readConfig() {
     if (timezoneOffset != NULL && cJSON_IsNumber(timezoneOffset)) {
         TIMEZONE_OFFSET_H = sanitizeTimezoneOffset(timezoneOffset->valueint);
     }
+    parseTimeSourceConfig(root);
 
     parseRadioConfig(root);
     parseMessageConfig(root);
@@ -960,7 +983,27 @@ static time_t utcTimeFromTm(const struct tm *tm) {
     return (time_t)days * 86400 + tm->tm_hour * 3600 + tm->tm_min * 60 + tm->tm_sec;
 }
 
+static void markClockUpdated() {
+    clockValid = true;
+    gotXTIME = true;
+}
+
+static bool setClockFromEpoch(time_t epoch) {
+    if (epoch <= 0) return false;
+    struct timeval now = {.tv_sec = epoch, .tv_usec = 0};
+    if (settimeofday(&now, NULL) != 0) {
+        ESP_LOGE(TAG_MAIN, "Failed to set system time");
+        return false;
+    }
+    markClockUpdated();
+    return true;
+}
+
 void setTime(const char *msg) {
+    if (TIME_SOURCE != TIME_SOURCE_RIC) {
+        ESP_LOGD(TAG_MAIN, "Ignoring time RIC; WiFi time source selected");
+        return;
+    }
     ESP_LOGI(TAG_MAIN, "Address is XTIME");
     if (strncmp(msg, "XTIME=", 6) != 0 || strlen(msg) < 16) {
         ESP_LOGE(TAG_MAIN, "Invalid XTIME message");
@@ -995,13 +1038,7 @@ void setTime(const char *msg) {
         return;
     }
     ESP_LOGI(TAG_RADIO, "Setting time from %s: %s", utc ? "UTC" : "local", asctime(&tm));
-    struct timeval now = {.tv_sec = t, .tv_usec = 0};
-    if (settimeofday(&now, NULL) != 0) {
-        ESP_LOGE(TAG_MAIN, "Failed to set system time");
-        return;
-    }
-    clockValid = true;
-    gotXTIME = true;
+    setClockFromEpoch(t);
 }
 
 // Load RIC summaries from config into UIHandler
@@ -2363,6 +2400,10 @@ static bool connectToNetwork(int netIdx) {
 }
 
 static bool syncTimeOverWifi() {
+    if (TIME_SOURCE != TIME_SOURCE_WIFI) {
+        ESP_LOGD(TAG_WIFI, "NTP sync skipped; time RIC source selected");
+        return false;
+    }
     esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG(WIFI_NTP_SERVER);
     esp_err_t err = esp_netif_sntp_init(&config);
     if (err != ESP_OK) {
@@ -2383,8 +2424,7 @@ static bool syncTimeOverWifi() {
     char timeStr[32];
     strftime(timeStr, sizeof(timeStr), "%Y-%m-%d %H:%M:%S", &timeInfo);
     ESP_LOGI(TAG_WIFI, "Time synced over WiFi: %s (UTC%+d)", timeStr, TIMEZONE_OFFSET_H);
-    clockValid = true;
-    gotXTIME = true;
+    markClockUpdated();
     return true;
 }
 
@@ -2484,7 +2524,9 @@ void vWifiTask(void *pvParameters) {
         }
 
         if (NTFY_ENABLED && wifiConnected) {
-            if (!clockValid && ntfyLastId[0] == 0 && ntfyBaseline <= 0) syncTimeOverWifi();
+            if (TIME_SOURCE == TIME_SOURCE_WIFI && !clockValid) {
+                syncTimeOverWifi();
+            }
             configureNtfyPowerSave();
             wifiState = WIFI_STATE_FETCHING;
             int count = fetchNtfyMessages();
@@ -2513,7 +2555,7 @@ void vWifiTask(void *pvParameters) {
         if (netIdx >= 0) {
             if (connectToNetwork(netIdx)) {
                 if (NTFY_ENABLED) continue;
-                syncTimeOverWifi();
+                if (TIME_SOURCE == TIME_SOURCE_WIFI) syncTimeOverWifi();
                 wifiState = WIFI_STATE_FETCHING;
                 int count = fetchDapnetMessages();
                 if (count >= 0) {
@@ -2686,6 +2728,7 @@ static void saveConfig() {
     cJSON_AddStringToObject(root, "CALLSIGN", CALLSIGN);
     cJSON_AddNumberToObject(root, "XTIME_ADDRESS", XTIME_ADDRESS);
     cJSON_AddNumberToObject(root, "TIMEZONE_OFFSET_H", TIMEZONE_OFFSET_H);
+    cJSON_AddNumberToObject(root, "TIME_SOURCE", TIME_SOURCE);
     cJSON_AddBoolToObject(root, "MSG_NEWEST_FIRST", MSG_NEWEST_FIRST);
     cJSON_AddNumberToObject(root, "DEBUG_VERBOSE", DEBUG_VERBOSE);
     cJSON_AddNumberToObject(root, "BACKLIGHT_SLEEP_TIME", BACKLIGHT_SLEEP_TIME);
@@ -2753,6 +2796,7 @@ static void serialSendConfig() {
     cJSON_AddStringToObject(root, "CALLSIGN", CALLSIGN);
     cJSON_AddNumberToObject(root, "XTIME_ADDRESS", XTIME_ADDRESS);
     cJSON_AddNumberToObject(root, "TIMEZONE_OFFSET_H", TIMEZONE_OFFSET_H);
+    cJSON_AddNumberToObject(root, "TIME_SOURCE", TIME_SOURCE);
     cJSON_AddBoolToObject(root, "MSG_NEWEST_FIRST", MSG_NEWEST_FIRST);
     cJSON_AddNumberToObject(root, "DEBUG_VERBOSE", DEBUG_VERBOSE);
     cJSON_AddNumberToObject(root, "BACKLIGHT_SLEEP_TIME", BACKLIGHT_SLEEP_TIME);
@@ -2927,6 +2971,21 @@ static void serialHandleCommand(const char *cmd) {
         char versionBuf[128];
         int len = snprintf(versionBuf, sizeof(versionBuf), "VERSION:%s\n", CODE_REV);
         serialWrite(versionBuf, len);
+    } else if (strncmp(cmd, "SET_TIME ", 9) == 0) {
+        const char *value = cmd + 9;
+        char *end = NULL;
+        errno = 0;
+        long long epoch = strtoll(value, &end, 10);
+        if (errno == ERANGE || end == value || *end != '\0' || epoch <= 0 ||
+            (long long)(time_t)epoch != epoch) {
+            serialWrite("ERR:Invalid SET_TIME\n", sizeof("ERR:Invalid SET_TIME\n") - 1);
+            return;
+        }
+        if (!setClockFromEpoch((time_t)epoch)) {
+            serialWrite("ERR:SET_TIME failed\n", sizeof("ERR:SET_TIME failed\n") - 1);
+            return;
+        }
+        serialWrite("OK:SET_TIME\n", sizeof("OK:SET_TIME\n") - 1);
     } else if (strncmp(cmd, "CONFIG_GET", 10) == 0) {
         serialSendConfig();
     } else if (strncmp(cmd, "CONFIG_BEGIN ", 13) == 0) {
@@ -2956,6 +3015,7 @@ static void serialHandleCommand(const char *cmd) {
             TIMEZONE_OFFSET_H = sanitizeTimezoneOffset(timezone->valueint);
             applyTimezone();
         }
+        parseTimeSourceConfig(root);
         parseRadioConfig(root);
         parseMessageConfig(root);
         parseDisplayConfig(root);
@@ -3087,6 +3147,7 @@ static void serialHandleCommand(const char *cmd) {
             TIMEZONE_OFFSET_H = sanitizeTimezoneOffset(timezone->valueint);
             applyTimezone();
         }
+        parseTimeSourceConfig(root);
         cJSON_Delete(root);
         // Clear all WiFi networks
         for (int i = 0; i < MAX_WIFI_NETWORKS; i++) {
@@ -3182,6 +3243,7 @@ static void serialHandleCommand(const char *cmd) {
             TIMEZONE_OFFSET_H = sanitizeTimezoneOffset(timezone->valueint);
             applyTimezone();
         }
+        parseTimeSourceConfig(root);
         parseRadioConfig(root);
         parseMessageConfig(root);
         parseDisplayConfig(root);

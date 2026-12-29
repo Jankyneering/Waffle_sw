@@ -448,15 +448,9 @@
                         <label for="pagerName">Pager name (used in full-backup filenames)</label>
                         <input type="text" id="pagerName" maxlength="31" placeholder="Waffle">
                     </div>
-                    <div class="row">
-                        <div>
-                            <label>Callsign</label>
-                            <input type="text" id="callsign" maxlength="31" placeholder="N0CALL">
-                        </div>
-                        <div>
-                            <label>XTIME Address (RIC)</label>
-                            <input type="number" id="xtimeAddress" placeholder="208">
-                        </div>
+                    <div>
+                        <label for="callsign">Callsign</label>
+                        <input type="text" id="callsign" maxlength="31" placeholder="N0CALL">
                     </div>
                     <div class="row">
                         <div>
@@ -495,6 +489,41 @@
                     </label>
                 </div>
 
+                <details class="card collapsible-card" id="timeSettingsCard">
+                    <summary>🕒 Time settings</summary>
+                    <div class="row">
+                        <div>
+                            <label for="timeSource">Automatic clock source</label>
+                            <select id="timeSource">
+                                <option value="0">Time RIC (default)</option>
+                                <option value="1">WiFi / NTP</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="xtimeAddress">Time RIC address</label>
+                            <input type="number" id="xtimeAddress" value="208" min="0" max="2097151" step="1">
+                        </div>
+                    </div>
+                    <div>
+                        <label for="timezoneOffset">UTC offset (hours)</label>
+                        <input type="number" id="timezoneOffset" value="0" min="-12" max="14" step="1" style="width:120px;">
+                    </div>
+                    <div id="timeSourceHelp" style="color:#aaa;font-size:0.8em;margin-top:8px;">
+                        Time RIC mode: only the configured time RIC updates the clock automatically; WiFi NTP is ignored.
+                    </div>
+                    <div style="color:#666;font-size:0.8em;margin-top:6px;">
+                        RIC 200/216 are treated as UTC; RIC 208/224 as local wall time. The fixed UTC offset is used for local display and local-RIC conversion; daylight saving time is not automatic.
+                    </div>
+                    <div class="screen-controls" style="margin-top:10px;align-items:center;">
+                        <button id="btnSetTime" type="button">Set time from WebUI</button>
+                        <span id="timeSetStatus" style="color:#888;font-size:0.8em;"></span>
+                    </div>
+                    <div style="color:#666;font-size:0.8em;margin-top:6px;">
+                        Set time from WebUI sends the browser's current Unix time once, regardless of the automatic source. It can initialize the clock before the first time RIC arrives.
+                        Use Actions → Write to Device to apply source, RIC, and offset changes; the manual button acts immediately.
+                    </div>
+                </details>
+
                 <!-- WiFi / DAPNET / ntfy -->
                 <details class="card collapsible-card" id="wifiHandoverCard">
                     <summary>📡 WiFi / DAPNET / ntfy</summary>
@@ -507,10 +536,6 @@
                         <div>
                             <label>Check interval (min)</label>
                             <input type="number" id="wifiInterval" value="5" min="1" max="1440" style="width:80px;">
-                        </div>
-                        <div>
-                            <label>Timezone (UTC +/- hours)</label>
-                            <input type="number" id="timezoneOffset" value="0" min="-12" max="14" step="1" style="width:90px;">
                         </div>
                     </div>
                     <div class="row" style="margin-top:8px;">
@@ -573,10 +598,10 @@
                     </table>
                     <label style="margin-top:8px;font-size:0.8em;color:#666;">
                         When enabled without ntfy, the pager periodically scans for these networks. If one is found,
-                        it connects, syncs time over NTP, fetches missed DAPNET messages via the API, then disconnects.
-                        ntfy mode keeps the connection alive and polls the configured topic instead. The timezone is a
-                        fixed UTC offset in hours; daylight saving time is not automatic. DAPNET 401 means check the
-                        credentials; 403 means the account lacks read permission for /api/calls.
+                        it connects, fetches missed DAPNET messages via the API, then disconnects. When WiFi is selected
+                        as the clock source in Time settings, it also syncs time over NTP. ntfy mode keeps the connection
+                        alive and polls the configured topic instead. DAPNET 401 means check the credentials; 403 means
+                        the account lacks read permission for /api/calls.
                     </label>
                 </details>
 
@@ -814,6 +839,13 @@
 
                 <div class="card">
                     <h2>Console <button id="btnClearLog" style="float:right; font-size:0.7em; padding:2px 10px;">Clear</button></h2>
+                    <label style="display:flex;align-items:center;gap:6px;cursor:pointer;margin:8px 0;">
+                        <input type="checkbox" id="hideAutoScreenCapture" style="width:auto;margin:0;">
+                        Hide automatic screen-capture messages
+                    </label>
+                    <div style="color:#666;font-size:0.75em;margin-bottom:6px;">
+                        Manual Capture Screen commands and errors remain visible. This browser preference does not change device logging.
+                    </div>
                     <div id="log"></div>
                     <div style="color:#666; font-size:0.75em; margin-top:6px;">Log persists across disconnects and page reloads (saved in browser).</div>
                 </div>
@@ -884,6 +916,8 @@
         let readDecoder = new TextDecoder();
         let screenCaptureActive = false;
         let screenHexLines = [];
+        let screenCaptureRequests = [];
+        let activeScreenCaptureRequest = null;
         let messagePollActive = false;
         let messageNewestFirst = true;
         let filesPollActive = false;
@@ -1002,6 +1036,7 @@
         }
 
         const LOG_STORAGE_KEY = 'waffle_console_log';
+        const SCREEN_CAPTURE_LOG_STORAGE_KEY = 'waffle_hide_auto_screen_capture';
         const LOG_MAX_LINES = 1000;
         let logLineCount = 0;
 
@@ -1060,6 +1095,54 @@
             localStorage.removeItem(LOG_STORAGE_KEY);
             logLineCount = 0;
             $('log').innerHTML = '';
+        }
+
+        function automaticScreenCaptureLogsHidden() {
+            return $('hideAutoScreenCapture').checked;
+        }
+
+        function sendScreenCapture(automatic = false) {
+            const request = { automatic, hide: automatic && automaticScreenCaptureLogsHidden() };
+            screenCaptureRequests.push(request);
+            const result = sendCommand('SCREEN_CAPTURE', !request.hide);
+            return Promise.resolve(result).then(sent => {
+                if (!sent) {
+                    const index = screenCaptureRequests.indexOf(request);
+                    if (index >= 0) screenCaptureRequests.splice(index, 1);
+                }
+                return sent;
+            });
+        }
+
+        function beginScreenCaptureRequest() {
+            if (activeScreenCaptureRequest === null) {
+                activeScreenCaptureRequest = screenCaptureRequests.shift() || null;
+            }
+            return activeScreenCaptureRequest;
+        }
+
+        function endScreenCaptureRequest() {
+            if (activeScreenCaptureRequest === null && screenCaptureRequests.length > 0) {
+                screenCaptureRequests.shift();
+            }
+            activeScreenCaptureRequest = null;
+        }
+
+        function hideScreenCaptureCommandLog(line) {
+            if (!line.includes('Serial cmd') || !line.includes('SCREEN_CAPTURE')) return false;
+            const request = beginScreenCaptureRequest();
+            return request !== null && request.hide;
+        }
+
+        function initScreenCaptureLogPreference() {
+            try {
+                $('hideAutoScreenCapture').checked = localStorage.getItem(SCREEN_CAPTURE_LOG_STORAGE_KEY) === '1';
+            } catch (e) {}
+            $('hideAutoScreenCapture').addEventListener('change', () => {
+                try {
+                    localStorage.setItem(SCREEN_CAPTURE_LOG_STORAGE_KEY, $('hideAutoScreenCapture').checked ? '1' : '0');
+                } catch (e) {}
+            });
         }
 
         function showStatus(msg, isError) {
@@ -1886,6 +1969,8 @@
                 writer = null;
                 writeQueue = Promise.resolve();
                 readBuffer = '';
+                screenCaptureRequests = [];
+                activeScreenCaptureRequest = null;
                 readDecoder = new TextDecoder();
                 rebooting = false;
                 $('rebootOverlay').classList.remove('active');
@@ -1905,9 +1990,9 @@
                 sendCommand('VERSION');
                 sendCommand('CONFIG_GET');
                 sendCommand('MSG_GET');
-                sendCommand('SCREEN_CAPTURE');
-                setTimeout(() => sendCommand('SCREEN_CAPTURE'), 2000);
-                setTimeout(() => sendCommand('SCREEN_CAPTURE'), 5000);
+                sendScreenCapture(true);
+                setTimeout(() => sendScreenCapture(true), 2000);
+                setTimeout(() => sendScreenCapture(true), 5000);
             } catch (e) {
                 if (port) await disconnect();
                 showStatus('Connection failed: ' + e.message, true);
@@ -2054,6 +2139,14 @@
             }
         }
 
+        function updateTimeSourceHelp() {
+            const wifi = Number($('timeSource').value) === 1;
+            $('xtimeAddress').disabled = wifi;
+            $('timeSourceHelp').textContent = wifi
+                ? 'WiFi mode: NTP updates the clock when connected; time RIC messages are ignored. The UTC offset is applied to the displayed local time.'
+                : 'Time RIC mode: only the configured time RIC updates the clock automatically; WiFi NTP is ignored.';
+        }
+
         function applyConfigToForm(config) {
             if (!config || typeof config !== 'object' || Array.isArray(config)) {
                 throw new Error('Configuration backup must contain a JSON object');
@@ -2061,6 +2154,7 @@
             $('pagerName').value = config.PAGER_NAME || config.CALLSIGN || 'Waffle';
             $('callsign').value = config.CALLSIGN || '';
             $('xtimeAddress').value = config.XTIME_ADDRESS || 208;
+            $('timeSource').value = config.TIME_SOURCE === 1 ? '1' : '0';
             $('frequency').value = config.FREQUENCY ?? 439.98750;
             $('frequencyOffset').value = config.OFFSET ?? 0.00350;
             messageNewestFirst = config.MSG_NEWEST_FIRST !== false;
@@ -2080,6 +2174,7 @@
             $('wifiEnabled').checked = !!config.WIFI_ENABLED;
             $('wifiInterval').value = config.WIFI_CHECK_INTERVAL_MIN || 5;
             $('timezoneOffset').value = config.TIMEZONE_OFFSET_H ?? 0;
+            if (typeof updateTimeSourceHelp === 'function') updateTimeSourceHelp();
             $('dapnetUser').value = config.DAPNET_USER || '';
             $('dapnetPass').value = config.DAPNET_PASS || '';
             $('ntfyEnabled').checked = !!config.NTFY_ENABLED;
@@ -2095,9 +2190,11 @@
         }
 
         function handleLine(line) {
+            if (line === 'ERR:Display not ready yet') endScreenCaptureRequest();
+            if (hideScreenCaptureCommandLog(line)) return;
             if (line === 'EVT:SCREEN') {
                 // Device pushed a screen update — capture immediately
-                sendCommand('SCREEN_CAPTURE');
+                sendScreenCapture(true);
             } else if (line.startsWith('EVT:MSG2,') || line.startsWith('EVT:MSG3,')) {
                 const parts = line.substring(9).split(',');
                 if (parts.length >= 5) {
@@ -2133,9 +2230,11 @@
                     addMessageToFeed(ric, text, rssi, '', false, timestamp);
                 }
             } else if (line === 'SCREEN_BEGIN') {
+                beginScreenCaptureRequest();
                 screenCaptureActive = true;
                 screenHexLines = [];
             } else if (line === 'SCREEN_END') {
+                endScreenCaptureRequest();
                 screenCaptureActive = false;
                 const hex = screenHexLines.join('');
                 if (hex.length >= SCREEN_W * SCREEN_H / 8 * 2) {
@@ -2224,6 +2323,12 @@
                     $('ntfyStatus').style.color = '#ffb020';
                 }
             } else if (line.startsWith('OK:')) {
+                if (line === 'OK:SET_TIME') {
+                    $('timeSetStatus').textContent = 'Device clock updated';
+                    log(line);
+                    showStatus('Device clock updated', false);
+                    return;
+                }
                 if (settleMessageRestore(null, line)) return;
                 log(line);
                 // Don't show toast for expected button/config ACKs — only log them
@@ -2232,6 +2337,7 @@
                 }
             } else if (line.startsWith('ERR:')) {
                 if (settleMessageRestore(new Error(line.substring(4)), line)) return;
+                if (line.includes('SET_TIME')) $('timeSetStatus').textContent = line.substring(4);
                 log(line);
                 showStatus(line.substring(4), true);
             } else if (line.startsWith('STATUS:')) {
@@ -2248,7 +2354,7 @@
         // when multiple sendCommand() calls fire concurrently.
         let writeQueue = Promise.resolve();
 
-        function sendCommand(cmd) {
+        function sendCommand(cmd, logCommand = true) {
             const targetPort = port;
             if (!targetPort || !targetPort.writable || disconnecting || rebooting || flashInProgress) {
                 if (!disconnecting && !rebooting && !flashInProgress) showStatus('Not connected', true);
@@ -2267,7 +2373,7 @@
                             writeTimer = setTimeout(() => reject(new Error('serial write timed out')), 5000);
                         })
                     ]);
-                    if (cmd.length < 100) log('>> ' + cmd);
+                    if (cmd.length < 100 && logCommand) log('>> ' + cmd);
                     return true;
                 } catch (e) {
                     if (!disconnecting) {
@@ -3156,6 +3262,8 @@
                     PAGER_NAME: $('pagerName').value,
                     CALLSIGN: $('callsign').value,
                     XTIME_ADDRESS: parseInt($('xtimeAddress').value) || 208,
+                    TIMEZONE_OFFSET_H: parseInt($('timezoneOffset').value) || 0,
+                    TIME_SOURCE: Number($('timeSource').value) === 1 ? 1 : 0,
                     MSG_NEWEST_FIRST: messageNewestFirst,
                     DEBUG_VERBOSE: parseInt($('debugVerbose').value, 10),
                     BACKLIGHT_SLEEP_TIME: backlightSleepTime,
@@ -3589,7 +3697,29 @@
             }
         }
 
+        async function setTimeFromWebUI() {
+            if (flashInProgress || !port) {
+                $('timeSetStatus').textContent = 'Connect the device first';
+                showStatus('Connect the device before setting its time', true);
+                return false;
+            }
+            const epoch = Math.floor(Date.now() / 1000);
+            if (!Number.isFinite(epoch) || epoch <= 0) {
+                $('timeSetStatus').textContent = 'The browser clock is unavailable';
+                showStatus('Cannot set time from an invalid browser clock', true);
+                return false;
+            }
+            const sent = await sendCommand(`SET_TIME ${epoch}`);
+            $('timeSetStatus').textContent = sent
+                ? `Sent Unix time ${epoch}; waiting for device acknowledgement`
+                : 'Could not send the time command';
+            showStatus(sent ? 'Time command sent' : 'Could not set time', !sent);
+            return sent;
+        }
+
         $('btnSetConfig').addEventListener('click', writeConfigToDevice);
+        $('btnSetTime').addEventListener('click', setTimeFromWebUI);
+        $('timeSource').addEventListener('change', updateTimeSourceHelp);
         $('btnSaveConfig').addEventListener('click', saveConfigToFile);
         $('btnSaveFullBackup').addEventListener('click', saveFullBackup);
         $('btnRestoreConfig').addEventListener('click', restoreConfigFromFile);
@@ -3640,7 +3770,7 @@
         });
 
         // Screen mirroring
-        $('btnCapture').addEventListener('click', () => sendCommand('SCREEN_CAPTURE'));
+        $('btnCapture').addEventListener('click', () => sendScreenCapture(false));
         $('btnSplash').addEventListener('click', () => sendCommand('SPLASH'));
 
         // Message simulator
@@ -3668,10 +3798,12 @@
             $('btnConnect').disabled = true;
         }
 
+        updateTimeSourceHelp();
         buildAddressTable();
         buildNotificationEditor();
         buildWiFiTable();
         clearScreen();
+        initScreenCaptureLogPreference();
         restoreLog();
         $('btnClearLog').addEventListener('click', clearLog);
     </script>

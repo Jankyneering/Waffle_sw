@@ -77,6 +77,14 @@ Buttons and enabled, non-XTIME RIC messages wake the display and reset its inact
 
 The clock appears only on the main idle screen. RF RSSI bars use UHF radio measurements only; network messages use the existing `-1` no-RF sentinel and do not show RF bars or numeric RSSI. The WiFi icon separately shows the connected AP's signal level, sampled with `esp_wifi_sta_get_ap_info()`.
 
+### Time settings
+
+**Settings → Time settings** selects the automatic clock source. `TIME_SOURCE: 0` uses the configured time RIC and is the default, including for older configurations; `TIME_SOURCE: 1` uses WiFi NTP. Only the selected automatic source may update the clock: RIC mode ignores NTP, and WiFi mode ignores time-RIC clock updates. Changing the source invalidates the previous automatic clock until the new source or a manual update sets it.
+
+RIC 200/216 XTIME messages are treated as UTC. RIC 208/224 messages are treated as local wall time and converted to the internal UTC clock using `TIMEZONE_OFFSET_H`; the same fixed offset is used for local display. Daylight saving time is not automatic, so the offset must match the time RIC's local timezone. WiFi mode uses NTP for the UTC clock and applies the offset for display.
+
+**Set time from WebUI** sends the browser's current Unix time once with `SET_TIME <epoch>`, regardless of the selected automatic source. The pager displays that UTC timestamp using its configured offset. This manual update can initialize the clock before the first time RIC arrives, including the initial ntfy timestamp baseline; subsequent automatic updates still follow the selected source.
+
 ### RIC notification priorities, patterns, and melodies
 
 Each RIC has a priority from 0 to 5 (5 is highest), a ringtone pattern, and a vibration pattern. A strictly higher-priority notification replaces the current popup or mark-read screen immediately; equal and lower-priority notifications remain pending. The replaced notification is requeued with its original order, and pending notifications retain FIFO order when no popup is active.
@@ -211,6 +219,8 @@ From an up-to-date checkout, run `python3 tools/serve_webui.py` and open [the We
 
 Select the ESP32 serial port and use the UI to read/write configuration. The current WebUI sends `PING` first and retries for up to 15 seconds; it does not auto-load settings until it receives `PONG`. A log that begins with `VERSION` instead of `PING` is from an older cached WebUI. Serial write failures and timeouts are shown in the console; if one occurs, disconnect and reconnect before retrying.
 
+The **Debug → Console** option **Hide automatic screen-capture messages** filters automatic connect/push capture commands and their firmware command echoes in the browser. Automatic captures still refresh the screen canvas. Manual **Capture Screen** commands and errors remain visible. The preference is saved in the browser and does not change firmware logging or pager configuration.
+
 Supported commands (also usable from any serial terminal at 115200 baud):
 
 | Command | Description |
@@ -324,6 +334,7 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
   "CALLSIGN": "N0CALL",
   "XTIME_ADDRESS": 208,
   "TIMEZONE_OFFSET_H": 0,
+  "TIME_SOURCE": 0,
   "MSG_NEWEST_FIRST": true,
   "DEBUG_VERBOSE": 1,
   "BACKLIGHT_SLEEP_TIME": 10,
@@ -361,8 +372,9 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
 
 - `PAGER_NAME` : Optional pager name, up to 31 UTF-8 bytes, used in full-backup metadata and filenames. Defaults to `Waffle` when absent.
 - `CALLSIGN` : Your callsign, will be displayed on the screen.
-- `XTIME_ADDRESS` : The address of the XTIME POCSAG messages. DAPNET uses RIC 200/216 for UTC and RIC 208/224 for local German time; the default is 208.
-- `TIMEZONE_OFFSET_H` : Fixed UTC offset in hours (-12 to +14) for local time display and WiFi NTP synchronization. Daylight saving time is not automatic.
+- `XTIME_ADDRESS` : The address of the XTIME POCSAG messages used when `TIME_SOURCE` is RIC. DAPNET uses RIC 200/216 for UTC and RIC 208/224 for local German time; the default is 208.
+- `TIMEZONE_OFFSET_H` : Fixed UTC offset in hours (-12 to +14) for local display and for converting local RIC timestamps to the internal UTC clock. Daylight saving time is not automatic.
+- `TIME_SOURCE` : Automatic clock source: `0` selects the time RIC (default, including when absent from older configs), and `1` selects WiFi NTP. The unselected automatic source is ignored. `SET_TIME <epoch>` remains available as a one-shot manual update.
 - `MSG_NEWEST_FIRST` : Stored-message order. `true` shows newest messages first (default); `false` shows oldest first. Also editable in the device Settings menu and web UI.
 - `DEBUG_VERBOSE` : Received-RIC debug logging: `0` disables per-RIC/message logs, `1` logs every decoded RIC and completed-message length without message text (default), and `2` includes detailed address and full-message logs. Also editable in the device Settings menu and web UI; changes apply immediately.
 - `BACKLIGHT_SLEEP_TIME` : Backlight ON time after user or subscribed-RIC activity, from 10 to 120 seconds. Defaults to 10 when absent.
@@ -406,7 +418,7 @@ Example Waffle configuration (replace all placeholder values):
 
 The bridge must include the RIC in a form Waffle can read. Waffle accepts structured `extra.ric` metadata when present; otherwise it looks for `RIC <address>` in the ntfy title, footer, or message body. The documented DAPNET title format, `DAPNET → RIC 1004 (func 3)`, is supported. Waffle still applies its own enabled-RIC filter after reading the publication. When a plain ntfy body contains the documented bridge footer (`RIC … · function … · … UTC`) on a following line, Waffle uses that metadata for routing but excludes it from the displayed and stored pager text. Only the bridge's separator newline is removed; original line breaks and blank lines are preserved.
 
-Polling uses ntfy's `poll=1` API with Basic Auth when credentials are configured. The last message ID and an initial timestamp baseline are persisted in `/spiffs/ntfy_last.txt`, preventing cached messages from being displayed again after a restart. Changing the server, topic, or username resets the cursor. On the first run, Waffle starts at the current time after NTP synchronization rather than displaying the topic's old cache. Messages missed while offline can be recovered if the ntfy server still has them cached.
+Polling uses ntfy's `poll=1` API with Basic Auth when credentials are configured. The last message ID and an initial timestamp baseline are persisted in `/spiffs/ntfy_last.txt`, preventing cached messages from being displayed again after a restart. Changing the server, topic, or username resets the cursor. On the first run, Waffle starts at the current time after a valid clock is available from the selected RIC/WiFi source or a manual WebUI update, rather than displaying the topic's old cache. Messages missed while offline can be recovered if the ntfy server still has them cached.
 
 The default polling interval is 30 seconds; allowed values are 5–3600 seconds. Delivery can therefore be delayed by the polling interval and network conditions. ntfy mode keeps WiFi connected using minimum modem sleep where supported, which uses more power than periodic handover. Disable ntfy to restore periodic DAPNET API connect/fetch/disconnect behavior.
 
@@ -490,6 +502,7 @@ The device listens on UART0 at 115200 baud. Commands are newline-terminated ASCI
 PING                      -> PONG
 CONFIG_GET                -> CONFIG:{"CALLSIGN":"...","XTIME_ADDRESS":208,...}
 CONFIG_SET {"CALLSIGN":..} -> OK:Config saved
+SET_TIME <unix-epoch>     -> OK:SET_TIME or ERR:<reason>
 MSG_GET                   -> MSGS_BEGIN\n<csv lines>\nMSGS_END
 MSG_CLEAR                 -> OK:Messages cleared
 MSG_RESTORE_BEGIN         -> OK:MSG_RESTORE_BEGIN
