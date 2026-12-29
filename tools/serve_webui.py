@@ -4,7 +4,7 @@ import re
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 from urllib.request import Request, urlopen
 
 TOOLS_DIR = Path(__file__).resolve().parent
@@ -17,7 +17,11 @@ ASSET_NAMES = {
     "ota_data_initial.bin",
     "spiffs.bin",
 }
-TAG_PATTERN = re.compile(r"alpha-\d{8}-\d{6}")
+TAG_PATTERN = re.compile(
+    r"(?:alpha-(?:\d{8}-\d{6}|[A-Za-z0-9][A-Za-z0-9_.-]*-\d{8}-\d{6})"
+    r"|(?:nightly|rc)-\d{8}-\d{6}"
+    r"|v\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?)"
+)
 MAX_ASSET_SIZE = 4 * 1024 * 1024
 
 
@@ -47,12 +51,12 @@ class WebUIHandler(SimpleHTTPRequestHandler):
         if len(parts) != 4 or parts[1] != "release-assets":
             self.send_error(404)
             return
-        tag, name = parts[2], parts[3]
+        tag, name = unquote(parts[2]), unquote(parts[3])
         if not TAG_PATTERN.fullmatch(tag) or name not in ASSET_NAMES:
             self.send_error(404)
             return
 
-        url = f"https://github.com/{REPOSITORY}/releases/download/{quote(tag)}/{quote(name)}"
+        url = f"https://github.com/{REPOSITORY}/releases/download/{quote(tag, safe='')}/{quote(name, safe='')}"
         request = Request(url, headers={"User-Agent": "Waffle-WebUI/1.0"})
         try:
             with urlopen(request, timeout=60) as response:

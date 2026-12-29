@@ -1,0 +1,27 @@
+name: Feature Alpha
+
+on:
+  push:
+    branches-ignore:
+      - main
+      - dev
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Feature branch to build (main and dev are excluded)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  alpha:
+    if: ${{ (inputs.branch || github.ref_name) != 'main' && (inputs.branch || github.ref_name) != 'dev' }}
+    uses: ./.github/workflows/build-release.yml
+    with:
+      channel: alpha
+      ref: ${{ inputs.branch || github.ref_name }}
+      branch: ${{ inputs.branch || github.ref_name }}
+      environment: lolin-s3-mini-sx1278-debug
+    secrets: inherit

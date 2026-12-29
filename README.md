@@ -68,6 +68,8 @@ The RadioLib dependency (and the broken `RadioLib_esp32_hal`) has been replaced 
 - **🕹️ Virtual buttons** — click ▲ ● ▼ in the browser to navigate the device UI remotely.
 - **📨 Live message feed** — auto-polls for new POCSAG messages every 5s.
 - **⚙️ Configuration** — edit callsign, RICs, and alert priorities without reflashing.
+- **🔄 Update channels** — select feature alpha, stable release, or the latest five nightly/RC builds.
+- **🐛 Raw debug commands** — send any existing serial command from the Console tab with the same UTF-8 byte limit and upload guards as the other WebUI controls.
 
 ### Display power, indicators, and scrolling
 
@@ -151,6 +153,9 @@ Use 3.3 V power and a common ground. GPIO13 is reserved for radio MISO; do not c
 | Environment | Radio | Board | Display |
 |-------------|-------|-------|---------|
 | `lolin-s3-mini-sx1278-debug` | SX1278 | Lolin S3 Mini | ST7567 |
+| `lolin-s3-mini-sx1278-release` | SX1278 | Lolin S3 Mini | ST7567 |
+
+The debug environment uses `DEBUG` for alpha/nightly builds. The release environment uses exactly `RELEASE`, `ST7567`, `S3MINI`, and `SX1278` for stable builds. `sdkconfig.defaults` supplies the required 4MB flash, DIO mode, 80MHz flash frequency, and bootloader/partition offsets to newly generated environment configurations; an existing environment sdkconfig takes precedence.
 
 ## Compiling & Installing
 
@@ -190,6 +195,7 @@ Clean and rebuild after updating so old objects and generated configuration are 
 ```bash
 pio run --project-dir waffle_platformio -e lolin-s3-mini-sx1278-debug -t clean
 pio run --project-dir waffle_platformio -e lolin-s3-mini-sx1278-debug
+pio run --project-dir waffle_platformio -e lolin-s3-mini-sx1278-release
 ```
 
 ### Erase and reflash
@@ -289,14 +295,24 @@ Message restore writes a temporary file and commits it with a recoverable backup
 
 ### Firmware updates
 
-The **Nightly Alpha** workflow (`.github/workflows/nightly-alpha.yml`) compiles `lolin-s3-mini-sx1278-debug` using `sdkconfig.lolin-s3-mini-sx1278-debug`. It runs at 03:00 UTC on the default branch and can also be started manually from GitHub Actions. Each successful build creates an `alpha-YYYYMMDD-HHMMSS` prerelease containing:
+The workflows use a `main` / `dev` / feature-branch layout:
+
+| Channel | Source and trigger | Tag format | Build environment |
+|---------|--------------------|------------|-------------------|
+| Stable release | `main`, manually or through a `v*` tag | `v0.0.1` (and later semantic versions) | `lolin-s3-mini-sx1278-release` |
+| Nightly / RC | `dev`, scheduled at 03:00 UTC or manually | `nightly-YYYYMMDD-HHMMSS` | `lolin-s3-mini-sx1278-debug` |
+| Feature alpha | Any branch other than `main` and `dev` | `alpha-<branch>-YYYYMMDD-HHMMSS` | `lolin-s3-mini-sx1278-debug` |
+
+The timestamps are UTC basic ISO8601 values. Branch names are sanitized for use in tags. The shared workflow is `.github/workflows/build-release.yml`; the triggers are `release.yml`, `nightly-alpha.yml`, and `alpha.yml`. The nightly job checks out `dev`, fetches prior nightly/RC tags, and skips the build when the current commit or source tree is unchanged. Creating the `dev` branch, rewriting/squashing existing history, and publishing a stable tag are separate repository operations, not side effects of a feature build.
+
+Each successful build creates a prerelease (or a stable release for the release channel) containing:
 
 - `firmware.bin` for normal app-only updates
 - `bootloader.bin`, `partitions.bin`, `ota_data_initial.bin`, and `spiffs.bin` for factory recovery
-- `manifest.json` with the version, commit, image offsets, sizes, flash settings, and SHA-256 hashes
+- `manifest.json` with the version, channel, commit, image offsets, sizes, flash settings, and SHA-256 hashes
 - The exact sdkconfig and `partitions.csv` used for the build
 
-The selected Lolin S3 Mini environment uses 4MB flash, DIO mode, and 80MHz flash frequency. The release helper rejects incompatible partition layouts, flash settings, overlaps, and oversized images before publishing.
+The selected Lolin S3 Mini environments use 4MB flash, DIO mode, and 80MHz flash frequency. The release helper rejects incompatible partition layouts, flash settings, overlaps, and oversized images before publishing. Every channel's packaging requires blank RIC slots, messages, credentials, and custom ringtones, and rejects unknown or legacy fields; `N0CALL` and time RIC `208` are intentional factory defaults. The WebUI Update tab has an **Alpha / Release / Nightly-RC** selector and shows only the five newest nightly/RC entries; alpha and stable channels retain their older compatible builds for rollback.
 
 Serve the tool from a secure local context:
 
@@ -309,7 +325,7 @@ Open [the WebUI](http://127.0.0.1:8000/webserial_config.html) in Chrome or Edge.
 #### Normal update or rollback
 
 1. Click **Connect Device**, open **Update**, and click **Check Device Version**. Older firmware reports `Unknown (no VERSION response)`; this does not prevent updating.
-2. Click **Refresh Releases** and select the latest release or an older alpha to roll back.
+2. Choose **Alpha**, **Release**, or **Nightly / RC**, click **Refresh Releases**, and select the latest build or an older compatible build to roll back.
 3. Click **Install Selected Release** and confirm. Keep the device connected and do not reset or unplug it during the write.
 4. After the reset, click **Connect Device** and **Check Device Version** again.
 
@@ -389,7 +405,7 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
 - `DEBUG_VERBOSE` : Received-RIC debug logging: `0` disables per-RIC/message logs, `1` logs every decoded RIC and completed-message length without message text (default), and `2` includes detailed address and full-message logs. Also editable in the device Settings menu and web UI; changes apply immediately.
 - `BACKLIGHT_SLEEP_TIME` : Backlight ON time after user or subscribed-RIC activity, from 10 to 120 seconds. Defaults to 10 when absent.
 - `DISPLAY_SLEEP_TIME` : LCD power-saving delay from 10 to 300 seconds, or `0` for never. Defaults to `0` when absent, preserving the previous always-on panel behavior. The backlight timeout remains independent.
-- `LOGGERS` : Independent enable switches for the ESP-IDF system logger (`SYSTEM`) and firmware tags `MAIN`, `UI`, `LED`, `RADIO`, `WIFI`, and `SPIFFS`. All default to `true` when absent. Editable under the Web UI Debug tab and applied and saved immediately when toggled; this is independent of `DEBUG_VERBOSE`.
+- `LOGGERS` : Independent enable switches for the ESP-IDF system logger (`SYSTEM`) and firmware tags `MAIN`, `UI`, `LED`, `RADIO`, `WIFI`, and `SPIFFS`. All default to `true` when absent. Editable under the Web UI Console tab's Logging section and applied and saved with **Write to Device**; this is independent of `DEBUG_VERBOSE`.
 - `FREQUENCY` : Radio base frequency in MHz. `OFFSET` is the device-specific correction in MHz; the receiver uses their sum. Reboot after changing either value. Both are editable in the web UI under Device Settings.
 - `ADDRESSES` : Up to **32** RIC entries using the current object format:
   - `a` : POCSAG RIC address (`-1` disables the slot)
@@ -475,7 +491,7 @@ pio run -t uploadfs
 │  │     ├── Display sleep / backlight               │
 │  │     └── Message display                          │
 │  ├── vRadioTask    (8KB stack, prio 3)             │
-│  │     ├── SX1262 GFSK receiver                    │
+│  │     ├── SX1278/SX1262 receiver                  │
 │  │     ├── POCSAG BCH decode + message assembly    │
 │  │     └── SPIFFS message storage                  │
 │  └── vSerialTask   (4KB stack, prio 1)             │
@@ -498,9 +514,9 @@ SX1278 (FSK) or SX1262 (GFSK) ──DIO IRQ──> radioHandler
 
 #### SX1278 driver (`radioHandler_sx1278.cpp`)
 - Direct register access: `writeReg(addr, value)` — 1 SPI transaction per register
-- FSK packet mode, fixed 64-byte payload
-- DIO0 → PayloadReady interrupt
-- RSSI via `RegRssiValue` (0x12)
+- FSK packet-mode RX with fixed 64-byte payloads
+- DIO0 → PayloadReady interrupt for RX
+- RSSI via `RegRssiValue` (0x11)
 
 #### SX1262 driver (`radioHandler_sx1262.cpp`)
 - Command-based SPI: `writeCommand(opcode, params)` with BUSY pin flow control
@@ -510,7 +526,7 @@ SX1278 (FSK) or SX1262 (GFSK) ──DIO IRQ──> radioHandler
 
 ## Serial Command Reference
 
-The device listens on UART0 at 115200 baud. Commands are newline-terminated ASCII strings. A command may contain at most 4095 UTF-8 bytes; oversized commands are discarded through the next newline and return `ERR:Command too long` rather than being parsed after truncation. The WebUI validates field and command sizes before upload and suspends screen captures while writing configuration so their responses cannot be confused with configuration acknowledgements.
+The device listens on UART0 at 115200 baud. Commands are newline-terminated ASCII strings. A command may contain at most 4095 UTF-8 bytes; oversized commands are discarded through the next newline and return `ERR:Command too long` rather than being parsed after truncation. The WebUI validates field and command sizes before upload and suspends screen captures while writing configuration so their responses cannot be confused with configuration acknowledgements. The Console tab's custom-command field sends any existing command through the same byte-limit and configuration-upload guards; it does not add new firmware commands or confirm destructive commands automatically.
 
 ```
 PING                      -> PONG
@@ -532,7 +548,7 @@ REBOOT                    -> OK:Rebooting
 
 ## Contributing
 
-Thank you for your interest ! Please fork the repository and submit a pull request with a branch named after the feature you are working on.
+Thank you for your interest ! Please fork the repository and submit a pull request with a branch named after the feature you are working on. Use `main` for stable releases, `dev` for nightly integration, and focused feature branches for alpha builds. History squashing, force-pushes, and stable tag publication require explicit maintainer approval.
 Please make sure to follow the coding style and conventions of the project, a clang format setting for VSCode is provided below :
 
 VSCode `C_Cpp.clang_format_fallbackStyle`
@@ -542,7 +558,7 @@ Settings : `{ BasedOnStyle: LLVM, UseTab: Never, IndentWidth: 4, TabWidth: 4, Al
 
 Made with ❤️, lots of ☕️, and lack of 🛌
 
-[![License: GPL v3](https://www.gnu.org/graphics/gplv3-127x51.png)](https://www.gnu.org/licenses/gpl-3.0.en.html)
-[GNU GPLv3](https://www.gnu.org/licenses/gpl-3.0.en.html)
+[![License: AGPL v3](https://www.gnu.org/graphics/agplv3-155x51.png)](https://www.gnu.org/licenses/agpl-3.0.en.html)
+[GNU AGPLv3](https://www.gnu.org/licenses/agpl-3.0.en.html)
 
 Radio protocol reference: POCSAG (Post Office Code Standardisation Advisory Group), BCH(32,21) codeword format per ETSI EN 300 310.

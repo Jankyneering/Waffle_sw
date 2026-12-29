@@ -1,0 +1,216 @@
+name: Build Release Channel
+
+on:
+  workflow_call:
+    inputs:
+      channel:
+        required: true
+        type: string
+      ref:
+        required: true
+        type: string
+      branch:
+        required: true
+        type: string
+      version:
+        required: false
+        type: string
+        default: ""
+      environment:
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ inputs.channel }}-${{ inputs.branch }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Check for relevant changes
+        id: changes
+        env:
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          set -euo pipefail
+          echo "build=true" >> "$GITHUB_OUTPUT"
+          if [ "$CHANNEL" != "nightly" ]; then
+            exit 0
+          fi
+          git fetch origin --tags --force
+          latest="$(
+            git for-each-ref --format='%(refname:short)' 'refs/tags/nightly-*' 'refs/tags/rc-*' |
+              sed -E 's/^(nightly|rc)-([0-9]{8}-[0-9]{6})$/\2 &/' |
+              sort -k1,1r -k2,2r |
+              sed -n '1s/^[^ ]* //p'
+          )"
+          if [ -z "$latest" ]; then
+            exit 0
+          fi
+          latest_commit="$(git rev-parse "$latest^{}")"
+          current_commit="$(git rev-parse HEAD)"
+          if [ "$current_commit" = "$latest_commit" ] || \
+             [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse "$latest_commit^{tree}")" ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "Skip nightly: $latest already contains this commit tree." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/setup-python@v5
+        if: steps.changes.outputs.build == 'true'
+        with:
+          python-version: "3.12"
+
+      - name: Check packaging tool channel support
+        if: steps.changes.outputs.build == 'true'
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          case "$CHANNEL" in
+            alpha) VERSION=alpha-preflight-20000101-000000 ;;
+            nightly) VERSION=nightly-20000101-000000 ;;
+            release) VERSION=v0.0.0 ;;
+            *) echo "Unknown channel: $CHANNEL" >&2; exit 1 ;;
+          esac
+          python3 tools/build_release_manifest.py \
+            --version "$VERSION" \
+            --built-at "2000-01-01T00:00:00Z" \
+            --commit "0000000000000000000000000000000000000000" \
+            --repository "$GITHUB_REPOSITORY" \
+            --environment "$ENVIRONMENT" \
+            --channel "$CHANNEL" \
+            --validate-only
+
+      - name: Install PlatformIO
+        if: steps.changes.outputs.build == 'true'
+        run: python -m pip install --upgrade pip platformio
+
+      - name: Select version
+        id: version
+        if: steps.changes.outputs.build == 'true'
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          BRANCH: ${{ inputs.branch }}
+          REQUESTED_VERSION: ${{ inputs.version }}
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          case "$CHANNEL/$ENVIRONMENT" in
+            alpha/lolin-s3-mini-sx1278-debug|nightly/lolin-s3-mini-sx1278-debug|release/lolin-s3-mini-sx1278-release)
+              ;;
+            *)
+              echo "Unsupported channel/environment combination: $CHANNEL/$ENVIRONMENT" >&2
+              exit 1
+              ;;
+          esac
+          commit="$(git rev-parse HEAD)"
+          built_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          timestamp="$(date -u +%Y%m%d-%H%M%S)"
+          case "$CHANNEL" in
+            alpha)
+              branch="${BRANCH:-$GITHUB_REF_NAME}"
+              branch="$(printf '%s' "$branch" | sed -E 's/[^A-Za-z0-9_.-]+/-/g; s/^[^A-Za-z0-9]+//; s/-+$//')"
+              if [ -z "$branch" ]; then
+                branch="feature"
+              fi
+              version="alpha-${branch}-${timestamp}"
+              prerelease="true"
+              ;;
+            nightly)
+              version="nightly-${timestamp}"
+              prerelease="true"
+              ;;
+            release)
+              version="${REQUESTED_VERSION:-$GITHUB_REF_NAME}"
+              if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.-]+)?$ ]]; then
+                echo "Invalid stable version: $version" >&2
+                exit 1
+              fi
+              prerelease="false"
+              ;;
+            *)
+              echo "Unknown channel: $CHANNEL" >&2
+              exit 1
+              ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "built_at=$built_at" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          sed -i "s/^#define CODE_REV .*/#define CODE_REV \"$version\"/" waffle_platformio/src/config.h
+          grep -F "#define CODE_REV \"$version\"" waffle_platformio/src/config.h
+
+      - name: Compile firmware
+        if: steps.changes.outputs.build == 'true'
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: pio run --project-dir waffle_platformio -e "$ENVIRONMENT"
+
+      - name: Build default SPIFFS image
+        if: steps.changes.outputs.build == 'true'
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: pio run --project-dir waffle_platformio -e "$ENVIRONMENT" -t buildfs
+
+      - name: Package release
+        if: steps.changes.outputs.build == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILT_AT: ${{ steps.version.outputs.built_at }}
+          COMMIT: ${{ steps.version.outputs.commit }}
+          CHANNEL: ${{ inputs.channel }}
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          python3 tools/build_release_manifest.py \
+            --version "$VERSION" \
+            --built-at "$BUILT_AT" \
+            --commit "$COMMIT" \
+            --repository "$GITHUB_REPOSITORY" \
+            --environment "$ENVIRONMENT" \
+            --channel "$CHANNEL"
+
+      - name: Publish release
+        if: steps.changes.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+          COMMIT: ${{ steps.version.outputs.commit }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          assets=(
+            release/bootloader.bin
+            release/partitions.bin
+            release/ota_data_initial.bin
+            release/firmware.bin
+            release/spiffs.bin
+            release/manifest.json
+            "release/sdkconfig.${ENVIRONMENT}"
+            release/partitions.csv
+          )
+          options=()
+          if [ "$PRERELEASE" = "true" ]; then
+            options+=(--prerelease)
+          fi
+          gh release create "$VERSION" \
+            "${assets[@]}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$COMMIT" \
+            --title "Waffle $VERSION" \
+            --notes-file release/notes.md \
+            "${options[@]}"
+          echo "Published https://github.com/$GITHUB_REPOSITORY/releases/tag/$VERSION" >> "$GITHUB_STEP_SUMMARY"
