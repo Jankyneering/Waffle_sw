@@ -632,7 +632,7 @@
                     </p>
                     <div class="row">
                         <div>
-                            <label for="notificationRic">RIC slot</label>
+                            <label for="notificationRic">Enabled RIC slot</label>
                             <select id="notificationRic"></select>
                             <div id="notificationRicLabel" style="color:#888;font-size:0.8em;margin-top:4px;"></div>
                         </div>
@@ -650,6 +650,7 @@
                                 <option value="2">2 — Triple beep</option>
                                 <option value="3">3 — Long beep</option>
                                 <option value="4">4 — Urgent rhythm</option>
+                                <option value="5">5 — Custom notes / MIDI</option>
                             </select>
                         </div>
                         <div>
@@ -663,6 +664,20 @@
                             </select>
                         </div>
                     </div>
+                    <div id="notificationMelodyEditor" style="display:none;margin-top:12px;">
+                        <label for="notificationNotes">Notes (name:milliseconds, or R for a rest)</label>
+                        <textarea id="notificationNotes" rows="3" style="width:100%;box-sizing:border-box;" placeholder="C4:200 E4:200 G4:400 R:100"></textarea>
+                        <div style="color:#888;font-size:0.8em;margin-top:4px;">
+                            Examples: C4:200, F#4:150, Bb3:300, R:100. Up to 16 notes/rests, 20–2000 ms each, 5000 ms total.
+                        </div>
+                        <div class="screen-controls" style="margin-top:8px;align-items:center;">
+                            <input type="file" id="notificationMidiFile" accept=".mid,.midi,audio/midi,audio/x-midi">
+                            <button id="btnImportMidi" type="button">Import MIDI</button>
+                            <button id="btnPreviewNotes" type="button">Preview notes</button>
+                            <button id="btnClearNotes" type="button">Clear notes</button>
+                        </div>
+                        <div id="notificationNotesStatus" style="color:#888;font-size:0.8em;margin-top:6px;"></div>
+                    </div>
                     <div class="screen-controls" style="margin-top:12px;">
                         <button id="btnPreviewRingtone" type="button">Preview ringtone</button>
                         <button id="btnPreviewVibration" type="button">Preview vibration</button>
@@ -671,7 +686,8 @@
                     <label style="display:block;margin-top:10px;font-size:0.8em;color:#666;">
                         Patterns use the pager's GPIO beep and vibration outputs and apply when Notify is enabled for the RIC.
                         Click Write to Device in Settings to save changes. Browser previews use Web Audio and, when available, the browser vibration API.
-                        MIDI file import and playback are not supported yet; they remain part of the upcoming buzzer integration.
+                        Custom melodies use PWM and require a passive piezo buzzer on the BUZZER pin; preset patterns retain the original GPIO on/off behavior.
+                        MIDI import converts a monophonic melody to the same bounded notes format; chords are flattened in time order.
                     </label>
                 </div>
             </div>
@@ -1210,10 +1226,16 @@
                         <input type="hidden" id="addr_${i}_pr" value="0">
                         <input type="hidden" id="addr_${i}_rt" value="0">
                         <input type="hidden" id="addr_${i}_vb" value="0">
+                        <input type="hidden" id="addr_${i}_notes" value="[]">
                     </td>
                 `;
                 tbody.appendChild(tr);
-                $(`addr_${i}_a`).addEventListener('input', validateRicRange);
+                $(`addr_${i}_a`).addEventListener('input', () => {
+                    validateRicRange();
+                    refreshNotificationSlotList();
+                });
+                $(`addr_${i}_en`).addEventListener('change', refreshNotificationSlotList);
+                $(`addr_${i}_c`).addEventListener('input', refreshNotificationSlotList);
             }
             validateRicRange();
         }
@@ -1246,6 +1268,77 @@
             return Number.isFinite(parsed) ? Math.min(maximum, Math.max(0, parsed)) : 0;
         }
 
+        const NOTIFICATION_MELODY_MAX_NOTES = 16;
+        const NOTIFICATION_MELODY_MAX_DURATION_MS = 5000;
+        const NOTIFICATION_NOTE_MIN_MS = 20;
+        const NOTIFICATION_NOTE_MAX_MS = 2000;
+        const NOTIFICATION_CUSTOM_RINGTONE = 5;
+        const NOTIFICATION_NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+        const NOTIFICATION_NOTE_SEMITONES = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+        let notificationAudioContext = null;
+        let notificationNotesError = '';
+
+        function normalizeNotificationMelody(notes) {
+            if (notes === undefined || notes === null || notes === '') return [];
+            if (!Array.isArray(notes)) throw new Error('Notes must be an array');
+            if (notes.length > NOTIFICATION_MELODY_MAX_NOTES) {
+                throw new Error(`A melody can contain at most ${NOTIFICATION_MELODY_MAX_NOTES} notes/rests`);
+            }
+            let totalDuration = 0;
+            return notes.map((entry, index) => {
+                if (!entry || typeof entry !== 'object' || Array.isArray(entry) ||
+                    !Number.isInteger(entry.n) || entry.n < -1 || entry.n > 127 ||
+                    !Number.isInteger(entry.d) || entry.d < NOTIFICATION_NOTE_MIN_MS ||
+                    entry.d > NOTIFICATION_NOTE_MAX_MS) {
+                    throw new Error(`Note ${index + 1} must have n=-1..127 and d=${NOTIFICATION_NOTE_MIN_MS}..${NOTIFICATION_NOTE_MAX_MS}`);
+                }
+                totalDuration += entry.d;
+                if (totalDuration > NOTIFICATION_MELODY_MAX_DURATION_MS) {
+                    throw new Error(`A melody can be at most ${NOTIFICATION_MELODY_MAX_DURATION_MS} ms long`);
+                }
+                return { n: entry.n, d: entry.d };
+            });
+        }
+
+        function readNotificationMelody(slot) {
+            const input = $(`addr_${slot}_notes`);
+            try {
+                return normalizeNotificationMelody(JSON.parse(input ? input.value || '[]' : '[]'));
+            } catch (error) {
+                throw new Error(`RIC slot ${slot} notes: ${error.message}`);
+            }
+        }
+
+        function notificationNoteName(note) {
+            if (note < 0) return 'R';
+            return `${NOTIFICATION_NOTE_NAMES[note % 12]}${Math.floor(note / 12) - 1}`;
+        }
+
+        function formatNotificationNotes(notes) {
+            return notes.map(note => `${notificationNoteName(note.n)}:${note.d}`).join(' ');
+        }
+
+        function parseNotificationNotesText(text) {
+            const tokens = String(text || '').trim().split(/[\s,;]+/).filter(Boolean);
+            const notes = tokens.map((token, index) => {
+                const rest = /^([Rr]):(\d+)$/.exec(token);
+                if (rest) return { n: -1, d: Number(rest[2]) };
+                const match = /^([A-Ga-g])([#b]?)(-?\d+):(\d+)$/.exec(token);
+                if (!match) throw new Error(`Invalid note ${index + 1} "${token}"; use C4:200, F#4:150, Bb3:300, or R:100`);
+                const letter = match[1].toUpperCase();
+                const accidental = match[2] === '#' ? 1 : match[2] === 'b' ? -1 : 0;
+                const note = (Number(match[3]) + 1) * 12 + NOTIFICATION_NOTE_SEMITONES[letter] + accidental;
+                if (note < 0 || note > 127) throw new Error(`Note "${token}" is outside the MIDI range`);
+                return { n: note, d: Number(match[4]) };
+            });
+            return normalizeNotificationMelody(notes);
+        }
+
+        function notificationNoteFrequency(note) {
+            const frequency = 440 * Math.pow(2, (note - 69) / 12);
+            return Math.min(10000, Math.max(20, frequency));
+        }
+
         function getAddressesFromTable() {
             const addrs = [];
             for (let i = 0; i < MAX_RICS; i++) {
@@ -1258,8 +1351,9 @@
                     bu: $(`addr_${i}_bu`).checked ? 1 : 0,
                     fl: $(`addr_${i}_fl`).checked ? 1 : 0,
                     pr: notificationSetting($(`addr_${i}_pr`).value, 5),
-                    rt: notificationSetting($(`addr_${i}_rt`).value, 4),
+                    rt: notificationSetting($(`addr_${i}_rt`).value, NOTIFICATION_CUSTOM_RINGTONE),
                     vb: notificationSetting($(`addr_${i}_vb`).value, 4),
+                    notes: readNotificationMelody(i),
                     c: $(`addr_${i}_c`).value || ''
                 });
             }
@@ -1273,6 +1367,7 @@
                     if (typeof entry !== 'object' || Array.isArray(entry)) {
                         throw new Error(`ADDRESSES slot ${i} must use the current object format`);
                     }
+                    const notes = normalizeNotificationMelody(entry.notes);
                     $(`addr_${i}_a`).value = entry.a !== undefined ? entry.a : -1;
                     $(`addr_${i}_en`).checked = !!entry.en;
                     $(`addr_${i}_no`).checked = !!entry.no;
@@ -1280,8 +1375,9 @@
                     $(`addr_${i}_bu`).checked = !!entry.bu;
                     $(`addr_${i}_fl`).checked = !!entry.fl;
                     $(`addr_${i}_pr`).value = notificationSetting(entry.pr, 5);
-                    $(`addr_${i}_rt`).value = notificationSetting(entry.rt, 4);
+                    $(`addr_${i}_rt`).value = notificationSetting(entry.rt, NOTIFICATION_CUSTOM_RINGTONE);
                     $(`addr_${i}_vb`).value = notificationSetting(entry.vb, 4);
+                    $(`addr_${i}_notes`).value = JSON.stringify(notes);
                     $(`addr_${i}_c`).value = entry.c || '';
                 } else {
                     $(`addr_${i}_a`).value = -1;
@@ -1293,10 +1389,12 @@
                     $(`addr_${i}_pr`).value = 0;
                     $(`addr_${i}_rt`).value = 0;
                     $(`addr_${i}_vb`).value = 0;
+                    $(`addr_${i}_notes`).value = '[]';
                     $(`addr_${i}_c`).value = '';
                 }
             }
             validateRicRange();
+            if (typeof refreshNotificationSlotList === 'function') refreshNotificationSlotList();
         }
 
         const RINGTONE_PREVIEW_PATTERNS = [
@@ -1313,64 +1411,192 @@
             [[600, 0]],
             [[100, 60], [100, 60], [350, 0]]
         ];
-        let notificationAudioContext = null;
 
         function notificationSlot() {
-            return notificationSetting($('notificationRic').value, MAX_RICS - 1);
+            const raw = $('notificationRic').value;
+            if (raw === '') return -1;
+            const slot = Number.parseInt(raw, 10);
+            return Number.isInteger(slot) && slot >= 0 && slot < MAX_RICS ? slot : -1;
+        }
+
+        function notificationRicLabel(slot) {
+            const address = String($(`addr_${slot}_a`).value ?? '-1').trim() || '-1';
+            const comment = String($(`addr_${slot}_c`).value || '').trim();
+            return `Slot ${slot} - ${address}${comment ? ` - ${comment}` : ''}`;
         }
 
         function updateNotificationRicLabel(slot) {
-            const address = $(`addr_${slot}_a`).value || '-1';
-            const comment = $(`addr_${slot}_c`).value || '';
-            $('notificationRicLabel').textContent = `Slot ${slot} · RIC ${address}${comment ? ` · ${comment}` : ''}`;
+            $('notificationRicLabel').textContent = slot >= 0
+                ? notificationRicLabel(slot)
+                : 'No enabled RIC slots. Enter a RIC and enable On in Settings.';
+        }
+
+        function setNotificationEditorEnabled(enabled) {
+            const ids = ['notificationRic', 'notificationPriority', 'notificationRingtone',
+                         'notificationVibration', 'notificationNotes', 'notificationMidiFile',
+                         'btnImportMidi', 'btnPreviewNotes', 'btnClearNotes',
+                         'btnPreviewRingtone', 'btnPreviewVibration'];
+            for (const id of ids) $(id).disabled = !enabled;
+        }
+
+        function setNotificationNotesStatus(message, error = false) {
+            const status = $('notificationNotesStatus');
+            status.textContent = message;
+            status.style.color = error ? '#ff8080' : '#888';
         }
 
         function refreshNotificationEditor() {
             const slot = notificationSlot();
+            const enabled = slot >= 0;
+            setNotificationEditorEnabled(enabled);
+            notificationNotesError = '';
             updateNotificationRicLabel(slot);
+            if (!enabled) {
+                $('notificationPriority').value = 0;
+                $('notificationRingtone').value = '0';
+                $('notificationVibration').value = '0';
+                $('notificationNotes').value = '';
+                $('notificationMelodyEditor').style.display = 'none';
+                setNotificationNotesStatus('');
+                return;
+            }
+            const ringtone = notificationSetting($(`addr_${slot}_rt`).value, NOTIFICATION_CUSTOM_RINGTONE);
             $('notificationPriority').value = notificationSetting($(`addr_${slot}_pr`).value, 5);
-            $('notificationRingtone').value = String(notificationSetting($(`addr_${slot}_rt`).value, 4));
+            $('notificationRingtone').value = String(ringtone);
             $('notificationVibration').value = String(notificationSetting($(`addr_${slot}_vb`).value, 4));
+            $('notificationMelodyEditor').style.display = ringtone === NOTIFICATION_CUSTOM_RINGTONE ? 'block' : 'none';
+            try {
+                const notes = readNotificationMelody(slot);
+                $('notificationNotes').value = formatNotificationNotes(notes);
+                setNotificationNotesStatus(notes.length ? `${notes.length} notes/rests loaded` : 'No custom notes stored');
+            } catch (error) {
+                $('notificationNotes').value = '';
+                notificationNotesError = error.message;
+                setNotificationNotesStatus(error.message, true);
+            }
+        }
+
+        function refreshNotificationSlotList() {
+            const select = $('notificationRic');
+            if (!select) return;
+            const previous = select.value;
+            select.innerHTML = '';
+            let first = '';
+            for (let i = 0; i < MAX_RICS; i++) {
+                const rawAddress = String($(`addr_${i}_a`).value ?? '').trim();
+                const address = Number(rawAddress);
+                if (!$(`addr_${i}_en`).checked || rawAddress === '' || !Number.isInteger(address) || address < 0) continue;
+                const option = document.createElement('option');
+                option.value = String(i);
+                option.textContent = notificationRicLabel(i);
+                select.appendChild(option);
+                if (!first) first = String(i);
+            }
+            const options = Array.from(select.options || select.children || []);
+            if (!first) {
+                const option = document.createElement('option');
+                option.value = '';
+                option.textContent = 'No enabled RIC slots';
+                option.disabled = true;
+                select.appendChild(option);
+                select.value = '';
+            } else {
+                select.value = options.some(option => option.value === previous) ? previous : first;
+            }
+            refreshNotificationEditor();
         }
 
         function storeNotificationEditor() {
             const slot = notificationSlot();
+            if (slot < 0) return;
+            const ringtone = notificationSetting($('notificationRingtone').value, NOTIFICATION_CUSTOM_RINGTONE);
             $(`addr_${slot}_pr`).value = notificationSetting($('notificationPriority').value, 5);
-            $(`addr_${slot}_rt`).value = notificationSetting($('notificationRingtone').value, 4);
+            $(`addr_${slot}_rt`).value = ringtone;
             $(`addr_${slot}_vb`).value = notificationSetting($('notificationVibration').value, 4);
+            $('notificationMelodyEditor').style.display = ringtone === NOTIFICATION_CUSTOM_RINGTONE ? 'block' : 'none';
+            if (ringtone === NOTIFICATION_CUSTOM_RINGTONE) {
+                try {
+                    const notes = parseNotificationNotesText($('notificationNotes').value);
+                    if (notes.length === 0) throw new Error('Add at least one note or rest for the custom ringtone');
+                    $(`addr_${slot}_notes`).value = JSON.stringify(notes);
+                    notificationNotesError = '';
+                    setNotificationNotesStatus(`${notes.length} notes/rests ready to write`);
+                } catch (error) {
+                    notificationNotesError = `Slot ${slot}: ${error.message}`;
+                    setNotificationNotesStatus(error.message, true);
+                }
+            } else {
+                notificationNotesError = '';
+                setNotificationNotesStatus('');
+            }
             updateNotificationRicLabel(slot);
         }
 
+        async function notificationAudio() {
+            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            if (!AudioContextClass) throw new Error('Web Audio is unavailable in this browser');
+            if (!notificationAudioContext) notificationAudioContext = new AudioContextClass();
+            await notificationAudioContext.resume();
+            return notificationAudioContext;
+        }
+
+        function scheduleNotificationTone(context, frequency, start, durationMs) {
+            const oscillator = context.createOscillator();
+            const gain = context.createGain();
+            oscillator.type = 'square';
+            oscillator.frequency.value = frequency;
+            gain.gain.setValueAtTime(0.12, start);
+            gain.gain.setValueAtTime(0, start + durationMs / 1000);
+            oscillator.connect(gain);
+            gain.connect(context.destination);
+            oscillator.start(start);
+            oscillator.stop(start + durationMs / 1000);
+        }
+
+        async function previewNotificationMelody(notes) {
+            const status = $('notificationPreviewStatus');
+            try {
+                const normalized = normalizeNotificationMelody(notes);
+                if (normalized.length === 0) throw new Error('Add at least one note or rest to preview');
+                const context = await notificationAudio();
+                let cursor = context.currentTime + 0.03;
+                for (const note of normalized) {
+                    if (note.n >= 0) {
+                        scheduleNotificationTone(context, notificationNoteFrequency(note.n), cursor, note.d);
+                    }
+                    cursor += note.d / 1000;
+                }
+                status.textContent = `Playing ${normalized.length} notes/rests`;
+            } catch (error) {
+                status.textContent = error.message;
+            }
+        }
+
         async function previewNotificationPattern(ringtone) {
+            if (ringtone && notificationSetting($('notificationRingtone').value, NOTIFICATION_CUSTOM_RINGTONE) === NOTIFICATION_CUSTOM_RINGTONE) {
+                try {
+                    await previewNotificationMelody(parseNotificationNotesText($('notificationNotes').value));
+                } catch (error) {
+                    $('notificationPreviewStatus').textContent = error.message;
+                }
+                return;
+            }
             const select = ringtone ? $('notificationRingtone') : $('notificationVibration');
             const patterns = ringtone ? RINGTONE_PREVIEW_PATTERNS : VIBRATION_PREVIEW_PATTERNS;
             const pattern = patterns[notificationSetting(select.value, 4)];
             const status = $('notificationPreviewStatus');
             if (ringtone) {
-                const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-                if (!AudioContextClass) {
-                    status.textContent = 'Web Audio is unavailable in this browser';
-                    return;
-                }
-                if (!notificationAudioContext) notificationAudioContext = new AudioContextClass();
-                await notificationAudioContext.resume();
-                let cursor = notificationAudioContext.currentTime + 0.03;
-                for (const [onMs, offMs] of pattern) {
-                    if (onMs > 0) {
-                        const oscillator = notificationAudioContext.createOscillator();
-                        const gain = notificationAudioContext.createGain();
-                        oscillator.type = 'square';
-                        oscillator.frequency.value = 2000;
-                        gain.gain.setValueAtTime(0.12, cursor);
-                        gain.gain.setValueAtTime(0, cursor + onMs / 1000);
-                        oscillator.connect(gain);
-                        gain.connect(notificationAudioContext.destination);
-                        oscillator.start(cursor);
-                        oscillator.stop(cursor + onMs / 1000);
+                try {
+                    const context = await notificationAudio();
+                    let cursor = context.currentTime + 0.03;
+                    for (const [onMs, offMs] of pattern) {
+                        if (onMs > 0) scheduleNotificationTone(context, 2000, cursor, onMs);
+                        cursor += (onMs + offMs) / 1000;
                     }
-                    cursor += (onMs + offMs) / 1000;
+                    status.textContent = 'Ringtone preview playing';
+                } catch (error) {
+                    status.textContent = error.message;
                 }
-                status.textContent = 'Ringtone preview playing';
             } else {
                 const vibrationPattern = [];
                 for (const [onMs, offMs] of pattern) vibrationPattern.push(onMs, offMs);
@@ -1379,23 +1605,222 @@
             }
         }
 
-        function buildNotificationEditor() {
-            const select = $('notificationRic');
-            select.innerHTML = '';
-            for (let i = 0; i < MAX_RICS; i++) {
-                const option = document.createElement('option');
-                option.value = String(i);
-                option.textContent = `Slot ${i}`;
-                select.appendChild(option);
+        function readMidiVariableLength(bytes, state) {
+            let value = 0;
+            for (let i = 0; i < 4; i++) {
+                if (state.offset >= state.limit) throw new Error('Truncated MIDI variable-length value');
+                const byte = bytes[state.offset++];
+                value = value * 128 + (byte & 0x7f);
+                if ((byte & 0x80) === 0) return value;
             }
-            select.value = '0';
-            select.addEventListener('change', refreshNotificationEditor);
+            throw new Error('Invalid MIDI variable-length value');
+        }
+
+        function midiTag(bytes, offset) {
+            return String.fromCharCode(...bytes.subarray(offset, offset + 4));
+        }
+
+        function midiTickToMilliseconds(tick, tempoEvents, division) {
+            let previousTick = 0;
+            let tempo = 500000;
+            let milliseconds = 0;
+            for (const event of tempoEvents) {
+                if (event.tick >= tick) break;
+                milliseconds += (event.tick - previousTick) * tempo / division / 1000;
+                previousTick = event.tick;
+                tempo = event.tempo;
+            }
+            return milliseconds + (tick - previousTick) * tempo / division / 1000;
+        }
+
+        function parseMidiFile(buffer) {
+            if (buffer.byteLength > 1024 * 1024) throw new Error('MIDI file is larger than the 1 MB import limit');
+            const bytes = new Uint8Array(buffer);
+            if (bytes.length < 14 || midiTag(bytes, 0) !== 'MThd') throw new Error('Not a Standard MIDI File');
+            const view = new DataView(buffer);
+            const headerLength = view.getUint32(4);
+            if (headerLength < 6 || 8 + headerLength > bytes.length) throw new Error('Invalid MIDI header');
+            const format = view.getUint16(8);
+            const trackCount = view.getUint16(10);
+            const division = view.getUint16(12);
+            if (format > 1 || trackCount === 0) throw new Error('Only MIDI formats 0 and 1 are supported');
+            if ((division & 0x8000) !== 0 || division === 0) throw new Error('SMPTE MIDI timing is not supported; use PPQN timing');
+            const noteEvents = [];
+            const tempoEvents = [];
+            let order = 0;
+            let offset = 8 + headerLength;
+            for (let track = 0; track < trackCount; track++) {
+                if (offset + 8 > bytes.length || midiTag(bytes, offset) !== 'MTrk') throw new Error(`Missing MIDI track ${track + 1}`);
+                const trackLength = view.getUint32(offset + 4);
+                const trackStart = offset + 8;
+                const trackEnd = trackStart + trackLength;
+                if (trackEnd > bytes.length) throw new Error(`Truncated MIDI track ${track + 1}`);
+                let cursor = trackStart;
+                let tick = 0;
+                let runningStatus = 0;
+                while (cursor < trackEnd) {
+                    const deltaState = { offset: cursor, limit: trackEnd };
+                    tick += readMidiVariableLength(bytes, deltaState);
+                    cursor = deltaState.offset;
+                    if (cursor >= trackEnd) throw new Error('Truncated MIDI event');
+                    let status = bytes[cursor++];
+                    if (status < 0x80) {
+                        if (!runningStatus) throw new Error('MIDI running status has no preceding status byte');
+                        cursor--;
+                        status = runningStatus;
+                    } else if (status < 0xf0) {
+                        runningStatus = status;
+                    } else {
+                        runningStatus = 0;
+                    }
+                    if (status === 0xff) {
+                        if (cursor >= trackEnd) throw new Error('Truncated MIDI meta event');
+                        const metaType = bytes[cursor++];
+                        const lengthState = { offset: cursor, limit: trackEnd };
+                        const length = readMidiVariableLength(bytes, lengthState);
+                        cursor = lengthState.offset;
+                        if (cursor + length > trackEnd) throw new Error('Truncated MIDI meta event data');
+                        if (metaType === 0x51 && length === 3) {
+                            const tempo = (bytes[cursor] << 16) | (bytes[cursor + 1] << 8) | bytes[cursor + 2];
+                            if (tempo > 0) tempoEvents.push({ tick, tempo, order: order++ });
+                        }
+                        cursor += length;
+                        if (metaType === 0x2f) break;
+                        continue;
+                    }
+                    if (status === 0xf0 || status === 0xf7) {
+                        const lengthState = { offset: cursor, limit: trackEnd };
+                        const length = readMidiVariableLength(bytes, lengthState);
+                        cursor = lengthState.offset + length;
+                        if (cursor > trackEnd) throw new Error('Truncated MIDI SysEx event');
+                        continue;
+                    }
+                    const eventType = status & 0xf0;
+                    if (eventType < 0x80 || eventType > 0xe0) throw new Error(`Unsupported MIDI status 0x${status.toString(16)}`);
+                    const dataLength = eventType === 0xc0 || eventType === 0xd0 ? 1 : 2;
+                    if (cursor + dataLength > trackEnd) throw new Error('Truncated MIDI channel event');
+                    const data1 = bytes[cursor++];
+                    const data2 = dataLength === 2 ? bytes[cursor++] : 0;
+                    const channel = status & 0x0f;
+                    if (channel !== 9 && (eventType === 0x80 || eventType === 0x90)) {
+                        noteEvents.push({
+                            tick,
+                            order: order++,
+                            on: eventType === 0x90 && data2 > 0,
+                            note: data1,
+                            channel
+                        });
+                    }
+                }
+                offset = trackEnd;
+            }
+            noteEvents.sort((a, b) => a.tick - b.tick || a.order - b.order);
+            tempoEvents.sort((a, b) => a.tick - b.tick || a.order - b.order);
+            const active = new Map();
+            const rawNotes = [];
+            let lastTick = 0;
+            for (const event of noteEvents) {
+                lastTick = Math.max(lastTick, event.tick);
+                const key = `${event.channel}:${event.note}`;
+                if (event.on) {
+                    if (!active.has(key)) active.set(key, []);
+                    active.get(key).push(event.tick);
+                } else if (active.has(key) && active.get(key).length) {
+                    const startTick = active.get(key).shift();
+                    if (event.tick > startTick) rawNotes.push({ note: event.note, startTick, endTick: event.tick });
+                }
+            }
+            for (const [key, starts] of active) {
+                const note = Number(key.split(':')[1]);
+                for (const startTick of starts) {
+                    rawNotes.push({ note, startTick, endTick: Math.max(lastTick, startTick + division) });
+                }
+            }
+            if (rawNotes.length === 0) throw new Error('The MIDI file contains no non-percussion notes');
+            rawNotes.sort((a, b) => a.startTick - b.startTick || a.endTick - b.endTick || a.note - b.note);
+            const notes = [];
+            let cursorMs = 0;
+            for (const raw of rawNotes) {
+                const startMs = midiTickToMilliseconds(raw.startTick, tempoEvents, division);
+                const endMs = midiTickToMilliseconds(raw.endTick, tempoEvents, division);
+                if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+                    throw new Error('Invalid MIDI note timing');
+                }
+                let start = Math.round(startMs);
+                const duration = Math.round(endMs - startMs);
+                if (duration < NOTIFICATION_NOTE_MIN_MS || duration > NOTIFICATION_NOTE_MAX_MS) {
+                    throw new Error(`MIDI note ${notificationNoteName(raw.note)} has a duration outside ${NOTIFICATION_NOTE_MIN_MS}..${NOTIFICATION_NOTE_MAX_MS} ms`);
+                }
+                if (start > cursorMs && start - cursorMs >= NOTIFICATION_NOTE_MIN_MS) {
+                    notes.push({ n: -1, d: start - cursorMs });
+                    cursorMs = start;
+                }
+                if (start < cursorMs) start = cursorMs;
+                notes.push({ n: raw.note, d: duration });
+                cursorMs = start + duration;
+            }
+            return normalizeNotificationMelody(notes);
+        }
+
+        async function importNotificationMidi() {
+            const input = $('notificationMidiFile');
+            const file = input.files && input.files[0];
+            if (!file) {
+                setNotificationNotesStatus('Choose a .mid or .midi file first', true);
+                return;
+            }
+            try {
+                const notes = parseMidiFile(await file.arrayBuffer());
+                const slot = notificationSlot();
+                if (slot < 0) throw new Error('Enable a RIC slot before importing a melody');
+                $('notificationRingtone').value = String(NOTIFICATION_CUSTOM_RINGTONE);
+                $('notificationNotes').value = formatNotificationNotes(notes);
+                $(`addr_${slot}_notes`).value = JSON.stringify(notes);
+                storeNotificationEditor();
+                setNotificationNotesStatus(`Imported ${notes.length} notes/rests from ${file.name}`);
+            } catch (error) {
+                setNotificationNotesStatus(`MIDI import failed: ${error.message}`, true);
+            }
+        }
+
+        function clearNotificationNotes() {
+            const slot = notificationSlot();
+            if (slot < 0) return;
+            $(`addr_${slot}_notes`).value = '[]';
+            $('notificationNotes').value = '';
+            $('notificationRingtone').value = '0';
+            storeNotificationEditor();
+            setNotificationNotesStatus('Custom notes cleared; preset 0 selected');
+        }
+
+        function buildNotificationEditor() {
+            $('notificationRic').addEventListener('change', refreshNotificationEditor);
             $('notificationPriority').addEventListener('input', storeNotificationEditor);
-            $('notificationRingtone').addEventListener('change', storeNotificationEditor);
+            $('notificationRingtone').addEventListener('change', () => {
+                const slot = notificationSlot();
+                if (slot >= 0 && notificationSetting($('notificationRingtone').value, NOTIFICATION_CUSTOM_RINGTONE) === NOTIFICATION_CUSTOM_RINGTONE) {
+                    try {
+                        $('notificationNotes').value = formatNotificationNotes(readNotificationMelody(slot));
+                    } catch (error) {
+                        setNotificationNotesStatus(error.message, true);
+                    }
+                }
+                storeNotificationEditor();
+            });
             $('notificationVibration').addEventListener('change', storeNotificationEditor);
+            $('notificationNotes').addEventListener('input', storeNotificationEditor);
             $('btnPreviewRingtone').addEventListener('click', () => previewNotificationPattern(true));
             $('btnPreviewVibration').addEventListener('click', () => previewNotificationPattern(false));
-            refreshNotificationEditor();
+            $('btnPreviewNotes').addEventListener('click', () => {
+                try {
+                    previewNotificationMelody(parseNotificationNotesText($('notificationNotes').value));
+                } catch (error) {
+                    setNotificationNotesStatus(error.message, true);
+                }
+            });
+            $('btnImportMidi').addEventListener('click', importNotificationMidi);
+            $('btnClearNotes').addEventListener('click', clearNotificationNotes);
+            refreshNotificationSlotList();
         }
 
         // === Serial connection ===
@@ -2626,8 +3051,8 @@
             const text = $('configProgressText');
             progress.style.display = 'block';
 
-            const addrs = getAddressesFromTable();
-            const wifiNets = getWiFiNetworksFromTable();
+            let addrs;
+            let wifiNets;
             const total = MAX_RICS + MAX_WIFI_NETWORKS + 4; // CONFIG_BEGIN + 32 RICs + CONFIG_END + WIFI_BEGIN + 32 WIFI_SETs + WIFI_END
             const send = async command => {
                 const sent = await sendCommand(command);
@@ -2635,6 +3060,11 @@
             };
 
             try {
+                if (typeof notificationNotesError !== 'undefined' && notificationNotesError) {
+                    throw new Error(notificationNotesError);
+                }
+                addrs = getAddressesFromTable();
+                wifiNets = getWiFiNetworksFromTable();
                 const frequency = parseFloat($('frequency').value);
                 const frequencyOffset = parseFloat($('frequencyOffset').value);
                 if (!Number.isFinite(frequency) || frequency < 137 || frequency > 960) {

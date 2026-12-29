@@ -1,6 +1,7 @@
 #include <cJSON.h>
 #include <dirent.h>
 #include <driver/gpio.h>
+#include <driver/ledc.h>
 #ifdef S3MINI
 #include <driver/usb_serial_jtag.h>
 #include <driver/usb_serial_jtag_vfs.h>
@@ -61,6 +62,21 @@ static volatile int RSSI        = -180;
 #define NOTIFY_FLASH   0x04
 
 #define MESSAGE_NOTIFICATION_SLOTS 8
+#define NOTIFICATION_MELODY_MAX_NOTES 16
+#define NOTIFICATION_MELODY_MAX_DURATION_MS 5000
+#define NOTIFICATION_NOTE_MIN_MS 20
+#define NOTIFICATION_NOTE_MAX_MS 2000
+
+typedef struct {
+    int8_t note;
+    uint16_t durationMs;
+} NotificationNote;
+
+typedef struct {
+    NotificationNote entries[NOTIFICATION_MELODY_MAX_NOTES];
+    uint8_t count;
+} NotificationMelody;
+
 typedef struct {
     char text[512];
     int messageIndex;
@@ -68,6 +84,7 @@ typedef struct {
     uint8_t priority;
     uint8_t ringtone;
     uint8_t vibration;
+    NotificationMelody melody;
     uint32_t sequence;
 } MessageNotification;
 
@@ -118,6 +135,7 @@ typedef struct {
     uint8_t priority;
     uint8_t ringtone;
     uint8_t vibration;
+    NotificationMelody melody;
     char comment[RIC_COMMENT_MAX];
 } RicEntry;
 
@@ -337,6 +355,111 @@ static void runNotificationPattern(gpio_num_t pin, const NotificationPulse patte
     gpio_set_level(pin, 0);
 }
 
+#define BUZZER_PWM_SPEED_MODE LEDC_LOW_SPEED_MODE
+#define BUZZER_PWM_TIMER LEDC_TIMER_0
+#define BUZZER_PWM_CHANNEL LEDC_CHANNEL_0
+#define BUZZER_PWM_DUTY_RESOLUTION LEDC_TIMER_10_BIT
+#define BUZZER_PWM_DUTY 512
+#define BUZZER_PWM_MIN_FREQUENCY_HZ 20
+#define BUZZER_PWM_MAX_FREQUENCY_HZ 10000
+
+static bool buzzerPwmTimerReady = false;
+static bool buzzerPwmChannelReady = false;
+
+static void releaseBuzzerPwm() {
+    if (buzzerPwmChannelReady) {
+        ledc_stop(BUZZER_PWM_SPEED_MODE, BUZZER_PWM_CHANNEL, 0);
+        ledc_channel_config_t release = {};
+        release.deconfigure = true;
+        ledc_channel_config(&release);
+        buzzerPwmChannelReady = false;
+    }
+    gpio_set_direction(BUZZER, GPIO_MODE_OUTPUT);
+    gpio_set_level(BUZZER, 0);
+}
+
+static bool prepareBuzzerPwm() {
+    if (!buzzerPwmTimerReady) {
+        ledc_timer_config_t timer = {};
+        timer.speed_mode = BUZZER_PWM_SPEED_MODE;
+        timer.duty_resolution = BUZZER_PWM_DUTY_RESOLUTION;
+        timer.timer_num = BUZZER_PWM_TIMER;
+        timer.freq_hz = 2000;
+        timer.clk_cfg = LEDC_AUTO_CLK;
+        if (ledc_timer_config(&timer) != ESP_OK) return false;
+        buzzerPwmTimerReady = true;
+    }
+    ledc_channel_config_t channel = {};
+    channel.gpio_num = BUZZER;
+    channel.speed_mode = BUZZER_PWM_SPEED_MODE;
+    channel.channel = BUZZER_PWM_CHANNEL;
+    channel.timer_sel = BUZZER_PWM_TIMER;
+    channel.duty = 0;
+    channel.hpoint = 0;
+    channel.sleep_mode = LEDC_SLEEP_MODE_NO_ALIVE_NO_PD;
+    if (ledc_channel_config(&channel) != ESP_OK) return false;
+    buzzerPwmChannelReady = true;
+    return true;
+}
+
+static uint32_t notificationNoteFrequency(int8_t note) {
+    double frequency = 440.0 * pow(2.0, ((int)note - 69) / 12.0);
+    if (frequency < BUZZER_PWM_MIN_FREQUENCY_HZ) return BUZZER_PWM_MIN_FREQUENCY_HZ;
+    if (frequency > BUZZER_PWM_MAX_FREQUENCY_HZ) return BUZZER_PWM_MAX_FREQUENCY_HZ;
+    return (uint32_t)(frequency + 0.5);
+}
+
+static bool setBuzzerPwmDuty(uint32_t duty) {
+    return ledc_set_duty(BUZZER_PWM_SPEED_MODE, BUZZER_PWM_CHANNEL, duty) == ESP_OK &&
+           ledc_update_duty(BUZZER_PWM_SPEED_MODE, BUZZER_PWM_CHANNEL) == ESP_OK;
+}
+
+static bool playNotificationMelody(const NotificationMelody *melody) {
+    if (melody == NULL || melody->count == 0 || melody->count > NOTIFICATION_MELODY_MAX_NOTES) return false;
+    uint32_t totalDuration = 0;
+    for (int i = 0; i < melody->count; i++) {
+        const NotificationNote *note = &melody->entries[i];
+        if (note->note < -1 || note->durationMs < NOTIFICATION_NOTE_MIN_MS ||
+            note->durationMs > NOTIFICATION_NOTE_MAX_MS) return false;
+        totalDuration += note->durationMs;
+        if (totalDuration > NOTIFICATION_MELODY_MAX_DURATION_MS) return false;
+    }
+
+    releaseBuzzerPwm();
+    if (!prepareBuzzerPwm()) {
+        releaseBuzzerPwm();
+        return false;
+    }
+    for (int i = 0; i < melody->count; i++) {
+        const NotificationNote *note = &melody->entries[i];
+        if (note->note >= 0) {
+            if (ledc_set_freq(BUZZER_PWM_SPEED_MODE, BUZZER_PWM_TIMER,
+                              notificationNoteFrequency(note->note)) != ESP_OK ||
+                !setBuzzerPwmDuty(BUZZER_PWM_DUTY)) {
+                releaseBuzzerPwm();
+                return false;
+            }
+        } else if (!setBuzzerPwmDuty(0)) {
+            releaseBuzzerPwm();
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(note->durationMs));
+        if (note->note >= 0 && !setBuzzerPwmDuty(0)) {
+            releaseBuzzerPwm();
+            return false;
+        }
+    }
+    releaseBuzzerPwm();
+    return true;
+}
+
+static void playNotificationRingtone(const MessageNotification *notification) {
+    if (notification->ringtone == 5 && notification->melody.count > 0 &&
+        playNotificationMelody(&notification->melody)) return;
+    runNotificationPattern(BUZZER, ringtonePatterns, ringtonePatternLengths,
+                           notification->ringtone);
+}
+
 // Forward declarations (functions defined later in file)
 static void serialWrite(const char *data, size_t len);
 static void saveConfig();
@@ -480,6 +603,36 @@ static uint8_t sanitizeNotificationPattern(int pattern) {
     return (uint8_t)pattern;
 }
 
+static uint8_t sanitizeRingtonePattern(int pattern) {
+    if (pattern < 0) return 0;
+    if (pattern > 5) return 5;
+    return (uint8_t)pattern;
+}
+
+static void parseNotificationMelodyConfig(cJSON *root, NotificationMelody *melody) {
+    melody->count = 0;
+    cJSON *notes = cJSON_GetObjectItem(root, "notes");
+    if (notes == NULL || !cJSON_IsArray(notes)) return;
+    int totalDuration = 0;
+    int noteCount = cJSON_GetArraySize(notes);
+    for (int i = 0; i < noteCount && melody->count < NOTIFICATION_MELODY_MAX_NOTES; i++) {
+        cJSON *item = cJSON_GetArrayItem(notes, i);
+        if (item == NULL) continue;
+        cJSON *note = cJSON_GetObjectItem(item, "n");
+        cJSON *duration = cJSON_GetObjectItem(item, "d");
+        if (note == NULL || duration == NULL || !cJSON_IsNumber(note) || !cJSON_IsNumber(duration)) continue;
+        int noteValue = note->valueint;
+        int durationValue = duration->valueint;
+        if (noteValue < -1 || noteValue > 127 || durationValue < NOTIFICATION_NOTE_MIN_MS ||
+            durationValue > NOTIFICATION_NOTE_MAX_MS) continue;
+        if (totalDuration + durationValue > NOTIFICATION_MELODY_MAX_DURATION_MS) break;
+        NotificationNote *entry = &melody->entries[melody->count++];
+        entry->note = (int8_t)noteValue;
+        entry->durationMs = (uint16_t)durationValue;
+        totalDuration += durationValue;
+    }
+}
+
 static void parseRicNotificationConfig(cJSON *root, RicEntry *ric) {
     cJSON *priority = cJSON_GetObjectItem(root, "pr");
     cJSON *ringtone = cJSON_GetObjectItem(root, "rt");
@@ -488,11 +641,12 @@ static void parseRicNotificationConfig(cJSON *root, RicEntry *ric) {
                         ? sanitizeRicPriority(priority->valueint)
                         : 0;
     ric->ringtone = ringtone != NULL && cJSON_IsNumber(ringtone)
-                        ? sanitizeNotificationPattern(ringtone->valueint)
+                        ? sanitizeRingtonePattern(ringtone->valueint)
                         : 0;
     ric->vibration = vibration != NULL && cJSON_IsNumber(vibration)
                          ? sanitizeNotificationPattern(vibration->valueint)
                          : 0;
+    parseNotificationMelodyConfig(root, &ric->melody);
 }
 
 static void parseMessageConfig(cJSON *root) {
@@ -557,6 +711,7 @@ void readConfig() {
         rics[i].priority = 0;
         rics[i].ringtone = 0;
         rics[i].vibration = 0;
+        rics[i].melody.count = 0;
         rics[i].comment[0] = 0;
     }
 
@@ -1275,8 +1430,7 @@ void vUITask(void *pvParameters) {
             uint8_t mask = notification.mask;
 
             if (mask & NOTIFY_BUZZER) {
-                runNotificationPattern(BUZZER, ringtonePatterns, ringtonePatternLengths,
-                                       notification.ringtone);
+                playNotificationRingtone(&notification);
             }
             if (mask & NOTIFY_VIBRATE) {
                 runNotificationPattern(VIBRATOR, vibrationPatterns, vibrationPatternLengths,
@@ -1398,6 +1552,7 @@ static bool processIncomingMessageLocked(int addr, int rssi, const char *incomin
                 notification.priority = rics[i].priority;
                 notification.ringtone = rics[i].ringtone;
                 notification.vibration = rics[i].vibration;
+                notification.melody = rics[i].melody;
                 if (rics[i].notifyVibrate) notification.mask |= NOTIFY_VIBRATE;
                 if (rics[i].notifyBuzzer)  notification.mask |= NOTIFY_BUZZER;
                 if (rics[i].notifyFlash)   notification.mask |= NOTIFY_FLASH;
@@ -2503,6 +2658,14 @@ static void addRicNotificationConfig(cJSON *entry, const RicEntry *ric) {
     cJSON_AddNumberToObject(entry, "pr", ric->priority);
     cJSON_AddNumberToObject(entry, "rt", ric->ringtone);
     cJSON_AddNumberToObject(entry, "vb", ric->vibration);
+    cJSON *notes = cJSON_CreateArray();
+    for (int i = 0; i < ric->melody.count; i++) {
+        cJSON *note = cJSON_CreateObject();
+        cJSON_AddNumberToObject(note, "n", ric->melody.entries[i].note);
+        cJSON_AddNumberToObject(note, "d", ric->melody.entries[i].durationMs);
+        cJSON_AddItemToArray(notes, note);
+    }
+    cJSON_AddItemToObject(entry, "notes", notes);
 }
 
 static void saveConfig() {
@@ -2798,6 +2961,7 @@ static void serialHandleCommand(const char *cmd) {
             rics[i].priority = 0;
             rics[i].ringtone = 0;
             rics[i].vibration = 0;
+            rics[i].melody.count = 0;
             rics[i].comment[0] = 0;
         }
         serialWrite("OK:BEGIN\n", 10);
@@ -3053,6 +3217,7 @@ static void serialHandleCommand(const char *cmd) {
                 rics[i].priority = 0;
                 rics[i].ringtone = 0;
                 rics[i].vibration = 0;
+                rics[i].melody.count = 0;
                 rics[i].comment[0] = 0;
             }
         }
