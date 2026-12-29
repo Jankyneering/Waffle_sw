@@ -185,7 +185,7 @@ private:
     // --- SX1278 packet mode: direct register access ---
     int writeRegStatus(uint8_t addr, uint8_t value);
     int readRegStatus(uint8_t addr, uint8_t *value);
-    int enterStandby();
+    int enterStandby(int64_t *nextBitDeadlineUs = nullptr);
     void writeReg(uint8_t addr, uint8_t value);
     uint8_t readReg(uint8_t addr);
     void writeRegs(uint8_t addr, const uint8_t *data, size_t len);
@@ -194,7 +194,13 @@ private:
     int configFSK();
     int setSyncWord(uint32_t syncWord);
     int writeFrequencyRaw(uint32_t frf);
-    int transmitCodeword(uint32_t codeword, uint32_t baseFrf, int64_t *nextBitDeadlineUs);
+    typedef struct {
+        int64_t startUs;
+        int64_t nextDeadlineUs;
+        uint32_t bitIndex;
+    } PocsagTxTiming;
+
+    int transmitCodeword(uint32_t codeword, uint32_t baseFrf, PocsagTxTiming *timing);
     static void IRAM_ATTR dio0IsrHandler(void *arg);
 #endif
 

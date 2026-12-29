@@ -213,13 +213,36 @@ static bool testSerializationValidation() {
     return true;
 }
 
+static bool testBitTiming() {
+    const uint32_t expectedOffsets[] = {0, 833, 1666, 2500, 3333};
+    for (size_t i = 0; i < sizeof(expectedOffsets) / sizeof(expectedOffsets[0]); i++) {
+        CHECK(pocsagTxBitOffsetUs(i) == expectedOffsets[i]);
+    }
+
+    const uint32_t maximumBitIndex = POCSAG_TX_MAX_STREAM_CODEWORDS * 32;
+    CHECK(maximumBitIndex == 2752);
+    CHECK(pocsagTxBitOffsetUs(maximumBitIndex) == 2293333);
+
+    uint32_t previousOffset = 0;
+    for (uint32_t bitIndex = 0; bitIndex <= maximumBitIndex; bitIndex++) {
+        const uint32_t offset = pocsagTxBitOffsetUs(bitIndex);
+        CHECK(offset >= previousOffset);
+        const uint64_t exactScaledUs = (uint64_t)bitIndex * 1000000ULL;
+        const uint64_t roundedScaledUs = (uint64_t)offset * POCSAG_TX_BITRATE;
+        CHECK(exactScaledUs >= roundedScaledUs);
+        CHECK(exactScaledUs - roundedScaledUs < POCSAG_TX_BITRATE);
+        previousOffset = offset;
+    }
+    return true;
+}
+
 int main() {
     if (!testCodewords() || !testValidation() || !testMessages() ||
-        !testSerializationValidation()) {
+        !testSerializationValidation() || !testBitTiming()) {
         return 1;
     }
     std::cout << "pocsag_encoder_test: all tests passed (20,000 codewords; "
-                 "250 randomized messages plus boundaries)"
+                 "250 randomized messages plus boundaries; exact bit timing)"
               << std::endl;
     return 0;
 }

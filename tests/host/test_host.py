@@ -200,18 +200,27 @@ class SourceInvariantTests(unittest.TestCase):
         self.assertLess(source.rindex("writeFrequencyRaw"), source.index("spi_device_release_bus"))
         self.assertNotIn("writeReg(", source)
         self.assertIn("POCSAG_TX_TIMING_TOLERANCE_US", RADIO.read_text())
-        self.assertIn("nextBitDeadlineUs + POCSAG_TX_TIMING_TOLERANCE_US", source)
-        self.assertLess(
-            source.rindex("enterStandby()"),
-            source.rindex("nextBitDeadlineUs + POCSAG_TX_TIMING_TOLERANCE_US"),
-        )
+        self.assertIn("PocsagTxTiming timing = {};", source)
+        self.assertIn("timing.nextDeadlineUs = timing.startUs;", source)
+        self.assertIn("enterStandby(&timing.nextDeadlineUs)", source)
+        self.assertLess(source.rindex("enterStandby(&timing.nextDeadlineUs)"), source.index("spi_device_release_bus"))
         standby = function_source(RADIO, "int radioHandler::enterStandby", "int radioHandler::startRx")
         self.assertIn("attempt < 3", standby)
         self.assertIn("readRegStatus", standby)
         self.assertIn("(mode & 0x07) == SX1278_MODE_STDBY", standby)
+        self.assertIn("completed <= *nextBitDeadlineUs + POCSAG_TX_TIMING_TOLERANCE_US", standby)
         codeword = function_source(RADIO, "int radioHandler::transmitCodeword", "int radioHandler::transmitMessage")
-        self.assertIn("carrierStarted", codeword)
-        self.assertIn("*nextBitDeadlineUs = carrierStarted + POCSAG_TX_BIT_DURATION_US", codeword)
+        self.assertIn("writeStarted", codeword)
+        self.assertNotIn("carrierStarted", codeword)
+        self.assertIn(
+            "timing->nextDeadlineUs = timing->startUs + pocsagTxBitOffsetUs(timing->bitIndex);",
+            codeword,
+        )
+        self.assertNotIn("POCSAG_TX_BIT_DURATION_US", codeword)
+        self.assertIn("TX stream bit %lu (codeword bit %d) started %lld us late", codeword)
+        self.assertIn("TX stream bit %lu (codeword bit %d) overran deadline by %lld us", codeword)
+        self.assertIn("SPI write reg=0x%02X", RADIO.read_text())
+        self.assertIn("SPI frequency write frf=0x%06X", RADIO.read_text())
 
     def test_rx_restoration_checks_register_writes(self):
         source = function_source(RADIO, "int radioHandler::startRx", "int radioHandler::stopRx")

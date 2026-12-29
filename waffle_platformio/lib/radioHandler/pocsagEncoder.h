@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #define POCSAG_TX_MAX_RIC 2097151UL
+#define POCSAG_TX_BITRATE 1200UL
 #define POCSAG_TX_MAX_TEXT_LENGTH 80
 #define POCSAG_TX_CODEWORDS_PER_BATCH 16
 #define POCSAG_TX_MAX_BATCHES 4
@@ -21,6 +22,7 @@ typedef struct {
 } PocsagTxMessage;
 
 uint8_t pocsagReverse7Bits(uint8_t value);
+uint32_t pocsagTxBitOffsetUs(uint32_t bitIndex);
 uint32_t pocsagEncodeCodeword(uint32_t data);
 bool pocsagEncodeMessage(uint32_t ric, const char *text, size_t length, PocsagTxMessage *output);
 size_t pocsagSerializeMessage(const PocsagTxMessage *message, uint32_t *output, size_t capacity);

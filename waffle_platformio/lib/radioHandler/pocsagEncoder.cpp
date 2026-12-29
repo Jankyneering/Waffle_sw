@@ -13,6 +13,10 @@ uint8_t pocsagReverse7Bits(uint8_t value) {
     return reversed;
 }
 
+uint32_t pocsagTxBitOffsetUs(uint32_t bitIndex) {
+    return (uint32_t)(((uint64_t)bitIndex * 1000000ULL) / POCSAG_TX_BITRATE);
+}
+
 uint32_t pocsagEncodeCodeword(uint32_t data) {
     data &= 0x1FFFFFUL;
     uint32_t codeword = data << 11;
