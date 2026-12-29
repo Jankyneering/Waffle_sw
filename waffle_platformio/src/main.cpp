@@ -52,6 +52,7 @@ static bool ledState = false;
 // Inter-task communication flags (volatile: written by radio task, read by UI task)
 static volatile bool newRSSI    = false;
 static volatile bool gotXTIME   = false;
+static volatile bool displayActivityPending = false;
 static bool clockValid          = false;
 static volatile int RSSI        = -180;
 
@@ -114,6 +115,8 @@ int XTIME_ADDRESS = 208;
 int TIMEZONE_OFFSET_H = 0;
 bool MSG_NEWEST_FIRST = true;
 int DEBUG_VERBOSE = RADIO_VERBOSE_RIC;
+int BACKLIGHT_SLEEP_TIME = DEFAULT_BACKLIGHT_SLEEP_TIME;
+int DISPLAY_SLEEP_TIME = DEFAULT_DISPLAY_SLEEP_TIME;
 double FREQUENCY_MHZ = FREQUENCY;
 double OFFSET_MHZ = OFFSET;
 RicEntry rics[MAX_RICS];
@@ -360,6 +363,30 @@ static void parseMessageConfig(cJSON *root) {
     sxradio.setVerboseMode(DEBUG_VERBOSE);
 }
 
+static int sanitizeBacklightSleepTime(int seconds) {
+    if (seconds < 10) return 10;
+    if (seconds > 120) return 120;
+    return seconds;
+}
+
+static int sanitizeDisplaySleepTime(int seconds) {
+    if (seconds == 0) return 0;
+    if (seconds < 10) return 10;
+    if (seconds > 300) return 300;
+    return seconds;
+}
+
+static void parseDisplayConfig(cJSON *root) {
+    cJSON *backlightTime = cJSON_GetObjectItem(root, "BACKLIGHT_SLEEP_TIME");
+    if (backlightTime != NULL && cJSON_IsNumber(backlightTime)) {
+        BACKLIGHT_SLEEP_TIME = sanitizeBacklightSleepTime(backlightTime->valueint);
+    }
+    cJSON *displaySleepTime = cJSON_GetObjectItem(root, "DISPLAY_SLEEP_TIME");
+    if (displaySleepTime != NULL && cJSON_IsNumber(displaySleepTime)) {
+        DISPLAY_SLEEP_TIME = sanitizeDisplaySleepTime(displaySleepTime->valueint);
+    }
+}
+
 static void applyTimezone() {
     char tz[32];
     if (TIMEZONE_OFFSET_H == 0) {
@@ -396,6 +423,8 @@ void readConfig() {
     TIMEZONE_OFFSET_H = 0;
     MSG_NEWEST_FIRST = true;
     DEBUG_VERBOSE = RADIO_VERBOSE_RIC;
+    BACKLIGHT_SLEEP_TIME = DEFAULT_BACKLIGHT_SLEEP_TIME;
+    DISPLAY_SLEEP_TIME = DEFAULT_DISPLAY_SLEEP_TIME;
     resetLoggerConfig();
     DAPNET_USER[0] = 0;
     DAPNET_PASS[0] = 0;
@@ -465,6 +494,7 @@ void readConfig() {
 
     parseRadioConfig(root);
     parseMessageConfig(root);
+    parseDisplayConfig(root);
     parseLoggerConfig(root);
     ESP_LOGI(TAG_SPIFFS, "FREQUENCY: %.5f MHz OFFSET: %.5f MHz (effective %.5f MHz)",
              FREQUENCY_MHZ, OFFSET_MHZ, getRadioFrequency());
@@ -911,6 +941,20 @@ static void handleUIActions() {
         saveConfig();
         break;
     }
+
+    case UI_ACTION_BACKLIGHT_TIME_CHANGED: {
+        BACKLIGHT_SLEEP_TIME = sanitizeBacklightSleepTime(uiHandler.getBacklightSleepTime());
+        uiHandler.setBacklightSleepTime(BACKLIGHT_SLEEP_TIME);
+        saveConfig();
+        break;
+    }
+
+    case UI_ACTION_DISPLAY_SLEEP_TIME_CHANGED: {
+        DISPLAY_SLEEP_TIME = sanitizeDisplaySleepTime(uiHandler.getDisplaySleepTime());
+        uiHandler.setDisplaySleepTime(DISPLAY_SLEEP_TIME);
+        saveConfig();
+        break;
+    }
     }
 }
 
@@ -925,6 +969,8 @@ void vUITask(void *pvParameters) {
     // Load messages into UI
     uiHandler.setMsgNewestFirst(MSG_NEWEST_FIRST);
     uiHandler.setDebugVerbose(DEBUG_VERBOSE);
+    uiHandler.setBacklightSleepTime(BACKLIGHT_SLEEP_TIME);
+    uiHandler.setDisplaySleepTime(DISPLAY_SLEEP_TIME);
     loadMessageSummaries();
     loadRicSummaries();
     uiHandler.setWifiEnabled(WIFI_ENABLED);
@@ -933,7 +979,7 @@ void vUITask(void *pvParameters) {
 
     uint32_t currentTimeS  = 0;
     uint32_t RSSIlastTimeS = 0;
-    uint32_t UILastAction  = 0;
+    uint32_t UILastAction  = esp_timer_get_time() / 1000000;
     uint32_t lastBtnTimeMs = 0;
     uint32_t lastButtonPressS = 0;
     bool RSSIdecay         = true;
@@ -960,7 +1006,7 @@ void vUITask(void *pvParameters) {
                     btnDownPending = false;
                     uiHandler.handleButton(UI_BTN_DOWN);
                 }
-                UILastAction = currentTimeS;
+                displayActivityPending = true;
                 lastButtonPressS = currentTimeS;
                 handleUIActions();
             } else {
@@ -972,6 +1018,16 @@ void vUITask(void *pvParameters) {
 
         // --- Handle pending UI actions (from serial BTN commands too) ---
         handleUIActions();
+
+        if (displayActivityPending) {
+            displayActivityPending = false;
+            UILastAction = currentTimeS;
+            if (uiHandler.sleepFlag) {
+                uiHandler.wake();
+            } else if (!uiHandler.getBacklightState()) {
+                uiHandler.backlight(1);
+            }
+        }
 
         // --- Idle timeout: return to idle screen after inactivity ---
         if (lastButtonPressS > 0 &&
@@ -986,26 +1042,19 @@ void vUITask(void *pvParameters) {
 
         // --- Display sleep / backlight ---
 #ifndef DISPLAY_ALWAYS_ON
-        if (currentTimeS - UILastAction > DISPLAY_SLEEP_TIME && !uiHandler.sleepFlag) {
+        if (DISPLAY_SLEEP_TIME > 0 &&
+            currentTimeS - UILastAction > (uint32_t)DISPLAY_SLEEP_TIME && !uiHandler.sleepFlag) {
             ESP_LOGI(TAG_MAIN, "UI going to sleep");
             uiHandler.sleep();
         }
 #endif
-        if (currentTimeS - UILastAction > BACKLIGHT_SLEEP_TIME && uiHandler.getBacklightState()) {
+        if (currentTimeS - UILastAction > (uint32_t)BACKLIGHT_SLEEP_TIME && uiHandler.getBacklightState()) {
             uiHandler.backlight(0);
         }
 
         // --- Redraw on demand ---
-        bool idleTickerRedraw = uiHandler.getState() == UI_STATE_IDLE &&
-                                lastButtonPressS != currentTimeS &&
-                                uiHandler.isLastMessageTickerActive();
         if (uiHandler.getRedrawFlag() > 0) {
-            if (!idleTickerRedraw) UILastAction = currentTimeS;
             uiHandler.redraw();
-            if (!idleTickerRedraw) {
-                uiHandler.backlight(1);
-                uiHandler.sleepFlag ? uiHandler.sleep() : uiHandler.wake();
-            }
             // Push screen update notification to web tool (if connected)
             if (displayReady) {
                 serialWrite("EVT:SCREEN\n", 11);
@@ -1034,6 +1083,29 @@ void vUITask(void *pvParameters) {
                 uiHandler.setWifiState((int)wifiState);
                 uiHandler.setWifiEnabled(WIFI_ENABLED);
                 uiHandler.redraw();
+            }
+        }
+
+        {
+            static uint32_t lastWifiRSSIPollS = 0;
+            static int lastWifiRSSI = -180;
+            if (!wifiConnected && lastWifiRSSI != -180) {
+                lastWifiRSSI = -180;
+                uiHandler.setWifiRSSI(-180);
+            }
+            if (currentTimeS - lastWifiRSSIPollS >= 5) {
+                lastWifiRSSIPollS = currentTimeS;
+                int measuredRSSI = -180;
+                if (wifiConnected) {
+                    wifi_ap_record_t apInfo = {};
+                    if (esp_wifi_sta_get_ap_info(&apInfo) == ESP_OK) {
+                        measuredRSSI = apInfo.rssi;
+                    }
+                }
+                if (measuredRSSI != lastWifiRSSI) {
+                    lastWifiRSSI = measuredRSSI;
+                    uiHandler.setWifiRSSI(measuredRSSI);
+                }
             }
         }
 
@@ -1094,13 +1166,15 @@ void vUITask(void *pvParameters) {
 // Returns true if the address matched a configured RIC.
 static bool processIncomingMessageLocked(int addr, int rssi, const char *incomingMessage, time_t timestamp) {
     address = addr;
-    RSSI = rssi;
-    newRSSI = true;
+    if (rssi != -1) {
+        RSSI = rssi;
+        newRSSI = true;
+    }
     if (timestamp <= 0 && clockValid) timestamp = time(NULL);
     if (timestamp < 0) timestamp = 0;
 
     if (DEBUG_VERBOSE == RADIO_VERBOSE_MESSAGE) {
-        ESP_LOGI(TAG_RADIO, "Msg from %d (RSSI %d): %s", address, RSSI, incomingMessage);
+        ESP_LOGI(TAG_RADIO, "Msg from %d (RSSI %d): %s", address, rssi, incomingMessage);
     }
 
     if (address == XTIME_ADDRESS) {
@@ -1117,10 +1191,12 @@ static bool processIncomingMessageLocked(int addr, int rssi, const char *incomin
                 return true; // matched but disabled
             }
 
+            if (address != XTIME_ADDRESS) displayActivityPending = true;
+
             StoredMessage stored = {};
             stored.readFlag = 0;
             stored.address = address;
-            stored.rssi = RSSI;
+            stored.rssi = rssi;
             stored.timestamp = (long)timestamp;
             strncpy(stored.text, incomingMessage, sizeof(stored.text) - 1);
 
@@ -1144,7 +1220,7 @@ static bool processIncomingMessageLocked(int addr, int rssi, const char *incomin
                 if (escapeStoredMessageText(escapedText, sizeof(escapedText), stored.text) >= 0) {
                     int evtLen = snprintf(evtBuf, sizeof(evtBuf),
                         "EVT:MSG3,%d,%d,%.31s,%ld,%s\n",
-                        address, RSSI, rics[i].comment, (long)timestamp, escapedText);
+                        address, rssi, rics[i].comment, (long)timestamp, escapedText);
                     if (evtLen > 0 && evtLen < (int)sizeof(evtBuf)) {
                         serialWrite(evtBuf, (size_t)evtLen);
                     }
@@ -2278,6 +2354,8 @@ static void saveConfig() {
     cJSON_AddNumberToObject(root, "TIMEZONE_OFFSET_H", TIMEZONE_OFFSET_H);
     cJSON_AddBoolToObject(root, "MSG_NEWEST_FIRST", MSG_NEWEST_FIRST);
     cJSON_AddNumberToObject(root, "DEBUG_VERBOSE", DEBUG_VERBOSE);
+    cJSON_AddNumberToObject(root, "BACKLIGHT_SLEEP_TIME", BACKLIGHT_SLEEP_TIME);
+    cJSON_AddNumberToObject(root, "DISPLAY_SLEEP_TIME", DISPLAY_SLEEP_TIME);
     cJSON_AddNumberToObject(root, "FREQUENCY", FREQUENCY_MHZ);
     cJSON_AddNumberToObject(root, "OFFSET", OFFSET_MHZ);
     addLoggerConfig(root);
@@ -2342,6 +2420,8 @@ static void serialSendConfig() {
     cJSON_AddNumberToObject(root, "TIMEZONE_OFFSET_H", TIMEZONE_OFFSET_H);
     cJSON_AddBoolToObject(root, "MSG_NEWEST_FIRST", MSG_NEWEST_FIRST);
     cJSON_AddNumberToObject(root, "DEBUG_VERBOSE", DEBUG_VERBOSE);
+    cJSON_AddNumberToObject(root, "BACKLIGHT_SLEEP_TIME", BACKLIGHT_SLEEP_TIME);
+    cJSON_AddNumberToObject(root, "DISPLAY_SLEEP_TIME", DISPLAY_SLEEP_TIME);
     cJSON_AddNumberToObject(root, "FREQUENCY", FREQUENCY_MHZ);
     cJSON_AddNumberToObject(root, "OFFSET", OFFSET_MHZ);
     addLoggerConfig(root);
@@ -2542,6 +2622,7 @@ static void serialHandleCommand(const char *cmd) {
         }
         parseRadioConfig(root);
         parseMessageConfig(root);
+        parseDisplayConfig(root);
         parseLoggerConfig(root);
         cJSON_Delete(root);
         // Clear all RICs
@@ -2599,6 +2680,8 @@ static void serialHandleCommand(const char *cmd) {
         saveConfig();
         uiHandler.setMsgNewestFirst(MSG_NEWEST_FIRST);
         uiHandler.setDebugVerbose(DEBUG_VERBOSE);
+        uiHandler.setBacklightSleepTime(BACKLIGHT_SLEEP_TIME);
+        uiHandler.setDisplaySleepTime(DISPLAY_SLEEP_TIME);
         loadMessageSummaries();
         loadRicSummaries();
         serialWrite("OK:Config saved\n", 16);
@@ -2759,6 +2842,7 @@ static void serialHandleCommand(const char *cmd) {
         }
         parseRadioConfig(root);
         parseMessageConfig(root);
+        parseDisplayConfig(root);
         parseLoggerConfig(root);
 
         cJSON *addrs = cJSON_GetObjectItem(root, "ADDRESSES");
@@ -2807,6 +2891,8 @@ static void serialHandleCommand(const char *cmd) {
         saveConfig();
         uiHandler.setMsgNewestFirst(MSG_NEWEST_FIRST);
         uiHandler.setDebugVerbose(DEBUG_VERBOSE);
+        uiHandler.setBacklightSleepTime(BACKLIGHT_SLEEP_TIME);
+        uiHandler.setDisplaySleepTime(DISPLAY_SLEEP_TIME);
         loadMessageSummaries();
         serialWrite("OK:Config saved\n", 16);
     } else if (strncmp(cmd, "MSG_GET", 7) == 0) {

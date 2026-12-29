@@ -69,11 +69,13 @@ The RadioLib dependency (and the broken `RadioLib_esp32_hal`) has been replaced 
 - **📨 Live message feed** — auto-polls for new POCSAG messages every 5s.
 - **⚙️ Configuration** — edit callsign, RICs, and alert priorities without reflashing.
 
-### DISPLAY_ALWAYS_ON build flag
+### Display power, indicators, and scrolling
 
-Add `-D DISPLAY_ALWAYS_ON` to any environment's `build_flags` to keep the LCD panel always on (Flipper Zero style). The backlight still times out via `BACKLIGHT_SLEEP_TIME`. Enabled by default on all S3 Mini (ST7567 LCD) environments.
+`BACKLIGHT_SLEEP_TIME` controls how long the backlight stays on after activity (10–120 seconds, default 10). `DISPLAY_SLEEP_TIME` controls LCD power saving (10–300 seconds); the default is `0` (never sleep), preserving the current always-on panel behavior. Both are editable in the device Settings menu and the Web UI. Adding `-D DISPLAY_ALWAYS_ON` to an environment's `build_flags` overrides the runtime LCD sleep setting and keeps the panel on.
 
-Message popups and detail views preserve explicit line breaks, wrap at spaces when possible, and loop their auto-scroll back to the top. The idle **Last:** line is a repeating ticker that scrolls through the full latest message; embedded line breaks are shown as spaces only in this single-line view.
+Buttons and enabled, non-XTIME RIC messages wake the display and reset its inactivity timers. Clock updates, WiFi status, RSSI updates, and other redraws do not wake it. The idle **Last:** ticker continues advancing while the backlight is off. Message popups and detail views preserve explicit line breaks, wrap at spaces when possible, and loop their auto-scroll back to the top; embedded line breaks are shown as spaces only in the single-line idle ticker.
+
+The clock appears only on the main idle screen. RF RSSI bars use UHF radio measurements only; network messages use the existing `-1` no-RF sentinel and do not show RF bars or numeric RSSI. The WiFi icon separately shows the connected AP's signal level, sampled with `esp_wifi_sta_get_ap_info()`.
 
 ## Hardware
 
@@ -314,6 +316,8 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
   "TIMEZONE_OFFSET_H": 0,
   "MSG_NEWEST_FIRST": true,
   "DEBUG_VERBOSE": 1,
+  "BACKLIGHT_SLEEP_TIME": 10,
+  "DISPLAY_SLEEP_TIME": 0,
   "FREQUENCY": 439.98750,
   "OFFSET": 0.00350,
   "LOGGERS": {
@@ -351,6 +355,8 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
 - `TIMEZONE_OFFSET_H` : Fixed UTC offset in hours (-12 to +14) for local time display and WiFi NTP synchronization. Daylight saving time is not automatic.
 - `MSG_NEWEST_FIRST` : Stored-message order. `true` shows newest messages first (default); `false` shows oldest first. Also editable in the device Settings menu and web UI.
 - `DEBUG_VERBOSE` : Received-RIC debug logging: `0` disables per-RIC/message logs, `1` logs every decoded RIC and completed-message length without message text (default), and `2` includes detailed address and full-message logs. Also editable in the device Settings menu and web UI; changes apply immediately.
+- `BACKLIGHT_SLEEP_TIME` : Backlight ON time after user or subscribed-RIC activity, from 10 to 120 seconds. Defaults to 10 when absent.
+- `DISPLAY_SLEEP_TIME` : LCD power-saving delay from 10 to 300 seconds, or `0` for never. Defaults to `0` when absent, preserving the previous always-on panel behavior. The backlight timeout remains independent.
 - `LOGGERS` : Independent enable switches for the ESP-IDF system logger (`SYSTEM`) and firmware tags `MAIN`, `UI`, `LED`, `RADIO`, `WIFI`, and `SPIFFS`. All default to `true` when absent. Editable under the Web UI Debug tab and applied and saved immediately when toggled; this is independent of `DEBUG_VERBOSE`.
 - `FREQUENCY` : Radio base frequency in MHz. `OFFSET` is the device-specific correction in MHz; the receiver uses their sum. Reboot after changing either value. Both are editable in the web UI under Device Settings.
 - `ADDRESSES` : Up to **32** RIC entries using the current object format:

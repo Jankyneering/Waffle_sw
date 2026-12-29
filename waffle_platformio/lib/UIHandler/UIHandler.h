@@ -53,6 +53,8 @@ typedef enum {
 #define UI_ACTION_WIFI_TOGGLED 8
 #define UI_ACTION_MSG_ORDER_TOGGLED 9
 #define UI_ACTION_DEBUG_VERBOSE_CHANGED 10
+#define UI_ACTION_BACKLIGHT_TIME_CHANGED 11
+#define UI_ACTION_DISPLAY_SLEEP_TIME_CHANGED 12
 
 // Message summary for list display
 typedef struct {
@@ -108,6 +110,10 @@ public:
     bool getMsgNewestFirst();
     void setDebugVerbose(int mode);
     int getDebugVerbose();
+    void setBacklightSleepTime(int seconds);
+    int getBacklightSleepTime();
+    void setDisplaySleepTime(int seconds);
+    int getDisplaySleepTime();
 
     // RSSI override for message detail view (shows stored msg RSSI instead of live)
     void setMessageRSSI(int rssi);
@@ -122,6 +128,7 @@ public:
     void setWifiState(int state);  // 0=off, 1=scanning, 2=connecting, 3=fetching, 4=error, 5=ntfy
     void setWifiEnabled(bool enabled);
     bool getWifiEnabled();
+    void setWifiRSSI(int rssi);
 
     // Callsign editing result
     const char *getEditedCallsign();
@@ -163,6 +170,7 @@ private:
     bool _BACKLIGHT_STATE    = true;
     int _rssi                = -180;
     int _messageRSSI         = -999; // sentinel: no override
+    int _wifiRSSI            = -180;
 
     // State machine
     UIState _state = UI_STATE_IDLE;
@@ -203,6 +211,8 @@ private:
     int _settingsSelected = 0;
     int _settingsScrollOffset = 0;
     int _debugVerbose = 1;
+    int _backlightSleepTime = DEFAULT_BACKLIGHT_SLEEP_TIME;
+    int _displaySleepTime = DEFAULT_DISPLAY_SLEEP_TIME;
     int _ricCount = 0;
     int _ricSelected = 0;
     int _ricScrollOffset = 0;

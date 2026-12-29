@@ -10,8 +10,8 @@
 #define OFFSET 0.0035           // device specific, in MHz. See README.md for more information on the matter.
 #define FREQUENCY 439.98750     // Operational frequency
 #define RSSI_DECAY 600          // Decay of the RSSI value in seconds
-#define BACKLIGHT_SLEEP_TIME 10 // Time in seconds before the backlight goes off
-#define DISPLAY_SLEEP_TIME 30   // Time in seconds before the display goes to sleep
+#define DEFAULT_BACKLIGHT_SLEEP_TIME 10
+#define DEFAULT_DISPLAY_SLEEP_TIME 0
 #define IDLE_TIMEOUT_S 30       // Return to idle screen after this many seconds
 
 /*

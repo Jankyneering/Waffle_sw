@@ -31,12 +31,14 @@ static const char *SETTINGS_ITEMS[] = {
     "WiFi",
     "Message order",
     "Debug log",
+    "Backlight",
+    "LCD sleep",
     "Erase messages",
     "Factory reset",
     "About",
     "Back",
 };
-#define SETTINGS_COUNT 8
+#define SETTINGS_COUNT 10
 
 // Message options menu items
 static const char *MSG_OPTIONS[] = {
@@ -317,6 +319,24 @@ int UIHandler::getDebugVerbose() {
     return _debugVerbose;
 }
 
+void UIHandler::setBacklightSleepTime(int seconds) {
+    _backlightSleepTime = seconds;
+    _redrawFlag++;
+}
+
+int UIHandler::getBacklightSleepTime() {
+    return _backlightSleepTime;
+}
+
+void UIHandler::setDisplaySleepTime(int seconds) {
+    _displaySleepTime = seconds;
+    _redrawFlag++;
+}
+
+int UIHandler::getDisplaySleepTime() {
+    return _displaySleepTime;
+}
+
 void UIHandler::setRicCount(int count) {
     if (count < 0) count = 0;
     if (count > 32) count = 32;
@@ -354,6 +374,12 @@ void UIHandler::setWifiEnabled(bool enabled) {
 
 bool UIHandler::getWifiEnabled() {
     return _wifiEnabled;
+}
+
+void UIHandler::setWifiRSSI(int rssi) {
+    if (_wifiRSSI == rssi) return;
+    _wifiRSSI = rssi;
+    _redrawFlag++;
 }
 
 const char *UIHandler::getEditedCallsign() {
@@ -414,6 +440,11 @@ void UIHandler::createMenuBar(u8g2_t *u8g2, const char *title) {
         if (_wifiState == 4) {
             // Error state
             u8g2_DrawBitmap(u8g2, 84, 3, 1, 8, wifi_error);
+        } else if (_wifiRSSI != -180) {
+            const unsigned char *icon = wifi_icon;
+            if (_wifiRSSI <= -80) icon = wifi_icon_weak;
+            else if (_wifiRSSI <= -70) icon = wifi_icon_medium;
+            u8g2_DrawBitmap(u8g2, 84, 3, 1, 8, icon);
         } else if ((_wifiState >= 1 && _wifiState <= 3) || _wifiState == 5) {
             // Active: scanning/connecting/fetching/ntfy — draw filled
             u8g2_DrawBitmap(u8g2, 84, 3, 1, 8, wifi_icon);
@@ -429,9 +460,9 @@ void UIHandler::createMenuBar(u8g2_t *u8g2, const char *title) {
     }
     // Use message RSSI override when viewing a stored message, else live RSSI
     int displayRSSI = (_messageRSSI != -999) ? _messageRSSI : _rssi;
-    drawRSSIbars(u8g2, 110, 1, displayRSSI);
+    if (displayRSSI != -1) drawRSSIbars(u8g2, 110, 1, displayRSSI);
 
-    if (_gotXTIME && _state != UI_STATE_POPUP_MESSAGE) {
+    if (_gotXTIME && _state == UI_STATE_IDLE) {
         struct timeval tv;
         gettimeofday(&tv, NULL);
         struct tm *tm = localtime(&tv.tv_sec);
@@ -672,10 +703,12 @@ void UIHandler::drawMessages() {
         u8g2_DrawStr(&u8g2, 10, y, label);
 
         // RSSI value on the right side
-        char rssiStr[8];
-        snprintf(rssiStr, sizeof(rssiStr), "%d", _messages[idx].rssi);
-        int rssiWidth = strlen(rssiStr) * 6;
-        u8g2_DrawStr(&u8g2, 106 - rssiWidth, y, rssiStr);
+        if (_messages[idx].rssi != -1) {
+            char rssiStr[8];
+            snprintf(rssiStr, sizeof(rssiStr), "%d", _messages[idx].rssi);
+            int rssiWidth = strlen(rssiStr) * 6;
+            u8g2_DrawStr(&u8g2, 106 - rssiWidth, y, rssiStr);
+        }
 
         if (idx == _msgSelected) {
             u8g2_SetDrawColor(&u8g2, 1);
@@ -1057,6 +1090,14 @@ void UIHandler::drawSettings() {
         } else if (idx == 3) {
             const char *mode = _debugVerbose == 0 ? "Off" : (_debugVerbose == 1 ? "RIC" : "Message");
             snprintf(itemBuf, sizeof(itemBuf), "Debug: %s", mode);
+        } else if (idx == 4) {
+            snprintf(itemBuf, sizeof(itemBuf), "Backlight: %ds", _backlightSleepTime);
+        } else if (idx == 5) {
+            if (_displaySleepTime == 0) {
+                snprintf(itemBuf, sizeof(itemBuf), "LCD sleep: Never");
+            } else {
+                snprintf(itemBuf, sizeof(itemBuf), "LCD sleep: %ds", _displaySleepTime);
+            }
         } else {
             snprintf(itemBuf, sizeof(itemBuf), "%s", SETTINGS_ITEMS[idx]);
         }
@@ -1107,19 +1148,27 @@ void UIHandler::btnSettings(UIButton btn) {
             setDebugVerbose((_debugVerbose + 1) % 3);
             _pendingAction = UI_ACTION_DEBUG_VERBOSE_CHANGED;
             break;
-        case 4: // Erase messages
+        case 4:
+            setBacklightSleepTime(_backlightSleepTime >= 120 ? 10 : _backlightSleepTime + 10);
+            _pendingAction = UI_ACTION_BACKLIGHT_TIME_CHANGED;
+            break;
+        case 5:
+            setDisplaySleepTime(_displaySleepTime == 0 ? 10 : (_displaySleepTime >= 300 ? 0 : _displaySleepTime + 10));
+            _pendingAction = UI_ACTION_DISPLAY_SLEEP_TIME_CHANGED;
+            break;
+        case 6: // Erase messages
             _state = UI_STATE_CONFIRM_ERASE;
             _confirmYes = false;
             break;
-        case 5: // Factory reset
+        case 7: // Factory reset
             _state = UI_STATE_CONFIRM_FACTORY;
             _confirmYes = false;
             break;
-        case 6: // About
+        case 8: // About
             _aboutReturnState = UI_STATE_SETTINGS;
             _state = UI_STATE_ABOUT;
             break;
-        case 7: // Back
+        case 9: // Back
             _state = UI_STATE_MENU;
             break;
         }
@@ -1433,7 +1482,7 @@ int UIHandler::getRedrawFlag() {
     } else if (_state == UI_STATE_IDLE && _hasLastMessage) {
         int messageLength = (int)strlen(_lastMessagePreview);
         int64_t nowMs = esp_timer_get_time() / 1000;
-        if (_BACKLIGHT_STATE && messageLength > MESSAGE_TEXT_COLS &&
+        if (messageLength > MESSAGE_TEXT_COLS &&
             nowMs - _lastMessageLastScrollMs >= LAST_MESSAGE_SCROLL_INTERVAL_MS) {
             _lastMessageScrollOffset++;
             if (_lastMessageScrollOffset >= messageLength) _lastMessageScrollOffset = 0;

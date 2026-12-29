@@ -475,6 +475,20 @@
                             <option value="oldest">Oldest first</option>
                         </select>
                     </div>
+                    <div class="row" style="margin-top:8px;">
+                        <div>
+                            <label for="backlightSleepTime">LCD backlight ON time (seconds)</label>
+                            <input type="number" id="backlightSleepTime" value="10" min="10" max="120" step="10" style="width:100px;">
+                        </div>
+                        <div>
+                            <label for="displaySleepTime">LCD sleep (seconds; 0 = never)</label>
+                            <input type="number" id="displaySleepTime" value="0" min="0" max="300" step="10" style="width:100px;">
+                        </div>
+                    </div>
+                    <label style="font-size:0.8em;color:#666;">
+                        Backlight timeout: 10–120 seconds. LCD sleep: 10–300 seconds, or 0 to never sleep.
+                        Buttons and enabled non-XTIME RIC messages wake the display; ticker and status redraws do not.
+                    </label>
                     <label style="font-size:0.8em;color:#666;">
                         Effective frequency = frequency + offset. Use a range supported by your radio
                         (SX1278: 137–525 MHz; SX1262: 150–960 MHz). Reboot after writing to apply.
@@ -1056,7 +1070,7 @@
             const unreadDot = isRead ? '' : ' <span class="msg-unread-dot">●</span>';
             entry.innerHTML = `
                 <span class="msg-ric">RIC ${ric}</span>${unreadDot}${commentHtml}
-                <span class="msg-rssi">${rssi !== '?' ? ' RSSI ' + rssi + 'dBm' : ''}</span>
+                <span class="msg-rssi">${rssi !== '?' && String(rssi) !== '-1' ? ' RSSI ' + rssi + 'dBm' : ''}</span>
                 <span class="msg-time"> ${time}</span>
                 <div class="msg-text">${escapeHtml(text)}</div>
             `;
@@ -1409,6 +1423,8 @@
             messageNewestFirst = config.MSG_NEWEST_FIRST !== false;
             $('messageOrder').value = messageNewestFirst ? 'newest' : 'oldest';
             $('debugVerbose').value = String([0, 1, 2].includes(config.DEBUG_VERBOSE) ? config.DEBUG_VERBOSE : 1);
+            $('backlightSleepTime').value = config.BACKLIGHT_SLEEP_TIME ?? 10;
+            $('displaySleepTime').value = config.DISPLAY_SLEEP_TIME ?? 0;
             const loggers = config.LOGGERS || {};
             $('logSystem').checked = loggers.SYSTEM !== false;
             $('logMain').checked = loggers.MAIN !== false;
@@ -2452,6 +2468,15 @@
                 if (!Number.isFinite(frequencyOffset) || frequencyOffset < -1 || frequencyOffset > 1) {
                     throw new Error('Offset must be between -1 and +1 MHz');
                 }
+                const backlightSleepTime = Number($('backlightSleepTime').value);
+                const displaySleepTime = Number($('displaySleepTime').value);
+                if (!Number.isInteger(backlightSleepTime) || backlightSleepTime < 10 || backlightSleepTime > 120) {
+                    throw new Error('LCD backlight ON time must be between 10 and 120 seconds');
+                }
+                if (!Number.isInteger(displaySleepTime) || displaySleepTime < 0 || displaySleepTime > 300 ||
+                    (displaySleepTime !== 0 && displaySleepTime < 10)) {
+                    throw new Error('LCD sleep must be 0 (never) or between 10 and 300 seconds');
+                }
                 const invalidRics = validateRicRange();
                 const ntfyUrl = $('ntfyUrl').value.trim();
                 const ntfyTopic = $('ntfyTopic').value.trim();
@@ -2482,6 +2507,8 @@
                     XTIME_ADDRESS: parseInt($('xtimeAddress').value) || 208,
                     MSG_NEWEST_FIRST: messageNewestFirst,
                     DEBUG_VERBOSE: parseInt($('debugVerbose').value, 10),
+                    BACKLIGHT_SLEEP_TIME: backlightSleepTime,
+                    DISPLAY_SLEEP_TIME: displaySleepTime,
                     LOGGERS: {
                         SYSTEM: $('logSystem').checked,
                         MAIN: $('logMain').checked,
