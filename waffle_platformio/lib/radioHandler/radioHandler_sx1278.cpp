@@ -88,6 +88,7 @@
 #define SX1278_PA_BOOST_10DBM   0xF8
 #define SX1278_OCP_100MA        0x2B
 #define SX1278_PA_DAC_OFF       0x04
+#define SX1278_PA_DAC_KEEP      0xF8 // Preserve reserved/default upper bits (reset value 0x84)
 #define SX1278_PLLHOP_FAST      0x80
 
 // === SX1278 RegDioMapping1: DIO0 = PayloadReady (00 in bits 7-6) ===
@@ -678,6 +679,24 @@ int radioHandler::transmitCodeword(uint32_t codeword, uint32_t baseFrf, PocsagTx
     return 0;
 }
 
+int radioHandler::configureTxPa() {
+    int result = 0;
+    if (writeRegStatus(SX1278_REG_PACONFIG, SX1278_PA_BOOST_10DBM) != 0) result = -1;
+    if (writeRegStatus(SX1278_REG_OCP, SX1278_OCP_100MA) != 0) result = -1;
+    // RegPaDac reset value is 0x84. Preserve its upper bits; writing 0x04
+    // directly also clears bit 7 and can disable the RA-02 PA_BOOST output.
+    uint8_t paDac = 0;
+    if (readRegStatus(SX1278_REG_PADAC, &paDac) != 0) {
+        result = -1;
+    } else if (writeRegStatus(SX1278_REG_PADAC,
+                              (paDac & SX1278_PA_DAC_KEEP) | SX1278_PA_DAC_OFF) != 0) {
+        result = -1;
+    }
+    if (writeRegStatus(SX1278_REG_PARAMP, 0x09) != 0) result = -1;
+    if (writeRegStatus(SX1278_REG_PLLHOP, SX1278_PLLHOP_FAST) != 0) result = -1;
+    return result;
+}
+
 int radioHandler::transmitMessage(uint32_t ric, const char *text, size_t length) {
     PocsagTxMessage encoded;
     uint32_t stream[POCSAG_TX_MAX_STREAM_CODEWORDS];
@@ -701,11 +720,7 @@ int radioHandler::transmitMessage(uint32_t ric, const char *text, size_t length)
 
     const uint32_t baseFrf = (uint32_t)((double)_frequency * 1000000.0 / SX1278_FSTEP);
     int result = stopRx();
-    if (writeRegStatus(SX1278_REG_PACONFIG, SX1278_PA_BOOST_10DBM) != 0) result = -1;
-    if (writeRegStatus(SX1278_REG_OCP, SX1278_OCP_100MA) != 0) result = -1;
-    if (writeRegStatus(SX1278_REG_PADAC, SX1278_PA_DAC_OFF) != 0) result = -1;
-    if (writeRegStatus(SX1278_REG_PARAMP, 0x09) != 0) result = -1;
-    if (writeRegStatus(SX1278_REG_PLLHOP, SX1278_PLLHOP_FAST) != 0) result = -1;
+    if (configureTxPa() != 0) result = -1;
     if (writeRegStatus(SX1278_REG_FDEVMSB, 0x00) != 0) result = -1;
     if (writeRegStatus(SX1278_REG_FDEVLSB, POCSAG_TX_MIN_FDEV_REG) != 0) result = -1;
     if (writeRegStatus(SX1278_REG_PACKETCONFIG1,
@@ -805,6 +820,65 @@ int radioHandler::transmitMessage(uint32_t ric, const char *text, size_t length)
     }
     ESP_LOGI(_tag, "POCSAG TX complete: RIC=%lu batches=%u codewords=%u",
              (unsigned long)ric, (unsigned)encoded.batchCount, (unsigned)streamLength);
+    return 0;
+}
+
+int radioHandler::transmitCarrier(uint32_t durationMs) {
+    if (durationMs == 0) return -1;
+    esp_err_t busResult = spi_device_acquire_bus(_spi, portMAX_DELAY);
+    if (busResult != ESP_OK) {
+        ESP_LOGE(_tag, "Could not acquire SPI bus for carrier test: %d", busResult);
+        return -1;
+    }
+
+    const uint32_t baseFrf = (uint32_t)((double)_frequency * 1000000.0 / SX1278_FSTEP);
+    int result = stopRx();
+    if (configureTxPa() != 0) result = -1;
+    if (writeRegStatus(SX1278_REG_FDEVMSB, 0x00) != 0) result = -1;
+    if (writeRegStatus(SX1278_REG_FDEVLSB, 0x00) != 0) result = -1;
+    if (writeRegStatus(SX1278_REG_PACKETCONFIG1,
+                       SX1278_PACKET_FIXED_LEN | SX1278_CRC_OFF | SX1278_ADDR_FILT_OFF) != 0) result = -1;
+    if (writeRegStatus(SX1278_REG_PACKETCONFIG2, SX1278_PACKET_MODE_CONTINUOUS) != 0) result = -1;
+    if (writeFrequencyRaw(baseFrf) != 0) result = -1;
+
+    uint8_t mode = 0xFF;
+    uint8_t irqFlags = 0xFF;
+    if (result == 0) {
+        if (writeRegStatus(SX1278_REG_OPMODE,
+                           SX1278_OPMODE_FSK_LF | SX1278_MODE_TX) != 0) {
+            result = -1;
+        } else if (waitForMode(SX1278_MODE_TX, &mode, &irqFlags) != 0) {
+            ESP_LOGE(_tag, "Could not verify carrier TX mode (opmode=0x%02X irq1=0x%02X)",
+                     (unsigned)mode, (unsigned)irqFlags);
+            result = -1;
+        }
+    }
+
+    if (result == 0) {
+        ESP_LOGI(_tag,
+                 "CW TX active for %lu ms: freq=%.4f MHz opmode=0x%02X pa=0x%02X padac=0x%02X ocp=0x%02X frf=0x%02X%02X%02X fdev=0x%02X%02X",
+                 (unsigned long)durationMs, _frequency,
+                 readReg(SX1278_REG_OPMODE), readReg(SX1278_REG_PACONFIG),
+                 readReg(SX1278_REG_PADAC), readReg(SX1278_REG_OCP),
+                 readReg(SX1278_REG_FRFMSB), readReg(SX1278_REG_FRFMID),
+                 readReg(SX1278_REG_FRFLSB), readReg(SX1278_REG_FDEVMSB),
+                 readReg(SX1278_REG_FDEVLSB));
+        vTaskDelay(pdMS_TO_TICKS(durationMs));
+    }
+
+    if (enterStandby() != 0) result = -1;
+    if (writeRegStatus(SX1278_REG_PACKETCONFIG2, SX1278_PACKET_MODE_FSK) != 0) result = -1;
+    if (writeRegStatus(SX1278_REG_FDEVMSB, (uint8_t)(POCSAG_FDEV_REG >> 8)) != 0) result = -1;
+    if (writeRegStatus(SX1278_REG_FDEVLSB, (uint8_t)POCSAG_FDEV_REG) != 0) result = -1;
+    if (writeRegStatus(SX1278_REG_FIFOTHRESH, 0x00) != 0) result = -1;
+    if (writeFrequencyRaw(baseFrf) != 0) result = -1;
+    spi_device_release_bus(_spi);
+
+    if (result != 0) {
+        ESP_LOGE(_tag, "Carrier test failed");
+        return -1;
+    }
+    ESP_LOGI(_tag, "Carrier test complete");
     return 0;
 }
 

@@ -781,6 +781,42 @@ static bool transmitPocsagMessage(int ric, const char *text, bool bridge) {
 #endif
 }
 
+static bool transmitPocsagCarrier(uint32_t durationMs) {
+#if defined(SX1278)
+    if (!radioReady || !takeRadioOperationMutex(15000)) {
+        ESP_LOGW(TAG_RADIO, "Carrier test timed out waiting for the radio");
+        return false;
+    }
+    if (!radioReady) {
+        xSemaphoreGive(radioOperationMutex);
+        return false;
+    }
+
+    radioTxActive = true;
+    radioRxActive = false;
+    int result = sxradio.transmitCarrier(durationMs);
+    int rxResult = 0;
+    if (!POCSAG_BRIDGE_ENABLED) {
+        rxResult = sxradio.startRx();
+        radioRxActive = rxResult == 0;
+        if (rxResult != 0) radioReady = false;
+    } else if (result != 0) {
+        int stopResult = sxradio.stopRx();
+        radioRxActive = false;
+        if (stopResult != 0) radioReady = false;
+    }
+    radioBridgeActive = POCSAG_BRIDGE_ENABLED && radioReady;
+    radioTxActive = false;
+    uiHandler.setPocsagBridge(radioBridgeActive);
+    xSemaphoreGive(radioOperationMutex);
+    return result == 0 && rxResult == 0;
+#else
+    (void)durationMs;
+    ESP_LOGW(TAG_RADIO, "Carrier test is available only with the SX1278 driver");
+    return false;
+#endif
+}
+
 static void applyLogLevels() {
     esp_log_level_set("*", systemLoggerEnabled ? ESP_LOG_INFO : ESP_LOG_NONE);
     for (int i = 0; i < LOGGER_COUNT; i++) {
@@ -3500,6 +3536,21 @@ static void serialHandleCommand(const char *cmd) {
         char versionBuf[128];
         int len = snprintf(versionBuf, sizeof(versionBuf), "VERSION:%s\n", CODE_REV);
         serialWrite(versionBuf, len);
+    } else if (strncmp(cmd, "POCSAG_CW ", 10) == 0) {
+        const char *value = cmd + 10;
+        char *end = NULL;
+        errno = 0;
+        unsigned long seconds = strtoul(value, &end, 10);
+        if (errno == ERANGE || end == value || *end != '\0' || seconds < 1 || seconds > 10) {
+            serialWrite("ERR:POCSAG_CW expects 1..10 seconds\n",
+                        sizeof("ERR:POCSAG_CW expects 1..10 seconds\n") - 1);
+            return;
+        }
+        if (transmitPocsagCarrier((uint32_t)seconds * 1000UL)) {
+            serialWrite("OK:POCSAG_CW\n", sizeof("OK:POCSAG_CW\n") - 1);
+        } else {
+            serialWrite("ERR:POCSAG_CW failed\n", sizeof("ERR:POCSAG_CW failed\n") - 1);
+        }
     } else if (strncmp(cmd, "POCSAG_TX ", 10) == 0) {
         const char *value = cmd + 10;
         char *end = NULL;

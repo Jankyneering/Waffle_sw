@@ -559,6 +559,7 @@ STATUS                    -> STATUS:uptime=123,rssi=-95,xtime=1,free_heap=180000
 VERSION                   -> VERSION:alpha-20260101-030000
 NTFY_STATUS               -> NTFY_STATUS:enabled=1,connected=1,state=NTFY,last_poll=1760000000,last_error=0,messages=4
 POCSAG_TX <ric> <text>     -> OK:POCSAG_TX after TX, or ERR:<reason>; 1..80 printable ASCII characters
+POCSAG_CW <seconds>        -> OK:POCSAG_CW after an unmodulated carrier at the configured frequency; 1..10 seconds, authorized bench testing only
 POCSAG_STATUS             -> POCSAG_STATUS:bridge=0,ready=1,tx=0,rx=1
 REBOOT                    -> OK:Rebooting
 ```

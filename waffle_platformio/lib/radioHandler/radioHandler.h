@@ -81,6 +81,7 @@ public:
 #if defined(SX1278)
     int stopRx();
     int transmitMessage(uint32_t ric, const char *text, size_t length);
+    int transmitCarrier(uint32_t durationMs);
 #endif
 
     // Poll radio hardware and process any pending data.
@@ -195,6 +196,7 @@ private:
     int configFSK();
     int setSyncWord(uint32_t syncWord);
     int writeFrequencyRaw(uint32_t frf);
+    int configureTxPa();
     typedef struct {
         int64_t startUs;
         int64_t nextDeadlineUs;

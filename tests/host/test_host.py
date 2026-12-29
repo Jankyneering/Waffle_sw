@@ -192,7 +192,7 @@ class ReleaseToolTests(unittest.TestCase):
 
 class SourceInvariantTests(unittest.TestCase):
     def test_tx_holds_shared_bus_and_checks_register_writes(self):
-        source = function_source(RADIO, "int radioHandler::transmitMessage", "// IRQ handler")
+        source = function_source(RADIO, "int radioHandler::transmitMessage", "int radioHandler::transmitCarrier")
         self.assertEqual(source.count("spi_device_acquire_bus(_spi, portMAX_DELAY)"), 1)
         self.assertEqual(source.count("spi_device_release_bus(_spi)"), 1)
         self.assertLess(source.index("spi_device_acquire_bus"), source.index("stopRx()"))
@@ -220,7 +220,7 @@ class SourceInvariantTests(unittest.TestCase):
 
     def test_tx_defers_diagnostics_and_latches_standby_timing(self):
         radio = RADIO.read_text()
-        source = function_source(RADIO, "int radioHandler::transmitMessage", "// IRQ handler")
+        source = function_source(RADIO, "int radioHandler::transmitMessage", "int radioHandler::transmitCarrier")
         self.assertNotIn("esp_task_wdt", radio)
         mutex = function_source(MAIN, "static bool takeRadioOperationMutex", "static bool applyPocsagBridgeState")
         self.assertNotIn("esp_task_wdt_reset", mutex)
@@ -280,6 +280,27 @@ class SourceInvariantTests(unittest.TestCase):
         source = function_source(RADIO, "int radioHandler::startRx", "int radioHandler::stopRx")
         self.assertNotIn("writeReg(", source)
         self.assertGreaterEqual(source.count("writeRegStatus("), 7)
+
+    def test_carrier_diagnostic_and_pa_dac_preservation(self):
+        pa = function_source(RADIO, "int radioHandler::configureTxPa", "int radioHandler::transmitMessage")
+        self.assertIn("readRegStatus(SX1278_REG_PADAC, &paDac)", pa)
+        self.assertIn("(paDac & SX1278_PA_DAC_KEEP) | SX1278_PA_DAC_OFF", pa)
+        self.assertNotIn("writeRegStatus(SX1278_REG_PADAC, SX1278_PA_DAC_OFF)", pa)
+
+        carrier = function_source(RADIO, "int radioHandler::transmitCarrier", "// IRQ handler")
+        self.assertIn("configureTxPa()", carrier)
+        self.assertIn("waitForMode(SX1278_MODE_TX", carrier)
+        self.assertIn("enterStandby()", carrier)
+        self.assertLess(carrier.index("spi_device_acquire_bus"), carrier.index("spi_device_release_bus"))
+        self.assertIn("CW TX active for %lu ms", carrier)
+
+        wrapper = function_source(MAIN, "static bool transmitPocsagCarrier", "static void applyLogLevels")
+        self.assertIn("sxradio.transmitCarrier(durationMs)", wrapper)
+        self.assertIn("sxradio.startRx()", wrapper)
+        self.assertIn("xSemaphoreGive(radioOperationMutex)", wrapper)
+        main = MAIN.read_text()
+        self.assertIn('strncmp(cmd, "POCSAG_CW ", 10)', main)
+        self.assertIn("seconds < 1 || seconds > 10", main)
 
     def test_bridge_tx_failure_rechecks_shutdown(self):
         source = function_source(MAIN, "static bool transmitPocsagMessage", "static void applyLogLevels")
