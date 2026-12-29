@@ -575,7 +575,7 @@ Settings : `{ BasedOnStyle: LLVM, UseTab: Never, IndentWidth: 4, TabWidth: 4, Al
 
 Made with ❤️, lots of ☕️, and lack of 🛌
 
-[![License: GPL v3](https://www.gnu.org/graphics/gplv3-127x51.png)](https://www.gnu.org/licenses/gpl-3.0.en.html)
-[GNU GPLv3](https://www.gnu.org/licenses/gpl-3.0.en.html)
+[![License: AGPL v3](https://www.gnu.org/graphics/agplv3-155x51.png)](https://www.gnu.org/licenses/agpl-3.0.en.html)
+[GNU AGPLv3](https://www.gnu.org/licenses/agpl-3.0.en.html)
 
 Radio protocol reference: POCSAG (Post Office Code Standardisation Advisory Group), BCH(32,21) codeword format per ETSI EN 300 310.
