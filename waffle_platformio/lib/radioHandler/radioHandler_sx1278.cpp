@@ -67,6 +67,8 @@
 #define SX1278_MODE_FS        0x02
 #define SX1278_MODE_RX        0x05 // FSK receive mode (0x04 is FSRx)
 #define SX1278_MODE_TX        0x03
+#define SX1278_OPMODE_MODE_MASK          0x07
+#define SX1278_OPMODE_FSK_RX_READ_MASK   0x06 // RadioLib #276: FSK RX bit 0 can read back incorrectly
 #define SX1278_LONG_RANGE_OFF 0x00
 #define SX1278_LOW_FREQ_ON    0x08
 #define SX1278_OPMODE_FSK_LF  (SX1278_LONG_RANGE_OFF | SX1278_LOW_FREQ_ON)
@@ -511,6 +513,12 @@ int radioHandler::waitForMode(uint8_t expectedMode, uint8_t *lastMode, uint8_t *
     if (lastMode == nullptr || lastIrqFlags == nullptr) return -1;
     *lastMode = 0xFF;
     *lastIrqFlags = 0xFF;
+    // The SX1278 can report FSRx (0x04) after an FSK RX (0x05) write even
+    // though reception starts. Match RadioLib's workaround and ignore only
+    // bit 0 for RX; TX, standby and ModeReady retain their exact checks.
+    uint8_t modeMask = (expectedMode & SX1278_OPMODE_MODE_MASK) == SX1278_MODE_RX
+                           ? SX1278_OPMODE_FSK_RX_READ_MASK
+                           : SX1278_OPMODE_MODE_MASK;
     int64_t deadline = esp_timer_get_time() + SX1278_MODE_READY_TIMEOUT_US;
     do {
         uint8_t mode = 0;
@@ -519,7 +527,7 @@ int radioHandler::waitForMode(uint8_t expectedMode, uint8_t *lastMode, uint8_t *
         *lastMode = mode;
         if (readRegStatus(SX1278_REG_IRQFLAGS1, &irqFlags) != 0) return -1;
         *lastIrqFlags = irqFlags;
-        if ((mode & 0x07) == (expectedMode & 0x07) &&
+        if ((mode & modeMask) == (expectedMode & modeMask) &&
             (irqFlags & SX1278_IRQ1_MODEREADY) != 0) {
             return 0;
         }
