@@ -85,6 +85,8 @@ Ringtone and vibration patterns 0–4 select single, double, triple, long, and u
 
 Ringtone pattern 5 selects a custom melody. The notes editor accepts tokens such as `C4:200`, `F#4:150`, `Bb3:300`, and `R:100` (rest), with at most 64 notes/rests, durations of 20–2000 ms, and 5000 ms total. Standard MIDI format 0/1 files with PPQN timing can be imported; tempo changes and multiple tracks are supported, and chords are flattened into a monophonic sequence. Larger imports are truncated to fit the entry and duration limits, with a warning showing the original and retained counts. Custom melodies use LEDC PWM and require a passive piezo buzzer on the BUZZER pin. Preset patterns retain the original GPIO on/off behavior. Browser previews use Web Audio, and vibration previews use the browser vibration API when available.
 
+Each custom melody has an optional name of up to 31 characters, shown in the WebUI ringtone selector. A completed **Write to Device** saves the name and notes in `/spiffs/config.json`, so they survive a power cycle; power loss during an unfinished upload can still lose the latest changes. Both config-only and full-device backups include the custom notes and names, and restoring either backup writes them back to the pager. Older configurations without a name use an empty name.
+
 ## Hardware
 
 | Component | Description |
@@ -234,7 +236,7 @@ Stored messages use canonical version-3 CSV rows: `3,read,address,rssi,unix_time
 
 In **Settings → Actions**:
 
-- **Save Config to File** requests a fresh `CONFIG_GET` and downloads only the configuration. It includes the pager name, callsign, radio settings, RICs, notification/logger switches, WiFi networks, DAPNET credentials, and ntfy credentials.
+- **Save Config to File** requests a fresh `CONFIG_GET` and downloads only the configuration. It includes the pager name, callsign, radio settings, RICs, notification/logger switches, custom ringtone names and notes, WiFi networks, DAPNET credentials, and ntfy credentials.
 - **Save Full Backup** requests fresh configuration and all stored messages, then downloads one versioned JSON file named `backup-<pager_name>-<callsign>-<ISO8601-time>.json`. For example, `backup-Waffle-ON4PFD-20261228T192012123Z.json` uses the filesystem-safe basic ISO8601 form in the filename; `created_at` in the JSON retains the extended ISO8601 form.
 - **Restore Backup from File** accepts either config-only backups or full backups. It validates the entire file and asks for confirmation before writing anything. Configuration uses the same validated upload sequence as **Write to Device**. Full restores then send messages individually with `MSG_RESTORE_BEGIN`, `MSG_RESTORE <row>`, and `MSG_RESTORE_END`, waiting for each acknowledgement.
 
@@ -261,7 +263,7 @@ A full backup has this shape:
 }
 ```
 
-The complete `config` object is included; the example above abbreviates it. Message text, including multiline breaks, RIC, RSSI, Unix timestamp, and read/unread state are preserved. Canonical version-3 rows and current object-format `ADDRESSES` entries are accepted; existing version-2 message rows are imported and normalized during restore. A backup can contain at most 64 messages, and each message can contain at most 255 UTF-8 bytes.
+The complete `config` object is included; the example above abbreviates it. This includes every RIC's custom ringtone name (`rn`) and melody (`notes`). Message text, including multiline breaks, RIC, RSSI, Unix timestamp, and read/unread state are preserved. Canonical version-3 rows and current object-format `ADDRESSES` entries are accepted; existing version-2 message rows are imported and normalized during restore. A backup can contain at most 64 messages, and each message can contain at most 255 UTF-8 bytes.
 
 Message restore writes a temporary file and commits it with a recoverable backup rotation. A malformed row, serial error, or interrupted transfer does not intentionally replace the existing messages. Startup recovers the old or newly committed file if power is lost during the commit. Configuration is written first, so if a later message command fails, the configuration may already have changed; reconnect and inspect the pager before retrying. Full message restore requires firmware with the `MSG_RESTORE` commands. Older firmware can still restore config-only backups.
 
@@ -338,8 +340,8 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
     "SPIFFS": true
   },
   "ADDRESSES": [
-    {"a": 100, "en": 1, "no": 1, "vi": 0, "bu": 1, "fl": 1, "pr": 5, "rt": 5, "vb": 4, "notes": [{"n": 72, "d": 150}, {"n": 76, "d": 150}, {"n": 79, "d": 300}], "c": "Emergency"},
-    {"a": -1, "en": 0, "no": 0, "vi": 0, "bu": 0, "fl": 0, "pr": 0, "rt": 0, "vb": 0, "notes": [], "c": ""}
+    {"a": 100, "en": 1, "no": 1, "vi": 0, "bu": 1, "fl": 1, "pr": 5, "rt": 5, "vb": 4, "rn": "Emergency chime", "notes": [{"n": 72, "d": 150}, {"n": 76, "d": 150}, {"n": 79, "d": 300}], "c": "Emergency"},
+    {"a": -1, "en": 0, "no": 0, "vi": 0, "bu": 0, "fl": 0, "pr": 0, "rt": 0, "vb": 0, "rn": "", "notes": [], "c": ""}
   ],
   "WIFI_ENABLED": false,
   "WIFI_CHECK_INTERVAL_MIN": 5,
@@ -375,7 +377,8 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
   - `pr` : Notification priority from 0 to 5; higher values preempt a displayed popup, default 0
   - `rt` : Ringtone pattern ID from 0 to 5; 0–4 are GPIO presets and 5 selects the custom `notes` melody, default 0
   - `vb` : Vibration pattern ID from 0 to 4, default 0
-  - `notes` : Optional custom melody array of `{"n": MIDI note or -1 for rest, "d": duration ms}` objects; maximum 64 entries and 5000 ms total
+  - `rn` : Optional custom ringtone name (max 31 chars), shown in the WebUI and included in backups; defaults to an empty string when absent
+  - `notes` : Optional custom melody array of `{"n": MIDI note or -1 for rest, "d": duration ms}` objects; maximum 64 entries and 5000 ms total; included with `rn` in config-only and full backups
   - `c` : Optional description string (max 31 chars), shown in the web UI message feed and Notifications slot label
 
 ### ntfy notifications

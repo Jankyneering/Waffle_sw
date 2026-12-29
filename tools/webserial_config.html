@@ -650,7 +650,7 @@
                                 <option value="2">2 — Triple beep</option>
                                 <option value="3">3 — Long beep</option>
                                 <option value="4">4 — Urgent rhythm</option>
-                                <option value="5">5 — Custom notes / MIDI</option>
+                                <option id="notificationRingtoneCustomOption" value="5">5 — Custom notes / MIDI</option>
                             </select>
                         </div>
                         <div>
@@ -665,6 +665,8 @@
                         </div>
                     </div>
                     <div id="notificationMelodyEditor" style="display:none;margin-top:12px;">
+                        <label for="notificationRingtoneName">Custom ringtone name (optional)</label>
+                        <input type="text" id="notificationRingtoneName" maxlength="31" placeholder="e.g. Morning chime" autocomplete="off">
                         <label for="notificationNotes">Notes (name:milliseconds, or R for a rest)</label>
                         <textarea id="notificationNotes" rows="3" style="width:100%;box-sizing:border-box;" placeholder="C4:200 E4:200 G4:400 R:100"></textarea>
                         <div style="color:#888;font-size:0.8em;margin-top:4px;">
@@ -1226,6 +1228,7 @@
                         <input type="hidden" id="addr_${i}_pr" value="0">
                         <input type="hidden" id="addr_${i}_rt" value="0">
                         <input type="hidden" id="addr_${i}_vb" value="0">
+                        <input type="hidden" id="addr_${i}_rn" value="">
                         <input type="hidden" id="addr_${i}_notes" value="[]">
                     </td>
                 `;
@@ -1266,6 +1269,12 @@
         function notificationSetting(value, maximum) {
             const parsed = Number.parseInt(value, 10);
             return Number.isFinite(parsed) ? Math.min(maximum, Math.max(0, parsed)) : 0;
+        }
+
+        const RIC_RINGTONE_NAME_MAX = 32;
+
+        function normalizeRingtoneName(value) {
+            return (typeof value === 'string' ? value : '').slice(0, RIC_RINGTONE_NAME_MAX - 1);
         }
 
         const NOTIFICATION_MELODY_MAX_NOTES = 64;
@@ -1375,6 +1384,7 @@
                     pr: notificationSetting($(`addr_${i}_pr`).value, 5),
                     rt: notificationSetting($(`addr_${i}_rt`).value, NOTIFICATION_CUSTOM_RINGTONE),
                     vb: notificationSetting($(`addr_${i}_vb`).value, 4),
+                    rn: normalizeRingtoneName($(`addr_${i}_rn`).value),
                     notes: readNotificationMelody(i),
                     c: $(`addr_${i}_c`).value || ''
                 });
@@ -1399,6 +1409,7 @@
                     $(`addr_${i}_pr`).value = notificationSetting(entry.pr, 5);
                     $(`addr_${i}_rt`).value = notificationSetting(entry.rt, NOTIFICATION_CUSTOM_RINGTONE);
                     $(`addr_${i}_vb`).value = notificationSetting(entry.vb, 4);
+                    $(`addr_${i}_rn`).value = normalizeRingtoneName(entry.rn);
                     $(`addr_${i}_notes`).value = JSON.stringify(notes);
                     $(`addr_${i}_c`).value = entry.c || '';
                 } else {
@@ -1411,6 +1422,7 @@
                     $(`addr_${i}_pr`).value = 0;
                     $(`addr_${i}_rt`).value = 0;
                     $(`addr_${i}_vb`).value = 0;
+                    $(`addr_${i}_rn`).value = '';
                     $(`addr_${i}_notes`).value = '[]';
                     $(`addr_${i}_c`).value = '';
                 }
@@ -1441,6 +1453,11 @@
             return Number.isInteger(slot) && slot >= 0 && slot < MAX_RICS ? slot : -1;
         }
 
+        function updateNotificationRingtoneOption(slot = notificationSlot()) {
+            const name = slot >= 0 ? normalizeRingtoneName($(`addr_${slot}_rn`).value) : '';
+            $('notificationRingtoneCustomOption').textContent = `5 — ${name || 'Custom notes / MIDI'}`;
+        }
+
         function notificationRicLabel(slot) {
             const address = String($(`addr_${slot}_a`).value ?? '-1').trim() || '-1';
             const comment = String($(`addr_${slot}_c`).value || '').trim();
@@ -1455,7 +1472,7 @@
 
         function setNotificationEditorEnabled(enabled) {
             const ids = ['notificationRic', 'notificationPriority', 'notificationRingtone',
-                         'notificationVibration', 'notificationNotes', 'notificationMidiFile',
+                         'notificationRingtoneName', 'notificationVibration', 'notificationNotes', 'notificationMidiFile',
                          'btnImportMidi', 'btnPreviewNotes', 'btnClearNotes',
                          'btnPreviewRingtone', 'btnPreviewVibration'];
             for (const id of ids) $(id).disabled = !enabled;
@@ -1473,9 +1490,11 @@
             setNotificationEditorEnabled(enabled);
             notificationNotesError = '';
             updateNotificationRicLabel(slot);
+            updateNotificationRingtoneOption(slot);
             if (!enabled) {
                 $('notificationPriority').value = 0;
                 $('notificationRingtone').value = '0';
+                $('notificationRingtoneName').value = '';
                 $('notificationVibration').value = '0';
                 $('notificationNotes').value = '';
                 $('notificationMelodyEditor').style.display = 'none';
@@ -1485,6 +1504,7 @@
             const ringtone = notificationSetting($(`addr_${slot}_rt`).value, NOTIFICATION_CUSTOM_RINGTONE);
             $('notificationPriority').value = notificationSetting($(`addr_${slot}_pr`).value, 5);
             $('notificationRingtone').value = String(ringtone);
+            $('notificationRingtoneName').value = normalizeRingtoneName($(`addr_${slot}_rn`).value);
             $('notificationVibration').value = String(notificationSetting($(`addr_${slot}_vb`).value, 4));
             $('notificationMelodyEditor').style.display = ringtone === NOTIFICATION_CUSTOM_RINGTONE ? 'block' : 'none';
             try {
@@ -1535,6 +1555,8 @@
             $(`addr_${slot}_pr`).value = notificationSetting($('notificationPriority').value, 5);
             $(`addr_${slot}_rt`).value = ringtone;
             $(`addr_${slot}_vb`).value = notificationSetting($('notificationVibration').value, 4);
+            $(`addr_${slot}_rn`).value = normalizeRingtoneName($('notificationRingtoneName').value);
+            updateNotificationRingtoneOption(slot);
             $('notificationMelodyEditor').style.display = ringtone === NOTIFICATION_CUSTOM_RINGTONE ? 'block' : 'none';
             if (ringtone === NOTIFICATION_CUSTOM_RINGTONE) {
                 try {
@@ -1834,6 +1856,7 @@
                 storeNotificationEditor();
             });
             $('notificationVibration').addEventListener('change', storeNotificationEditor);
+            $('notificationRingtoneName').addEventListener('input', storeNotificationEditor);
             $('notificationNotes').addEventListener('input', storeNotificationEditor);
             $('btnPreviewRingtone').addEventListener('click', () => previewNotificationPattern(true));
             $('btnPreviewVibration').addEventListener('click', () => previewNotificationPattern(false));

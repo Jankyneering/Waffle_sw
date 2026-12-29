@@ -123,6 +123,7 @@ static SemaphoreHandle_t serialMutex = NULL;
 #define MAX_RICS 32
 #define POCSAG_MAX_RIC 2097151
 #define RIC_COMMENT_MAX 32
+#define RIC_RINGTONE_NAME_MAX 32
 
 // RIC entry: address + notification settings
 typedef struct {
@@ -136,6 +137,7 @@ typedef struct {
     uint8_t ringtone;
     uint8_t vibration;
     NotificationMelody melody;
+    char ringtoneName[RIC_RINGTONE_NAME_MAX];
     char comment[RIC_COMMENT_MAX];
 } RicEntry;
 
@@ -637,6 +639,7 @@ static void parseRicNotificationConfig(cJSON *root, RicEntry *ric) {
     cJSON *priority = cJSON_GetObjectItem(root, "pr");
     cJSON *ringtone = cJSON_GetObjectItem(root, "rt");
     cJSON *vibration = cJSON_GetObjectItem(root, "vb");
+    cJSON *ringtoneName = cJSON_GetObjectItem(root, "rn");
     ric->priority = priority != NULL && cJSON_IsNumber(priority)
                         ? sanitizeRicPriority(priority->valueint)
                         : 0;
@@ -646,6 +649,12 @@ static void parseRicNotificationConfig(cJSON *root, RicEntry *ric) {
     ric->vibration = vibration != NULL && cJSON_IsNumber(vibration)
                          ? sanitizeNotificationPattern(vibration->valueint)
                          : 0;
+    if (ringtoneName != NULL && cJSON_IsString(ringtoneName)) {
+        strncpy(ric->ringtoneName, ringtoneName->valuestring, RIC_RINGTONE_NAME_MAX - 1);
+        ric->ringtoneName[RIC_RINGTONE_NAME_MAX - 1] = 0;
+    } else {
+        ric->ringtoneName[0] = 0;
+    }
     parseNotificationMelodyConfig(root, &ric->melody);
 }
 
@@ -712,6 +721,7 @@ void readConfig() {
         rics[i].ringtone = 0;
         rics[i].vibration = 0;
         rics[i].melody.count = 0;
+        rics[i].ringtoneName[0] = 0;
         rics[i].comment[0] = 0;
     }
 
@@ -2658,6 +2668,7 @@ static void addRicNotificationConfig(cJSON *entry, const RicEntry *ric) {
     cJSON_AddNumberToObject(entry, "pr", ric->priority);
     cJSON_AddNumberToObject(entry, "rt", ric->ringtone);
     cJSON_AddNumberToObject(entry, "vb", ric->vibration);
+    cJSON_AddStringToObject(entry, "rn", ric->ringtoneName);
     cJSON *notes = cJSON_CreateArray();
     for (int i = 0; i < ric->melody.count; i++) {
         cJSON *note = cJSON_CreateObject();
@@ -2962,6 +2973,7 @@ static void serialHandleCommand(const char *cmd) {
             rics[i].ringtone = 0;
             rics[i].vibration = 0;
             rics[i].melody.count = 0;
+            rics[i].ringtoneName[0] = 0;
             rics[i].comment[0] = 0;
         }
         serialWrite("OK:BEGIN\n", 10);
@@ -3218,6 +3230,7 @@ static void serialHandleCommand(const char *cmd) {
                 rics[i].ringtone = 0;
                 rics[i].vibration = 0;
                 rics[i].melody.count = 0;
+                rics[i].ringtoneName[0] = 0;
                 rics[i].comment[0] = 0;
             }
         }
