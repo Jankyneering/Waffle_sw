@@ -984,6 +984,7 @@
         let messageRestorePending = null;
         let configUploadPending = null;
         let configUploadActive = false;
+        let configUploadVerificationActive = false;
         let fullBackupInProgress = false;
 
         const $ = id => document.getElementById(id);
@@ -2319,7 +2320,7 @@
         function processBuffer() {
             let idx;
             while ((idx = readBuffer.indexOf('\n')) >= 0) {
-                const line = readBuffer.substring(0, idx).replace(/\r$/, '');
+                const line = readBuffer.substring(0, idx).replace(/\r$/, '').replace(/\0/g, '');
                 readBuffer = readBuffer.substring(idx + 1);
                 if (line.trim()) handleLine(line);
             }
@@ -2383,6 +2384,12 @@
         }
 
         function handleLine(line) {
+            if (line === 'PONG') {
+                settleConfigUploadCommand(null, line);
+                log('PONG received');
+                settlePing(true);
+                return;
+            }
             if (line === 'ERR:Display not ready yet') endScreenCaptureRequest();
             if (hideScreenCaptureCommandLog(line)) return;
             if (line === 'EVT:SCREEN') {
@@ -2470,11 +2477,11 @@
                 $('fileList').textContent = '';
             } else if (line === 'FILES_END') {
                 filesPollActive = false;
-            } else if (filesPollActive) {
+            } else if (filesPollActive && !line.startsWith('OK:') && !line.startsWith('ERR:')) {
                 // File listing line: "filename size bytes"
                 const current = $('fileList').textContent;
                 $('fileList').textContent = current + line + '\n';
-            } else if (messagePollActive) {
+            } else if (messagePollActive && !line.startsWith('OK:') && !line.startsWith('ERR:')) {
                 if (messageExportActive) {
                     messageExportLines.push(line);
                 } else {
@@ -2541,9 +2548,6 @@
                 showStatus(line.substring(4), true);
             } else if (line.startsWith('STATUS:')) {
                 log(line);
-            } else if (line === 'PONG') {
-                log('PONG received');
-                settlePing(true);
             } else {
                 log('DEV: ' + line);
             }
@@ -2553,10 +2557,22 @@
         // when multiple sendCommand() calls fire concurrently.
         let writeQueue = Promise.resolve();
 
+        function configUploadCommandAllowed(cmd) {
+            if (cmd === 'PING') return true;
+            if (cmd === 'CONFIG_GET') return configUploadVerificationActive;
+            return cmd.startsWith('CONFIG_BEGIN ') || cmd.startsWith('RIC_SET ') || cmd === 'CONFIG_END' ||
+                   cmd.startsWith('WIFI_BEGIN ') || cmd.startsWith('WIFI_SET ') || cmd === 'WIFI_END' ||
+                   cmd === 'RINGTONES_BEGIN' || cmd.startsWith('RINGTONE_SET ') || cmd === 'RINGTONES_END';
+        }
+
         function sendCommand(cmd, logCommand = true) {
             const targetPort = port;
             if (!targetPort || !targetPort.writable || disconnecting || rebooting || flashInProgress) {
                 if (!disconnecting && !rebooting && !flashInProgress) showStatus('Not connected', true);
+                return Promise.resolve(false);
+            }
+            if (configUploadActive && !configUploadCommandAllowed(cmd)) {
+                showStatus('Wait for the configuration upload to finish before sending other commands', true);
                 return Promise.resolve(false);
             }
             writeQueue = writeQueue.then(async () => {
@@ -2679,7 +2695,7 @@
             return true;
         }
 
-        function sendConfigUploadCommand(command, expected, timeoutMs = 5000) {
+        function sendConfigUploadCommand(command, expected, timeoutMs = 15000) {
             if (configUploadPending) {
                 return Promise.reject(new Error('Another configuration command is already pending'));
             }
@@ -2689,13 +2705,23 @@
                 return Promise.reject(new Error(`${stage}: command is ${byteLength} bytes; the pager accepts at most ${SERIAL_CMD_MAX_BYTES}`));
             }
             return new Promise((resolve, reject) => {
-                configUploadPending = { expected, stage, byteLength, resolve, reject, timer: null };
-                configUploadPending.timer = setTimeout(() => {
-                    settleConfigUploadCommand(new Error(`Timed out waiting for ${expected}`));
-                }, timeoutMs);
-                Promise.resolve(sendCommand(command)).then(sent => {
-                    if (sent === false) settleConfigUploadCommand(new Error('Serial write failed during config upload'));
-                }).catch(error => settleConfigUploadCommand(error));
+                const pending = { expected, stage, byteLength, resolve, reject, timer: null };
+                configUploadPending = pending;
+                Promise.resolve().then(() => sendCommand(command)).then(sent => {
+                    if (configUploadPending !== pending) return;
+                    if (sent === false) {
+                        settleConfigUploadCommand(new Error('Serial write failed during config upload'));
+                        return;
+                    }
+                    if (byteLength >= 100) log(`>> ${stage} (${byteLength} bytes)`);
+                    pending.timer = setTimeout(() => {
+                        if (configUploadPending === pending) {
+                            settleConfigUploadCommand(new Error(`Timed out waiting for ${expected}`));
+                        }
+                    }, timeoutMs);
+                }).catch(error => {
+                    if (configUploadPending === pending) settleConfigUploadCommand(error);
+                });
             });
         }
 
@@ -3176,9 +3202,22 @@
             updateConnBadge(!!port);
         }
 
-        async function resetDeviceAfterFlash(loader) {
-            await loader.after('hard_reset');
-            await sleep(500);
+        async function resetDeviceAfterFlash(loader, nativeUsbJtag) {
+            if (nativeUsbJtag) {
+                updateLog('Hard resetting ESP32-S3 with the RTC watchdog…');
+                try {
+                    await loader.writeReg(0x6000812C, 0, 0x1);
+                } catch (e) {
+                    updateLog(`Could not clear the forced-download flag; continuing with watchdog reset: ${e.message}`);
+                }
+                await loader.writeReg(0x600080B0, 0x50D83AA1);
+                await loader.writeReg(0x6000809C, 2000);
+                await loader.writeReg(0x60008098, 0xD0000102);
+                await loader.writeReg(0x600080B0, 0);
+            } else {
+                await loader.after('hard_reset');
+            }
+            await sleep(1000);
         }
 
         async function runWithLoader(task) {
@@ -3208,7 +3247,7 @@
                         write: data => updateLog(data)
                     }
                 });
-                if (nativeUsbJtag) updateLog('Native USB-Serial/JTAG detected; using esptool-js reset sequences.');
+                if (nativeUsbJtag) updateLog('Native USB-Serial/JTAG detected; using the ESP32-S3 RTC watchdog reset after flashing.');
                 const chipName = await loader.main();
                 updateLog(`Detected ${chipName}`);
                 if (!chipName.includes(UPDATE_LAYOUT.chipFamily)) {
@@ -3219,7 +3258,7 @@
                 if (flashSize !== UPDATE_LAYOUT.flashSize) {
                     throw new Error(`Wrong flash size: expected ${UPDATE_LAYOUT.flashSize}, got ${flashSize || 'unknown'}`);
                 }
-                await task(loader);
+                await task(loader, nativeUsbJtag);
             } catch (e) {
                 taskError = e;
                 throw e;
@@ -3258,7 +3297,7 @@
                 validateManifest(manifest, release);
                 updateLog(`Preparing ${release.tag_name}…`);
                 const data = await loadFirmwareImage(manifest, release, firmwareFile);
-                await runWithLoader(async loader => {
+                await runWithLoader(async (loader, nativeUsbJtag) => {
                     updateLog(`Flashing ${data.byteLength} bytes at 0x${manifest.firmwareOffset.toString(16)}…`);
                     await loader.writeFlash({
                         fileArray: [{ data, address: manifest.firmwareOffset }],
@@ -3270,7 +3309,7 @@
                         reportProgress: (fileIndex, written, total) => updateProgress(written, total)
                     });
                     updateLog('Flash write and verification complete. Resetting device…');
-                    await resetDeviceAfterFlash(loader);
+                    await resetDeviceAfterFlash(loader, nativeUsbJtag);
                 });
                 currentVersion = 'Unknown';
                 $('currentVersion').textContent = 'Unknown (reconnect to verify)';
@@ -3305,7 +3344,7 @@
             beginFlashOperation();
             try {
                 const images = await loadFactoryImages(manifest, release, files);
-                await runWithLoader(async loader => {
+                await runWithLoader(async (loader, nativeUsbJtag) => {
                     updateLog('Erasing the entire 4MB flash…');
                     await loader.eraseFlash();
                     updateLog('Writing verified factory images…');
@@ -3319,7 +3358,7 @@
                         reportProgress: (fileIndex, written, total) => updateProgress(written, total)
                     });
                     updateLog('Factory images written and verified. Resetting device…');
-                    await resetDeviceAfterFlash(loader);
+                    await resetDeviceAfterFlash(loader, nativeUsbJtag);
                 });
                 currentVersion = 'Unknown';
                 $('currentVersion').textContent = 'Unknown (reconnect to verify)';
@@ -3460,6 +3499,10 @@
                 showStatus('A configuration upload is already in progress', true);
                 return false;
             }
+            if (messageExportActive || messageRestorePending || configExportResolve || pongResolve || configUploadPending) {
+                showStatus('Wait for the current serial, backup, restore, or message operation to finish', true);
+                return false;
+            }
             const btn = $('btnSetConfig');
             btn.disabled = true;
             const progress = $('configProgress');
@@ -3472,11 +3515,20 @@
             let wifiNets;
             let customRingtoneData;
             const total = MAX_RICS + MAX_WIFI_NETWORKS + 16;
-            const send = async (command, expected, timeoutMs = 5000) => {
+            const send = async (command, expected, timeoutMs = 15000) => {
                 await sendConfigUploadCommand(command, expected, timeoutMs);
             };
 
             try {
+                text.textContent = 'Synchronizing the serial console...';
+                await send('PING', 'PONG', 10000);
+                messagePollActive = false;
+                filesPollActive = false;
+                screenCaptureActive = false;
+                screenHexLines = [];
+                activeScreenCaptureRequest = null;
+                screenCaptureRequests = [];
+
                 storeCustomRingtoneEditor();
                 if (typeof notificationNotesError !== 'undefined' && notificationNotesError) {
                     throw new Error(notificationNotesError);
@@ -3620,7 +3672,13 @@
                     addrs.some(entry => notificationSetting(entry.rt, NOTIFICATION_RINGTONE_MAX) >= CUSTOM_RINGTONE_FIRST);
                 if (hasCustomRingtones) {
                     text.textContent = 'Verifying saved ringtones...';
-                    const storedConfig = await requestFullBackupConfig(30000);
+                    let storedConfig;
+                    configUploadVerificationActive = true;
+                    try {
+                        storedConfig = await requestFullBackupConfig(30000);
+                    } finally {
+                        configUploadVerificationActive = false;
+                    }
                     verifyUploadedRingtones(addrs, customRingtoneData, storedConfig);
                 }
 
@@ -3637,6 +3695,7 @@
                 showStatus('Config write failed: ' + e.message, true);
                 return false;
             } finally {
+                configUploadVerificationActive = false;
                 configUploadActive = false;
                 btn.disabled = false;
             }

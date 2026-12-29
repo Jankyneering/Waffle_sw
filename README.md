@@ -313,7 +313,7 @@ Open [the WebUI](http://127.0.0.1:8000/webserial_config.html) in Chrome or Edge.
 3. Click **Install Selected Release** and confirm. Keep the device connected and do not reset or unplug it during the write.
 4. After the reset, click **Connect Device** and **Check Device Version** again.
 
-Normal updates write only `firmware.bin` at `0x10000` with `eraseAll: false`. The bootloader, NVS, otadata, and SPIFFS configuration/messages are preserved. On the Lolin S3 Mini's native USB-Serial/JTAG port, the updater uses Espressif's USB-JTAG reset sequence after flashing instead of the generic UART reset.
+Normal updates write only `firmware.bin` at `0x10000` with `eraseAll: false`. The bootloader, NVS, otadata, and SPIFFS configuration/messages are preserved. On the Lolin S3 Mini's native USB-Serial/JTAG port, the updater clears the forced-download flag and triggers the ESP32-S3 RTC watchdog after flashing instead of relying on the generic UART reset.
 
 The provided server downloads manifests and firmware automatically. **Emergency local file fallback** is available only when the page is served by a different web server. The WebUI validates the manifest against the selected release and verifies the firmware SHA-256 before opening the serial port.
 

@@ -3922,7 +3922,7 @@ void vSerialTask(void *pvParameters) {
 
     int cmdLen = 0;
     bool cmdOverflow = false;
-    uint8_t rxBuf[64];
+    uint8_t rxBuf[256];
 
     for (;;) {
         int len = read(STDIN_FILENO, rxBuf, sizeof(rxBuf));
@@ -3950,8 +3950,10 @@ void vSerialTask(void *pvParameters) {
                     }
                 }
             }
+            vTaskDelay(1);
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(10));
         }
-        vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
 
@@ -3970,6 +3972,8 @@ void app_main() {
 #if defined(S3MINI) && defined(CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG)
     if (!usb_serial_jtag_is_driver_installed()) {
         usb_serial_jtag_driver_config_t usbSerialConfig = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
+        usbSerialConfig.tx_buffer_size = 2048;
+        usbSerialConfig.rx_buffer_size = 4096;
         esp_err_t usbErr = usb_serial_jtag_driver_install(&usbSerialConfig);
         if (usbErr != ESP_OK) {
             ESP_LOGE(TAG_MAIN, "Failed to install USB Serial JTAG driver (%d)", (int)usbErr);
