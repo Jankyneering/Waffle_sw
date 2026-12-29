@@ -37,6 +37,7 @@ jobs:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
           submodules: recursive
+          persist-credentials: false
 
       - name: Check for relevant changes
         id: changes
@@ -71,6 +72,28 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Check packaging tool channel support
+        if: steps.changes.outputs.build == 'true'
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          case "$CHANNEL" in
+            alpha) VERSION=alpha-preflight-20000101-000000 ;;
+            nightly) VERSION=nightly-20000101-000000 ;;
+            release) VERSION=v0.0.0 ;;
+            *) echo "Unknown channel: $CHANNEL" >&2; exit 1 ;;
+          esac
+          python3 tools/build_release_manifest.py \
+            --version "$VERSION" \
+            --built-at "2000-01-01T00:00:00Z" \
+            --commit "0000000000000000000000000000000000000000" \
+            --repository "$GITHUB_REPOSITORY" \
+            --environment "$ENVIRONMENT" \
+            --channel "$CHANNEL" \
+            --validate-only
+
       - name: Install PlatformIO
         if: steps.changes.outputs.build == 'true'
         run: python -m pip install --upgrade pip platformio
@@ -99,7 +122,7 @@ jobs:
           case "$CHANNEL" in
             alpha)
               branch="${BRANCH:-$GITHUB_REF_NAME}"
-              branch="$(printf '%s' "$branch" | sed -E 's/[^A-Za-z0-9_.-]+/-/g; s/^-+//; s/-+$//')"
+              branch="$(printf '%s' "$branch" | sed -E 's/[^A-Za-z0-9_.-]+/-/g; s/^[^A-Za-z0-9]+//; s/-+$//')"
               if [ -z "$branch" ]; then
                 branch="feature"
               fi

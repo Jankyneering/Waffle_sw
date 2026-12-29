@@ -38,6 +38,11 @@ def parse_args():
     parser.add_argument("--firmware", type=Path)
     parser.add_argument("--build-dir", type=Path)
     parser.add_argument("--output-dir", type=Path, default=ROOT / "release")
+    parser.add_argument(
+        "--validate-only",
+        action="store_true",
+        help="validate CLI, channel, and factory inputs without reading build artifacts",
+    )
     return parser.parse_args()
 
 
@@ -80,11 +85,35 @@ def validate_factory_defaults(data_dir=DATA_DIR):
 
     config = json.loads((data_dir / "config.json").read_text())
     ringtones = json.loads((data_dir / "ringtones.json").read_text())
+    if not isinstance(config, dict) or not isinstance(ringtones, dict):
+        raise ValueError("Factory config and ringtones must be JSON objects")
     errors = []
+
+    config_keys = {
+        "ADDRESSES", "BACKLIGHT_SLEEP_TIME", "CALLSIGN", "DAPNET_PASS", "DAPNET_USER",
+        "DEBUG_VERBOSE", "DISPLAY_SLEEP_TIME", "FREQUENCY", "LOGGERS", "MSG_NEWEST_FIRST",
+        "NTFY_ENABLED", "NTFY_PASS", "NTFY_POLL_INTERVAL_SEC", "NTFY_TOPIC", "NTFY_URL",
+        "NTFY_USER", "OFFSET", "PAGER_NAME", "POCSAG_BRIDGE_ENABLED", "TIMEZONE_OFFSET_H",
+        "TIME_RIC_FALLBACK", "TIME_SOURCE", "WIFI_CHECK_INTERVAL_MIN", "WIFI_ENABLED",
+        "WIFI_NETWORKS", "XTIME_ADDRESS",
+    }
+    ric_keys = {"a", "en", "no", "vi", "bu", "fl", "pr", "rt", "vb", "c"}
 
     def require(condition, message):
         if not condition:
             errors.append(message)
+
+    def reject_unknown(value, allowed, label):
+        if not isinstance(value, dict):
+            return
+        unknown = sorted(set(value) - allowed)
+        require(not unknown, f"{label} has unknown keys: {', '.join(unknown)}")
+
+    reject_unknown(config, config_keys, "config")
+    loggers = config.get("LOGGERS")
+    require(isinstance(loggers, dict), "LOGGERS must be an object")
+    reject_unknown(loggers, {"SYSTEM", "MAIN", "UI", "LED", "RADIO", "WIFI", "SPIFFS"}, "LOGGERS")
+    reject_unknown(ringtones, {"CUSTOM_RINGTONES"}, "ringtones")
 
     require(config.get("PAGER_NAME") == "Waffle", "PAGER_NAME must be Waffle")
     require(config.get("CALLSIGN") in ("", "N0CALL"), "CALLSIGN must be blank or N0CALL")
@@ -106,6 +135,7 @@ def validate_factory_defaults(data_dir=DATA_DIR):
             if not isinstance(slot, dict):
                 errors.append(f"ADDRESSES[{index}] must be an object")
                 continue
+            reject_unknown(slot, ric_keys, f"ADDRESSES[{index}]")
             require(slot.get("a") == -1, f"ADDRESSES[{index}].a must be -1")
             require(slot.get("c") == "", f"ADDRESSES[{index}].c must be blank")
             for key in ("en", "no", "vi", "bu", "fl", "pr", "rt", "vb"):
@@ -118,6 +148,7 @@ def validate_factory_defaults(data_dir=DATA_DIR):
             if not isinstance(network, dict):
                 errors.append(f"WIFI_NETWORKS[{index}] must be an object")
                 continue
+            reject_unknown(network, {"ssid", "pass"}, f"WIFI_NETWORKS[{index}]")
             require(network.get("ssid") == "", f"WIFI_NETWORKS[{index}].ssid must be blank")
             require(network.get("pass") == "", f"WIFI_NETWORKS[{index}].pass must be blank")
 
@@ -128,8 +159,13 @@ def validate_factory_defaults(data_dir=DATA_DIR):
             if not isinstance(ringtone, dict):
                 errors.append(f"CUSTOM_RINGTONES[{index}] must be an object")
                 continue
+            reject_unknown(ringtone, {"name", "notes"}, f"CUSTOM_RINGTONES[{index}]")
             require(ringtone.get("name") == "", f"CUSTOM_RINGTONES[{index}].name must be blank")
-            require(ringtone.get("notes") == [], f"CUSTOM_RINGTONES[{index}].notes must be empty")
+            notes = ringtone.get("notes")
+            require(notes == [], f"CUSTOM_RINGTONES[{index}].notes must be empty")
+            if isinstance(notes, list):
+                for note_index, note in enumerate(notes):
+                    reject_unknown(note, {"n", "d"}, f"CUSTOM_RINGTONES[{index}].notes[{note_index}]")
 
     require((data_dir / "messages.csv").read_bytes().strip() == b"", "messages.csv must be empty")
     if errors:
@@ -148,8 +184,10 @@ def main():
         datetime.strptime(args.built_at, "%Y-%m-%dT%H:%M:%SZ")
     except ValueError as error:
         raise ValueError("Built time must use YYYY-MM-DDTHH:MM:SSZ format") from error
-    if args.channel == "release":
-        validate_factory_defaults()
+    validate_factory_defaults()
+    if args.validate_only:
+        print(f"Packaging inputs valid for {args.channel}/{args.environment}")
+        return
 
     environment = args.environment
     sdkconfig_path = ROOT / "waffle_platformio" / f"sdkconfig.{environment}"
@@ -319,7 +357,7 @@ def main():
 
 The normal WebUI update writes only the app partition at `0x10000` with `eraseAll: false`; SPIFFS configuration and messages are preserved.
 
-Factory recovery erases the entire chip and writes `bootloader.bin`, `partitions.bin`, `ota_data_initial.bin`, `firmware.bin`, and `spiffs.bin`. The default SPIFFS image is built from `waffle_platformio/data`. Stable packaging rejects populated RIC slots, personal callsigns, messages, credentials, and custom ringtones; `N0CALL` and time RIC `208` are allowed factory defaults. Factory recovery and full erase permanently remove configuration, messages, and NVS data. {channel_warnings[args.channel]}
+Factory recovery erases the entire chip and writes `bootloader.bin`, `partitions.bin`, `ota_data_initial.bin`, `firmware.bin`, and `spiffs.bin`. The default SPIFFS image is built from `waffle_platformio/data`. Every channel's packaging rejects populated RIC slots, personal callsigns, messages, credentials, custom ringtones, and unknown or legacy fields; `N0CALL` and time RIC `208` are allowed factory defaults. Factory recovery and full erase permanently remove configuration, messages, and NVS data. {channel_warnings[args.channel]}
 
 If GitHub binary downloads are blocked by browser CORS, download the release assets with the browser links and select them under **Local update files** in the WebUI.
 """

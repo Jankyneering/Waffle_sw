@@ -695,35 +695,42 @@ static bool takeRadioOperationMutex(int timeoutMs) {
     }
 }
 
-static void applyPocsagBridgeState() {
+static bool applyPocsagBridgeState() {
+    bool applied = radioReady;
     bool bridgeActive = radioBridgeActive;
     bool rxActive = radioRxActive;
 #if defined(SX1278)
     if (radioReady && takeRadioOperationMutex(5000)) {
-        int result = POCSAG_BRIDGE_ENABLED ? sxradio.stopRx() : sxradio.startRx();
+        int result = sxradio.stopRx();
+        if (result == 0) result = sxradio.setFrequency(getRadioFrequency());
+        if (result == 0 && !POCSAG_BRIDGE_ENABLED) result = sxradio.startRx();
         if (result == 0) {
             bridgeActive = POCSAG_BRIDGE_ENABLED;
             rxActive = !POCSAG_BRIDGE_ENABLED;
         } else {
+            applied = false;
             radioReady = false;
             bridgeActive = false;
             rxActive = false;
-            ESP_LOGW(TAG_RADIO, "Could not change radio RX state for bridge mode");
+            ESP_LOGW(TAG_RADIO, "Could not change radio frequency or RX state for bridge mode");
         }
         xSemaphoreGive(radioOperationMutex);
     } else if (radioReady) {
+        applied = false;
         ESP_LOGW(TAG_RADIO, "Could not apply POCSAG bridge state; radio is busy");
     }
 #else
     bridgeActive = false;
     rxActive = radioReady;
     if (POCSAG_BRIDGE_ENABLED) {
+        applied = false;
         ESP_LOGW(TAG_RADIO, "POCSAG TX is unsupported; RF reception remains enabled");
     }
 #endif
     radioBridgeActive = bridgeActive;
     radioRxActive = rxActive;
     uiHandler.setPocsagBridge(radioBridgeActive);
+    return applied;
 }
 
 static bool transmitPocsagMessage(int ric, const char *text, bool bridge) {
@@ -752,6 +759,11 @@ static bool transmitPocsagMessage(int ric, const char *text, bool bridge) {
         rxResult = sxradio.startRx();
         radioRxActive = rxResult == 0;
         if (rxResult != 0) radioReady = false;
+    } else if (result != 0) {
+        // A failed final standby write must not leave bridge mode transmitting.
+        int stopResult = sxradio.stopRx();
+        radioRxActive = false;
+        if (stopResult != 0) radioReady = false;
     }
     radioBridgeActive = POCSAG_BRIDGE_ENABLED && radioReady;
     radioTxActive = false;
@@ -2096,7 +2108,7 @@ typedef enum {
 
 typedef struct {
     char id[NTFY_ID_MAX];
-    char text[STORED_MESSAGE_TEXT_MAX];
+    char text[NTFY_RESP_MAX];
     int ric;
     time_t timestamp;
 } NtfyMessage;
@@ -2218,6 +2230,10 @@ static NtfyParseStatus parseNtfyMessage(cJSON *root, NtfyMessage *out) {
     if (out->ric < 0) findRicInText(text, &out->ric);
 
     size_t textLen = ntfyMessageTextLength(text);
+    if (textLen == 0) {
+        if (nested != NULL) cJSON_Delete(nested);
+        return NTFY_PARSE_INVALID;
+    }
     if (!copyNtfyMessageText(out->text, sizeof(out->text), text, textLen)) {
         if (nested != NULL) cJSON_Delete(nested);
         return NTFY_PARSE_TOO_LARGE;
@@ -2261,24 +2277,42 @@ static int processNtfyResponse(char *buffer) {
             if (root == NULL) {
                 ESP_LOGW(TAG_WIFI, "Invalid JSON line in ntfy response");
             } else {
-                NtfyMessage msg;
+                // Only the WiFi task calls this parser. Static storage keeps the
+                // full-response message buffer out of its limited task stack.
+                static NtfyMessage msg;
                 NtfyParseStatus status = parseNtfyMessage(root, &msg);
-                if (status == NTFY_PARSE_OK && strcmp(msg.id, ntfyLastId) != 0) {
+                bool newMessage = msg.id[0] != 0 && strcmp(msg.id, ntfyLastId) != 0;
+                bool advanceCursor = false;
+                if (status == NTFY_PARSE_OK && newMessage) {
+                    bool delivered = true;
+                    if (POCSAG_BRIDGE_ENABLED) {
+                        if (!radioBridgeActive) {
+                            delivered = false;
+                            ESP_LOGW(TAG_WIFI, "ntfy RIC %d: bridge inactive; will retry", msg.ric);
+                        } else if (transmitPocsagMessage(msg.ric, msg.text, true)) {
+                            ESP_LOGI(TAG_WIFI, "ntfy RIC %d: transmitted by POCSAG bridge", msg.ric);
+                        } else {
+                            delivered = false;
+                            ESP_LOGW(TAG_WIFI, "ntfy RIC %d: transmission failed; will retry", msg.ric);
+                        }
+                    }
+                    if (!delivered) {
+                        // Preserve ordering: later IDs must not advance past this message.
+                        cJSON_Delete(root);
+                        break;
+                    }
                     bool matched = processIncomingMessage(msg.ric, -1, msg.text, msg.timestamp, true);
                     ntfyMessageCount++;
                     processed++;
                     ESP_LOGI(TAG_WIFI, "ntfy RIC %d: %s", msg.ric, matched ? "matched" : "ignored");
-                    if (radioBridgeActive) {
-                        if (transmitPocsagMessage(msg.ric, msg.text, true)) {
-                            ESP_LOGI(TAG_WIFI, "ntfy RIC %d: transmitted by POCSAG bridge", msg.ric);
-                        } else {
-                            ESP_LOGW(TAG_WIFI, "ntfy RIC %d: POCSAG bridge transmission failed", msg.ric);
-                        }
-                    }
-                } else if (status != NTFY_PARSE_OK && msg.id[0] != 0) {
+                    advanceCursor = true;
+                } else if (status != NTFY_PARSE_OK && newMessage) {
+                    // Invalid messages cannot be delivered; dead-letter them rather
+                    // than allowing one malformed notification to stall polling.
                     ESP_LOGW(TAG_WIFI, "Skipping ntfy message %.32s (status %d)", msg.id, status);
+                    advanceCursor = true;
                 }
-                if (msg.id[0] != 0 && strcmp(msg.id, ntfyLastId) != 0) {
+                if (advanceCursor) {
                     strcpy(ntfyLastId, msg.id);
                     stateChanged = true;
                 }
@@ -3666,7 +3700,10 @@ static void serialHandleCommand(const char *cmd) {
             serialWrite("ERR:Config save failed\n", sizeof("ERR:Config save failed\n") - 1);
             return;
         }
-        applyPocsagBridgeState();
+        if (!applyPocsagBridgeState()) {
+            serialWrite("ERR:Radio config failed\n", sizeof("ERR:Radio config failed\n") - 1);
+            return;
+        }
         uiHandler.setMsgNewestFirst(MSG_NEWEST_FIRST);
         uiHandler.setDebugVerbose(DEBUG_VERBOSE);
         uiHandler.setBacklightSleepTime(BACKLIGHT_SLEEP_TIME);
@@ -3780,7 +3817,10 @@ static void serialHandleCommand(const char *cmd) {
             serialWrite("ERR:Config save failed\n", sizeof("ERR:Config save failed\n") - 1);
             return;
         }
-        applyPocsagBridgeState();
+        if (!applyPocsagBridgeState()) {
+            serialWrite("ERR:Radio config failed\n", sizeof("ERR:Radio config failed\n") - 1);
+            return;
+        }
         if (wifiEventGroup != NULL) {
             xEventGroupSetBits(wifiEventGroup, WIFI_CONFIG_BIT);
         }
@@ -3897,7 +3937,10 @@ static void serialHandleCommand(const char *cmd) {
             serialWrite("ERR:Config save failed\n", sizeof("ERR:Config save failed\n") - 1);
             return;
         }
-        applyPocsagBridgeState();
+        if (!applyPocsagBridgeState()) {
+            serialWrite("ERR:Radio config failed\n", sizeof("ERR:Radio config failed\n") - 1);
+            return;
+        }
         uiHandler.setMsgNewestFirst(MSG_NEWEST_FIRST);
         uiHandler.setDebugVerbose(DEBUG_VERBOSE);
         uiHandler.setBacklightSleepTime(BACKLIGHT_SLEEP_TIME);

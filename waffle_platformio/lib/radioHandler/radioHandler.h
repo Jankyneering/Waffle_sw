@@ -75,6 +75,9 @@ public:
     // Enter continuous RX mode.
     int startRx();
 
+    // Retune subsequent RX and TX operations to the given frequency (MHz).
+    int setFrequency(float mhz);
+
 #if defined(SX1278)
     int stopRx();
     int transmitMessage(uint32_t ric, const char *text, size_t length);
@@ -181,6 +184,8 @@ private:
 #else
     // --- SX1278 packet mode: direct register access ---
     int writeRegStatus(uint8_t addr, uint8_t value);
+    int readRegStatus(uint8_t addr, uint8_t *value);
+    int enterStandby();
     void writeReg(uint8_t addr, uint8_t value);
     uint8_t readReg(uint8_t addr);
     void writeRegs(uint8_t addr, const uint8_t *data, size_t len);
@@ -189,13 +194,12 @@ private:
     int configFSK();
     int setSyncWord(uint32_t syncWord);
     int writeFrequencyRaw(uint32_t frf);
-    int transmitCodeword(uint32_t codeword, uint32_t baseFrf);
+    int transmitCodeword(uint32_t codeword, uint32_t baseFrf, int64_t *nextBitDeadlineUs);
     static void IRAM_ATTR dio0IsrHandler(void *arg);
 #endif
 
     // --- Shared methods ---
     int reset();
-    int setFrequency(float mhz);
     void processRadio();
     void processCodeword(uint32_t cw, int codewordIndex);
     uint32_t bchDecode(uint32_t cw, bool *ok);
