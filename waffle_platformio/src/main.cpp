@@ -62,7 +62,7 @@ static volatile int RSSI        = -180;
 #define NOTIFY_FLASH   0x04
 
 #define MESSAGE_NOTIFICATION_SLOTS 8
-#define NOTIFICATION_MELODY_MAX_NOTES 16
+#define NOTIFICATION_MELODY_MAX_NOTES 64
 #define NOTIFICATION_MELODY_MAX_DURATION_MS 5000
 #define NOTIFICATION_NOTE_MIN_MS 20
 #define NOTIFICATION_NOTE_MAX_MS 2000
@@ -2604,9 +2604,9 @@ static void IRAM_ATTR gpio_isr_handler(void *arg) {
 // Serial command interface (for WebSerial configuration tool)
 // ============================================================
 
-// 1024 bytes accommodates RIC_SET, CONFIG_BEGIN, and the ntfy WiFi header.
+// 4096 bytes accommodates a full 64-note RIC_SET and the other config headers.
 // Large configs are sent RIC-by-RIC to stay within this limit.
-#define SERIAL_CMD_MAX 1024
+#define SERIAL_CMD_MAX 4096
 static char cmdBuf[SERIAL_CMD_MAX];
 #define MSG_FILE "/spiffs/messages.csv"
 #define MSG_RESTORE_FILE "/spiffs/messages.restore"

@@ -668,7 +668,7 @@
                         <label for="notificationNotes">Notes (name:milliseconds, or R for a rest)</label>
                         <textarea id="notificationNotes" rows="3" style="width:100%;box-sizing:border-box;" placeholder="C4:200 E4:200 G4:400 R:100"></textarea>
                         <div style="color:#888;font-size:0.8em;margin-top:4px;">
-                            Examples: C4:200, F#4:150, Bb3:300, R:100. Up to 16 notes/rests, 20–2000 ms each, 5000 ms total.
+                            Examples: C4:200, F#4:150, Bb3:300, R:100. Up to 64 notes/rests, 20–2000 ms each, 5000 ms total. Larger MIDI imports are truncated to fit these limits.
                         </div>
                         <div class="screen-controls" style="margin-top:8px;align-items:center;">
                             <input type="file" id="notificationMidiFile" accept=".mid,.midi,audio/midi,audio/x-midi">
@@ -1268,7 +1268,7 @@
             return Number.isFinite(parsed) ? Math.min(maximum, Math.max(0, parsed)) : 0;
         }
 
-        const NOTIFICATION_MELODY_MAX_NOTES = 16;
+        const NOTIFICATION_MELODY_MAX_NOTES = 64;
         const NOTIFICATION_MELODY_MAX_DURATION_MS = 5000;
         const NOTIFICATION_NOTE_MIN_MS = 20;
         const NOTIFICATION_NOTE_MAX_MS = 2000;
@@ -1278,26 +1278,48 @@
         let notificationAudioContext = null;
         let notificationNotesError = '';
 
-        function normalizeNotificationMelody(notes) {
-            if (notes === undefined || notes === null || notes === '') return [];
+        function normalizeNotificationMelody(notes, truncate = false, metadata = null) {
+            if (notes === undefined || notes === null || notes === '') {
+                if (metadata) {
+                    metadata.originalCount = 0;
+                    metadata.truncated = false;
+                }
+                return [];
+            }
             if (!Array.isArray(notes)) throw new Error('Notes must be an array');
-            if (notes.length > NOTIFICATION_MELODY_MAX_NOTES) {
+            if (!truncate && notes.length > NOTIFICATION_MELODY_MAX_NOTES) {
                 throw new Error(`A melody can contain at most ${NOTIFICATION_MELODY_MAX_NOTES} notes/rests`);
             }
+            const normalized = [];
             let totalDuration = 0;
-            return notes.map((entry, index) => {
+            let truncated = false;
+            for (let index = 0; index < notes.length; index++) {
+                if (normalized.length >= NOTIFICATION_MELODY_MAX_NOTES) {
+                    truncated = true;
+                    break;
+                }
+                const entry = notes[index];
                 if (!entry || typeof entry !== 'object' || Array.isArray(entry) ||
                     !Number.isInteger(entry.n) || entry.n < -1 || entry.n > 127 ||
                     !Number.isInteger(entry.d) || entry.d < NOTIFICATION_NOTE_MIN_MS ||
                     entry.d > NOTIFICATION_NOTE_MAX_MS) {
                     throw new Error(`Note ${index + 1} must have n=-1..127 and d=${NOTIFICATION_NOTE_MIN_MS}..${NOTIFICATION_NOTE_MAX_MS}`);
                 }
-                totalDuration += entry.d;
-                if (totalDuration > NOTIFICATION_MELODY_MAX_DURATION_MS) {
+                if (totalDuration + entry.d > NOTIFICATION_MELODY_MAX_DURATION_MS) {
+                    if (truncate) {
+                        truncated = true;
+                        break;
+                    }
                     throw new Error(`A melody can be at most ${NOTIFICATION_MELODY_MAX_DURATION_MS} ms long`);
                 }
-                return { n: entry.n, d: entry.d };
-            });
+                normalized.push({ n: entry.n, d: entry.d });
+                totalDuration += entry.d;
+            }
+            if (metadata) {
+                metadata.originalCount = notes.length;
+                metadata.truncated = truncated || normalized.length < notes.length;
+            }
+            return normalized;
         }
 
         function readNotificationMelody(slot) {
@@ -1439,10 +1461,10 @@
             for (const id of ids) $(id).disabled = !enabled;
         }
 
-        function setNotificationNotesStatus(message, error = false) {
+        function setNotificationNotesStatus(message, error = false, warning = false) {
             const status = $('notificationNotesStatus');
             status.textContent = message;
-            status.style.color = error ? '#ff8080' : '#888';
+            status.style.color = error ? '#ff8080' : warning ? '#ffb020' : '#888';
         }
 
         function refreshNotificationEditor() {
@@ -1633,7 +1655,7 @@
             return milliseconds + (tick - previousTick) * tempo / division / 1000;
         }
 
-        function parseMidiFile(buffer) {
+        function parseMidiFile(buffer, metadata = null) {
             if (buffer.byteLength > 1024 * 1024) throw new Error('MIDI file is larger than the 1 MB import limit');
             const bytes = new Uint8Array(buffer);
             if (bytes.length < 14 || midiTag(bytes, 0) !== 'MThd') throw new Error('Not a Standard MIDI File');
@@ -1759,7 +1781,7 @@
                 notes.push({ n: raw.note, d: duration });
                 cursorMs = start + duration;
             }
-            return normalizeNotificationMelody(notes);
+            return normalizeNotificationMelody(notes, true, metadata);
         }
 
         async function importNotificationMidi() {
@@ -1770,14 +1792,18 @@
                 return;
             }
             try {
-                const notes = parseMidiFile(await file.arrayBuffer());
+                const metadata = {};
+                const notes = parseMidiFile(await file.arrayBuffer(), metadata);
                 const slot = notificationSlot();
                 if (slot < 0) throw new Error('Enable a RIC slot before importing a melody');
                 $('notificationRingtone').value = String(NOTIFICATION_CUSTOM_RINGTONE);
                 $('notificationNotes').value = formatNotificationNotes(notes);
                 $(`addr_${slot}_notes`).value = JSON.stringify(notes);
                 storeNotificationEditor();
-                setNotificationNotesStatus(`Imported ${notes.length} notes/rests from ${file.name}`);
+                const truncation = metadata.truncated
+                    ? ` — truncated from ${metadata.originalCount} to fit ${NOTIFICATION_MELODY_MAX_NOTES} entries and ${NOTIFICATION_MELODY_MAX_DURATION_MS} ms`
+                    : '';
+                setNotificationNotesStatus(`Imported ${notes.length} notes/rests from ${file.name}${truncation}`, false, metadata.truncated);
             } catch (error) {
                 setNotificationNotesStatus(`MIDI import failed: ${error.message}`, true);
             }

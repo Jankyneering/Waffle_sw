@@ -83,7 +83,7 @@ Each RIC has a priority from 0 to 5 (5 is highest), a ringtone pattern, and a vi
 
 Ringtone and vibration patterns 0–4 select single, double, triple, long, and urgent GPIO rhythms. They apply when the corresponding Notify, Buzz, or Vib option is enabled. The WebUI **Notifications** tab shows only RIC slots with **On** enabled and labels them `Slot X - <RIC> - <COMMENT>` when a comment is present.
 
-Ringtone pattern 5 selects a custom melody. The notes editor accepts tokens such as `C4:200`, `F#4:150`, `Bb3:300`, and `R:100` (rest), with at most 16 notes/rests, durations of 20–2000 ms, and 5000 ms total. Standard MIDI format 0/1 files with PPQN timing can be imported; tempo changes and multiple tracks are supported, and chords are flattened into a monophonic sequence. Custom melodies use LEDC PWM and require a passive piezo buzzer on the BUZZER pin. Preset patterns retain the original GPIO on/off behavior. Browser previews use Web Audio, and vibration previews use the browser vibration API when available.
+Ringtone pattern 5 selects a custom melody. The notes editor accepts tokens such as `C4:200`, `F#4:150`, `Bb3:300`, and `R:100` (rest), with at most 64 notes/rests, durations of 20–2000 ms, and 5000 ms total. Standard MIDI format 0/1 files with PPQN timing can be imported; tempo changes and multiple tracks are supported, and chords are flattened into a monophonic sequence. Larger imports are truncated to fit the entry and duration limits, with a warning showing the original and retained counts. Custom melodies use LEDC PWM and require a passive piezo buzzer on the BUZZER pin. Preset patterns retain the original GPIO on/off behavior. Browser previews use Web Audio, and vibration previews use the browser vibration API when available.
 
 ## Hardware
 
@@ -375,7 +375,7 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
   - `pr` : Notification priority from 0 to 5; higher values preempt a displayed popup, default 0
   - `rt` : Ringtone pattern ID from 0 to 5; 0–4 are GPIO presets and 5 selects the custom `notes` melody, default 0
   - `vb` : Vibration pattern ID from 0 to 4, default 0
-  - `notes` : Optional custom melody array of `{"n": MIDI note or -1 for rest, "d": duration ms}` objects; maximum 16 entries and 5000 ms total
+  - `notes` : Optional custom melody array of `{"n": MIDI note or -1 for rest, "d": duration ms}` objects; maximum 64 entries and 5000 ms total
   - `c` : Optional description string (max 31 chars), shown in the web UI message feed and Notifications slot label
 
 ### ntfy notifications
