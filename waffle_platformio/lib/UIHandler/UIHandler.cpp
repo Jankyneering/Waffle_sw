@@ -448,12 +448,17 @@ void UIHandler::drawRSSIbars(u8g2_t *u8g2, u8g2_uint_t x, u8g2_uint_t y, int rss
     for (int i = 0; i < 4; i++) {
         int barHeight = 2 + i * 2;
         int barY      = y + 8 - barHeight;
-        if (i < bars) {
-            u8g2_DrawBox(u8g2, x + i * 4, barY, 3, barHeight);
+        if (bars > 0){
+            if (i < bars) {
+                u8g2_DrawBox(u8g2, x + i * 4, barY, 3, barHeight);
+            } else {
+                u8g2_DrawFrame(u8g2, x + i * 4, barY, 3, barHeight);
+            }
         } else {
-            u8g2_DrawFrame(u8g2, x + i * 4, barY, 3, barHeight);
+            u8g2_DrawFrame(u8g2, x + i * 4, y + 8, 3, 1);
         }
     }
+
 }
 
 void UIHandler::createMenuBar(u8g2_t *u8g2, const char *title) {
