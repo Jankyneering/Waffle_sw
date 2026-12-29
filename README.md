@@ -230,6 +230,7 @@ Supported commands (also usable from any serial terminal at 115200 baud):
 | Command | Description |
 |---------|-------------|
 | `PING` | Returns `PONG` |
+| `SPLASH` | Shows the splash screen until a pager button is pressed |
 | `CONFIG_GET` | Returns current config as JSON |
 | `CONFIG_SET {json}` | Writes config to SPIFFS |
 | `RINGTONES_BEGIN` | Starts a staged custom-ringtone upload without changing the active library |

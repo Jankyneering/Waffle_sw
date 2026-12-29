@@ -89,8 +89,9 @@ public:
 
     int backlight(bool state);
     int getBacklightState();
+    bool isSplashActive();
     int blankScreen();
-    int splashScreen();
+    int splashScreen(bool holdUntilButton = false);
     int getRedrawFlag();
     void setRSSI(int rssi);
     void setXTIME(bool xtime);
@@ -188,6 +189,7 @@ private:
     int _wifiRSSI            = -180;
 
     // State machine
+    bool _splashActive = false;
     UIState _state = UI_STATE_IDLE;
     UIState _prevState = UI_STATE_IDLE;
 

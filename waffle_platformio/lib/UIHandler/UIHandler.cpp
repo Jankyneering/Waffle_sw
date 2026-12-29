@@ -158,8 +158,14 @@ int UIHandler::getBacklightState() {
     return _BACKLIGHT_STATE;
 }
 
+bool UIHandler::isSplashActive() {
+    DisplayLock lock(_displayMutex);
+    return _splashActive;
+}
+
 int UIHandler::redraw() {
     DisplayLock lock(_displayMutex);
+    if (_splashActive) return 0;
     drawState();
     return 0;
 }
@@ -171,8 +177,12 @@ int UIHandler::blankScreen() {
     return 0;
 }
 
-int UIHandler::splashScreen() {
+int UIHandler::splashScreen(bool holdUntilButton) {
     DisplayLock lock(_displayMutex);
+    if (holdUntilButton) {
+        _splashActive = true;
+        _redrawFlag = 0;
+    }
     ESP_LOGI(TAG_UI, "Displaying splash screen");
     u8g2_ClearBuffer(&u8g2);
 
@@ -514,6 +524,13 @@ void UIHandler::drawState() {
 }
 
 bool UIHandler::handleButton(UIButton btn) {
+    DisplayLock lock(_displayMutex);
+    if (_splashActive) {
+        if (btn == UI_BTN_NONE) return false;
+        _splashActive = false;
+        _redrawFlag++;
+        return true;
+    }
     bool handled = true;
     switch (_state) {
     case UI_STATE_IDLE:            btnIdle(btn); break;

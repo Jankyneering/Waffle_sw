@@ -420,7 +420,7 @@
                     </div>
                     <div class="screen-controls">
                         <button id="btnCapture">Capture Screen</button>
-                        <button id="btnSplash">✨ Show Splash</button>
+                        <button id="btnSplash" title="Keep the splash on the pager until a pager button is pressed">✨ Show Splash</button>
                         <span style="color:#666;font-size:0.8em;margin-left:8px">⚡ Auto-updates on change (push)</span>
                     </div>
                 </div>
@@ -3109,6 +3109,11 @@
             updateConnBadge(!!port);
         }
 
+        async function resetDeviceAfterFlash(loader) {
+            await loader.after('hard_reset');
+            await sleep(500);
+        }
+
         async function runWithLoader(task) {
             let transport = null;
             let flashPort = null;
@@ -3116,7 +3121,7 @@
             try {
                 updateLog('Loading esptool-js…');
                 const {
-                    ESPLoader, Transport, UsbJtagSerialReset,
+                    ESPLoader, Transport,
                     ESPRESSIF_VID = 0x303a, USB_JTAG_SERIAL_PID = 0x1001
                 } = await loadEsptool();
                 flashPort = port;
@@ -3127,27 +3132,16 @@
                 transport = new Transport(flashPort, true);
                 const info = typeof flashPort.getInfo === 'function' ? flashPort.getInfo() : {};
                 const nativeUsbJtag = info.usbVendorId === ESPRESSIF_VID && info.usbProductId === USB_JTAG_SERIAL_PID;
-                if (nativeUsbJtag && !UsbJtagSerialReset) {
-                    throw new Error('The loaded esptool-js version does not provide the USB-JTAG reset sequence');
-                }
                 const loader = new ESPLoader({
                     transport,
                     baudrate: 115200,
-                    resetConstructors: nativeUsbJtag ? {
-                        hardReset: resetTransport => ({
-                            reset: async () => {
-                                await new UsbJtagSerialReset(resetTransport).reset();
-                                await sleep(250);
-                            }
-                        })
-                    } : {},
                     terminal: {
                         clean: () => { $('updateLog').textContent = ''; },
                         writeLine: data => updateLog(data),
                         write: data => updateLog(data)
                     }
                 });
-                if (nativeUsbJtag) updateLog('Native USB-Serial/JTAG detected; using the USB-JTAG reset sequence.');
+                if (nativeUsbJtag) updateLog('Native USB-Serial/JTAG detected; using esptool-js reset sequences.');
                 const chipName = await loader.main();
                 updateLog(`Detected ${chipName}`);
                 if (!chipName.includes(UPDATE_LAYOUT.chipFamily)) {
@@ -3209,7 +3203,7 @@
                         reportProgress: (fileIndex, written, total) => updateProgress(written, total)
                     });
                     updateLog('Flash write and verification complete. Resetting device…');
-                    await loader.after('hard_reset');
+                    await resetDeviceAfterFlash(loader);
                 });
                 currentVersion = 'Unknown';
                 $('currentVersion').textContent = 'Unknown (reconnect to verify)';
@@ -3258,7 +3252,7 @@
                         reportProgress: (fileIndex, written, total) => updateProgress(written, total)
                     });
                     updateLog('Factory images written and verified. Resetting device…');
-                    await loader.after('hard_reset');
+                    await resetDeviceAfterFlash(loader);
                 });
                 currentVersion = 'Unknown';
                 $('currentVersion').textContent = 'Unknown (reconnect to verify)';

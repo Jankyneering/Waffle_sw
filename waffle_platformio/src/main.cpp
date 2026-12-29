@@ -1523,14 +1523,15 @@ void vUITask(void *pvParameters) {
         }
 
         // --- Display sleep / backlight ---
+        const bool splashActive = uiHandler.isSplashActive();
 #ifndef DISPLAY_ALWAYS_ON
-        if (DISPLAY_SLEEP_TIME > 0 &&
+        if (DISPLAY_SLEEP_TIME > 0 && !splashActive &&
             currentTimeS - UILastAction > (uint32_t)DISPLAY_SLEEP_TIME && !uiHandler.sleepFlag) {
             ESP_LOGI(TAG_MAIN, "UI going to sleep");
             uiHandler.sleep();
         }
 #endif
-        if (currentTimeS - UILastAction > (uint32_t)BACKLIGHT_SLEEP_TIME && uiHandler.getBacklightState()) {
+        if (!splashActive && currentTimeS - UILastAction > (uint32_t)BACKLIGHT_SLEEP_TIME && uiHandler.getBacklightState()) {
             uiHandler.backlight(0);
         }
 
@@ -3754,7 +3755,8 @@ static void serialHandleCommand(const char *cmd) {
     } else if (strncmp(cmd, "SPLASH", 6) == 0) {
         // Redisplay splash screen on demand (no reset needed)
         if (displayReady) {
-            uiHandler.splashScreen();
+            uiHandler.splashScreen(true);
+            displayActivityPending = true;
             serialWrite("OK:Splash shown\n", 15);
             serialWrite("EVT:SCREEN\n", 11); // trigger web tool capture
         } else {
