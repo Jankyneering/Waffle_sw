@@ -999,7 +999,9 @@ static bool setClockFromEpoch(time_t epoch) {
     return true;
 }
 
-void setTime(const char *msg) {
+#define PUSH_XTIME_MAX_AGE_SEC 60
+
+void setTime(const char *msg, bool fromPush = false, time_t messageTimestamp = 0) {
     if (TIME_SOURCE != TIME_SOURCE_RIC) {
         ESP_LOGD(TAG_MAIN, "Ignoring time RIC; WiFi time source selected");
         return;
@@ -1036,6 +1038,18 @@ void setTime(const char *msg) {
     if (t == (time_t)-1) {
         ESP_LOGE(TAG_MAIN, "Invalid XTIME date");
         return;
+    }
+    if (fromPush) {
+        if (!clockValid) {
+            ESP_LOGI(TAG_MAIN, "Ignoring push XTIME until a direct clock update is available");
+            return;
+        }
+        time_t now = time(NULL);
+        bool stale = messageTimestamp > 0 && fabs(difftime(now, messageTimestamp)) > PUSH_XTIME_MAX_AGE_SEC;
+        if (stale || t < now) {
+            ESP_LOGI(TAG_MAIN, "Ignoring stale or backward push XTIME update");
+            return;
+        }
     }
     ESP_LOGI(TAG_RADIO, "Setting time from %s: %s", utc ? "UTC" : "local", asctime(&tm));
     setClockFromEpoch(t);
@@ -1517,7 +1531,7 @@ void vUITask(void *pvParameters) {
 
 // Process an incoming message — shared by radio, WiFi, bridge HTTP and SIM_MSG.
 // Returns true if the address matched a configured RIC.
-static bool processIncomingMessageLocked(int addr, int rssi, const char *incomingMessage, time_t timestamp) {
+static bool processIncomingMessageLocked(int addr, int rssi, const char *incomingMessage, time_t timestamp, bool fromPush) {
     address = addr;
     if (rssi != -1) {
         RSSI = rssi;
@@ -1531,7 +1545,7 @@ static bool processIncomingMessageLocked(int addr, int rssi, const char *incomin
     }
 
     if (address == XTIME_ADDRESS) {
-        setTime(incomingMessage);
+        setTime(incomingMessage, fromPush, timestamp);
     }
 
     for (int i = 0; i < MAX_RICS; i++) {
@@ -1614,9 +1628,9 @@ static bool processIncomingMessageLocked(int addr, int rssi, const char *incomin
     return false; // no matching RIC
 }
 
-static bool processIncomingMessage(int addr, int rssi, const char *incomingMessage, time_t timestamp = 0) {
+static bool processIncomingMessage(int addr, int rssi, const char *incomingMessage, time_t timestamp = 0, bool fromPush = false) {
     MessageStoreLock lock;
-    return processIncomingMessageLocked(addr, rssi, incomingMessage, timestamp);
+    return processIncomingMessageLocked(addr, rssi, incomingMessage, timestamp, fromPush);
 }
 
 // ============================================================
@@ -1964,7 +1978,7 @@ static int processNtfyResponse(char *buffer) {
                 NtfyMessage msg;
                 NtfyParseStatus status = parseNtfyMessage(root, &msg);
                 if (status == NTFY_PARSE_OK && strcmp(msg.id, ntfyLastId) != 0) {
-                    bool matched = processIncomingMessage(msg.ric, -1, msg.text, msg.timestamp);
+                    bool matched = processIncomingMessage(msg.ric, -1, msg.text, msg.timestamp, true);
                     ntfyMessageCount++;
                     processed++;
                     ESP_LOGI(TAG_WIFI, "ntfy RIC %d: %s", msg.ric, matched ? "matched" : "ignored");
@@ -2274,7 +2288,7 @@ static int fetchDapnetMessages() {
                         ESP_LOGI(TAG_WIFI, "DAPNET msg for RIC %d: %.50s", ricAddr, text->valuestring);
                     }
                     // Use -1 as RSSI to indicate DAPNET source (no RF RSSI)
-                    processIncomingMessage(ricAddr, -1, text->valuestring, callTime);
+                    processIncomingMessage(ricAddr, -1, text->valuestring, callTime, true);
                     newCount++;
                     break; // Only process once per RIC match
                 }

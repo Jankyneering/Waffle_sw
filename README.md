@@ -83,6 +83,8 @@ The clock appears only on the main idle screen. RF RSSI bars use UHF radio measu
 
 RIC 200/216 XTIME messages are treated as UTC. RIC 208/224 messages are treated as local wall time and converted to the internal UTC clock using `TIMEZONE_OFFSET_H`; the same fixed offset is used for local display. Daylight saving time is not automatic, so the offset must match the time RIC's local timezone. WiFi mode uses NTP for the UTC clock and applies the offset for display.
 
+Push-delivered XTIME messages from ntfy or DAPNET cannot initialize the clock or move it backward. They are also ignored when their message timestamp is more than 60 seconds old, preventing delayed or cached copies from resetting the seconds to `00`. Direct RF and simulated RF time messages retain the existing update behavior.
+
 **Set time from WebUI** sends the browser's current Unix time once with `SET_TIME <epoch>`, regardless of the selected automatic source. The pager displays that UTC timestamp using its configured offset. This manual update can initialize the clock before the first time RIC arrives, including the initial ntfy timestamp baseline; subsequent automatic updates still follow the selected source.
 
 ### RIC notification priorities, patterns, and melodies
