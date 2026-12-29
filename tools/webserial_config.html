@@ -504,6 +504,12 @@
                             <input type="number" id="xtimeAddress" value="208" min="0" max="2097151" step="1">
                         </div>
                     </div>
+                    <div style="margin-top:8px;">
+                        <label for="timeRicFallback" style="display:flex;gap:6px;align-items:center;">
+                            <input type="checkbox" id="timeRicFallback">
+                            Fall back to the time RIC when WiFi or NTP is unavailable
+                        </label>
+                    </div>
                     <div>
                         <label for="timezoneOffset">UTC offset (hours)</label>
                         <input type="number" id="timezoneOffset" value="0" min="-12" max="14" step="1" style="width:120px;">
@@ -2144,9 +2150,13 @@
 
         function updateTimeSourceHelp() {
             const wifi = Number($('timeSource').value) === 1;
-            $('xtimeAddress').disabled = wifi;
+            const fallback = wifi && $('timeRicFallback').checked;
+            $('timeRicFallback').disabled = !wifi;
+            $('xtimeAddress').disabled = wifi && !fallback;
             $('timeSourceHelp').textContent = wifi
-                ? 'WiFi mode: NTP updates the clock when connected; time RIC messages are ignored. The UTC offset is applied to the displayed local time.'
+                ? (fallback
+                    ? 'WiFi mode: NTP is preferred. When WiFi or NTP is unavailable, direct time RIC updates are allowed; a successful NTP sync suppresses fallback again. Push-delivered stale time updates remain blocked.'
+                    : 'WiFi mode: NTP updates the clock when connected; time RIC messages are ignored. The UTC offset is applied to the displayed local time.')
                 : 'Time RIC mode: only the configured time RIC updates the clock automatically; WiFi NTP is ignored.';
         }
 
@@ -2158,6 +2168,7 @@
             $('callsign').value = config.CALLSIGN || '';
             $('xtimeAddress').value = config.XTIME_ADDRESS || 208;
             $('timeSource').value = config.TIME_SOURCE === 1 ? '1' : '0';
+            $('timeRicFallback').checked = config.TIME_RIC_FALLBACK === true;
             $('frequency').value = config.FREQUENCY ?? 439.98750;
             $('frequencyOffset').value = config.OFFSET ?? 0.00350;
             messageNewestFirst = config.MSG_NEWEST_FIRST !== false;
@@ -3322,6 +3333,7 @@
                     XTIME_ADDRESS: parseInt($('xtimeAddress').value) || 208,
                     TIMEZONE_OFFSET_H: parseInt($('timezoneOffset').value) || 0,
                     TIME_SOURCE: Number($('timeSource').value) === 1 ? 1 : 0,
+                    TIME_RIC_FALLBACK: $('timeRicFallback').checked,
                     MSG_NEWEST_FIRST: messageNewestFirst,
                     DEBUG_VERBOSE: parseInt($('debugVerbose').value, 10),
                     BACKLIGHT_SLEEP_TIME: backlightSleepTime,
@@ -3787,6 +3799,7 @@
         $('btnSetConfig').addEventListener('click', writeConfigToDevice);
         $('btnSetTime').addEventListener('click', setTimeFromWebUI);
         $('timeSource').addEventListener('change', updateTimeSourceHelp);
+        $('timeRicFallback').addEventListener('change', updateTimeSourceHelp);
         $('btnSaveConfig').addEventListener('click', saveConfigToFile);
         $('btnSaveFullBackup').addEventListener('click', saveFullBackup);
         $('btnRestoreConfig').addEventListener('click', restoreConfigFromFile);

@@ -56,6 +56,7 @@ static volatile bool newRSSI    = false;
 static volatile bool gotXTIME   = false;
 static volatile bool displayActivityPending = false;
 static bool clockValid          = false;
+static volatile bool ntpTimeAvailable = false;
 static volatile int RSSI        = -180;
 
 #define NOTIFY_VIBRATE 0x01
@@ -151,6 +152,7 @@ typedef enum {
     TIME_SOURCE_WIFI = 1
 } TimeSource;
 static TimeSource TIME_SOURCE = TIME_SOURCE_RIC;
+static bool TIME_RIC_FALLBACK = false;
 bool MSG_NEWEST_FIRST = true;
 int DEBUG_VERBOSE = RADIO_VERBOSE_RIC;
 int BACKLIGHT_SLEEP_TIME = DEFAULT_BACKLIGHT_SLEEP_TIME;
@@ -524,13 +526,20 @@ static TimeSource sanitizeTimeSource(int source) {
 
 static void parseTimeSourceConfig(cJSON *root) {
     cJSON *source = cJSON_GetObjectItem(root, "TIME_SOURCE");
-    if (source == NULL) return;
-    TimeSource next = cJSON_IsNumber(source) ? sanitizeTimeSource(source->valueint) : TIME_SOURCE_RIC;
-    if (TIME_SOURCE == next) return;
-    TIME_SOURCE = next;
-    clockValid = false;
-    gotXTIME = false;
-    if (displayReady) uiHandler.setXTIME(false);
+    if (source != NULL) {
+        TimeSource next = cJSON_IsNumber(source) ? sanitizeTimeSource(source->valueint) : TIME_SOURCE_RIC;
+        if (TIME_SOURCE != next) {
+            TIME_SOURCE = next;
+            clockValid = false;
+            ntpTimeAvailable = false;
+            gotXTIME = false;
+            if (displayReady) uiHandler.setXTIME(false);
+        }
+    }
+    cJSON *fallback = cJSON_GetObjectItem(root, "TIME_RIC_FALLBACK");
+    if (fallback != NULL && cJSON_IsBool(fallback)) {
+        TIME_RIC_FALLBACK = cJSON_IsTrue(fallback);
+    }
 }
 
 static bool frequencySupported(double mhz) {
@@ -755,6 +764,8 @@ void readConfig() {
     WIFI_CHECK_INTERVAL_MIN = 5;
     TIMEZONE_OFFSET_H = 0;
     TIME_SOURCE = TIME_SOURCE_RIC;
+    TIME_RIC_FALLBACK = false;
+    ntpTimeAvailable = false;
     MSG_NEWEST_FIRST = true;
     DEBUG_VERBOSE = RADIO_VERBOSE_RIC;
     BACKLIGHT_SLEEP_TIME = DEFAULT_BACKLIGHT_SLEEP_TIME;
@@ -999,11 +1010,16 @@ static bool setClockFromEpoch(time_t epoch) {
     return true;
 }
 
+static bool ricTimeUpdateAllowed() {
+    if (TIME_SOURCE == TIME_SOURCE_RIC) return true;
+    return TIME_SOURCE == TIME_SOURCE_WIFI && TIME_RIC_FALLBACK && !ntpTimeAvailable;
+}
+
 #define PUSH_XTIME_MAX_AGE_SEC 60
 
 void setTime(const char *msg, bool fromPush = false, time_t messageTimestamp = 0) {
-    if (TIME_SOURCE != TIME_SOURCE_RIC) {
-        ESP_LOGD(TAG_MAIN, "Ignoring time RIC; WiFi time source selected");
+    if (!ricTimeUpdateAllowed()) {
+        ESP_LOGD(TAG_MAIN, "Ignoring time RIC; selected clock source does not allow it");
         return;
     }
     ESP_LOGI(TAG_MAIN, "Address is XTIME");
@@ -1641,8 +1657,10 @@ static void wifiEventHandler(void *arg, esp_event_base_t eventBase,
                              int32_t eventId, void *eventData) {
     if (eventBase == WIFI_EVENT && eventId == WIFI_EVENT_STA_DISCONNECTED) {
         wifiConnected = false;
+        ntpTimeAvailable = false;
         xEventGroupSetBits(wifiEventGroup, WIFI_FAIL_BIT);
     } else if (eventBase == IP_EVENT && eventId == IP_EVENT_STA_GOT_IP) {
+        ntpTimeAvailable = false;
         wifiConnected = true;
         xEventGroupClearBits(wifiEventGroup, WIFI_FAIL_BIT);
         xEventGroupSetBits(wifiEventGroup, WIFI_CONNECTED_BIT);
@@ -2418,6 +2436,7 @@ static bool syncTimeOverWifi() {
         ESP_LOGD(TAG_WIFI, "NTP sync skipped; time RIC source selected");
         return false;
     }
+    ntpTimeAvailable = false;
     esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG(WIFI_NTP_SERVER);
     esp_err_t err = esp_netif_sntp_init(&config);
     if (err != ESP_OK) {
@@ -2433,17 +2452,23 @@ static bool syncTimeOverWifi() {
     }
 
     time_t now = time(NULL);
+    if (now <= 0) {
+        ESP_LOGW(TAG_WIFI, "NTP sync returned an invalid clock");
+        return false;
+    }
     struct tm timeInfo = {};
     localtime_r(&now, &timeInfo);
     char timeStr[32];
     strftime(timeStr, sizeof(timeStr), "%Y-%m-%d %H:%M:%S", &timeInfo);
     ESP_LOGI(TAG_WIFI, "Time synced over WiFi: %s (UTC%+d)", timeStr, TIMEZONE_OFFSET_H);
+    ntpTimeAvailable = true;
     markClockUpdated();
     return true;
 }
 
 static void disconnectWiFi() {
     wifiConnected = false;
+    ntpTimeAvailable = false;
     ntfyPowerSaveAttempted = false;
     if (!NTFY_ENABLED) {
         esp_wifi_set_ps(WIFI_PS_NONE);
@@ -2538,7 +2563,7 @@ void vWifiTask(void *pvParameters) {
         }
 
         if (NTFY_ENABLED && wifiConnected) {
-            if (TIME_SOURCE == TIME_SOURCE_WIFI && !clockValid) {
+            if (TIME_SOURCE == TIME_SOURCE_WIFI && !ntpTimeAvailable) {
                 syncTimeOverWifi();
             }
             configureNtfyPowerSave();
@@ -2747,6 +2772,7 @@ static bool saveConfig() {
     cJSON_AddNumberToObject(root, "XTIME_ADDRESS", XTIME_ADDRESS);
     cJSON_AddNumberToObject(root, "TIMEZONE_OFFSET_H", TIMEZONE_OFFSET_H);
     cJSON_AddNumberToObject(root, "TIME_SOURCE", TIME_SOURCE);
+    cJSON_AddBoolToObject(root, "TIME_RIC_FALLBACK", TIME_RIC_FALLBACK);
     cJSON_AddBoolToObject(root, "MSG_NEWEST_FIRST", MSG_NEWEST_FIRST);
     cJSON_AddNumberToObject(root, "DEBUG_VERBOSE", DEBUG_VERBOSE);
     cJSON_AddNumberToObject(root, "BACKLIGHT_SLEEP_TIME", BACKLIGHT_SLEEP_TIME);
@@ -2830,6 +2856,7 @@ static void serialSendConfig() {
     cJSON_AddNumberToObject(root, "XTIME_ADDRESS", XTIME_ADDRESS);
     cJSON_AddNumberToObject(root, "TIMEZONE_OFFSET_H", TIMEZONE_OFFSET_H);
     cJSON_AddNumberToObject(root, "TIME_SOURCE", TIME_SOURCE);
+    cJSON_AddBoolToObject(root, "TIME_RIC_FALLBACK", TIME_RIC_FALLBACK);
     cJSON_AddBoolToObject(root, "MSG_NEWEST_FIRST", MSG_NEWEST_FIRST);
     cJSON_AddNumberToObject(root, "DEBUG_VERBOSE", DEBUG_VERBOSE);
     cJSON_AddNumberToObject(root, "BACKLIGHT_SLEEP_TIME", BACKLIGHT_SLEEP_TIME);
