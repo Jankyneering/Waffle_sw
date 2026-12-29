@@ -91,11 +91,13 @@ Push-delivered XTIME messages from ntfy or DAPNET cannot initialize the clock or
 
 Each RIC has a priority from 0 to 5 (5 is highest), a ringtone pattern, and a vibration pattern. A strictly higher-priority notification replaces the current popup or mark-read screen immediately; equal and lower-priority notifications remain pending. The replaced notification is requeued with its original order, and pending notifications retain FIFO order when no popup is active.
 
-Ringtone and vibration patterns 0–4 select single, double, triple, long, and urgent GPIO rhythms. They apply when the corresponding Notify, Buzz, or Vib option is enabled. The WebUI **Settings → Notifications** collapsible section shows only RIC slots with **On** enabled and labels them `Slot X - <RIC> - <COMMENT>` when a comment is present. Use **Settings → Actions → Write to Device** to save the edited notification settings.
+Ringtone patterns 0–4 select single, double, triple, long, and urgent fixed-frequency PWM rhythms at 2000 Hz. Vibration patterns 0–4 retain their GPIO rhythms. They apply when the corresponding Notify, Buzz, or Vib option is enabled. The WebUI **Settings → Notifications** collapsible section shows only RIC slots with **On** enabled and labels them `Slot X - <RIC> - <COMMENT>` when a comment is present. Use **Settings → Actions → Write to Device** to save the edited notification settings.
 
-Ringtone pattern 5 selects a custom melody. The notes editor accepts tokens such as `C4:200`, `F#4:150`, `Bb3:300`, and `R:100` (rest), with at most 64 notes/rests, durations of 20–2000 ms, and 5000 ms total. Standard MIDI format 0/1 files with PPQN timing can be imported; tempo changes and multiple tracks are supported, and chords are flattened into a monophonic sequence. Larger imports are truncated to fit the entry and duration limits, with a warning showing the original and retained counts. Custom melodies use LEDC PWM and require a passive piezo buzzer on the BUZZER pin. Preset patterns retain the original GPIO on/off behavior. Browser previews use Web Audio, and vibration previews use the browser vibration API when available.
+Ringtone pattern 5 plays three rising frequency sweeps from 500 to 2500 Hz. Every buzzer pattern uses LEDC PWM and requires a passive piezo buzzer on the BUZZER pin; the buzzer is not driven as a simple GPIO on/off output. Browser previews use Web Audio, and vibration previews use the browser vibration API when available.
 
-Each custom melody has an optional name of up to 31 characters, shown in the WebUI ringtone selector. A completed **Write to Device** saves the name and notes in `/spiffs/config.json`, so they survive a power cycle; power loss during an unfinished upload can still lose the latest changes. Both config-only and full-device backups include the custom notes and names, and restoring either backup writes them back to the pager. Older configurations without a name use an empty name.
+Ringtone patterns 6–15 select ten shared custom melodies. Each slot has an optional name of up to 31 UTF-8 bytes and is blank and silent by default. The notes editor accepts tokens such as `C4:200`, `F#4:150`, `Bb3:300`, and `R:100` (rest), with at most 64 notes/rests, durations of 20–2000 ms, and 5000 ms total. Standard MIDI format 0/1 files with PPQN timing can be imported into the selected custom slot; tempo changes and multiple tracks are supported, and chords are flattened into a monophonic sequence. Larger imports are truncated to fit the entry and duration limits, with a warning showing the original and retained counts.
+
+Custom names and melodies are stored separately from RIC settings in `/spiffs/ringtones.json`. A completed **Write to Device** stages all ten slots, commits the dedicated file with temporary/backup rotation, and reads the library back for verification when custom data is present. Both config-only and full-device backups include the `CUSTOM_RINGTONES` array, and restoring either backup writes it back to the pager. When an older backup with per-RIC `rt: 5`, `rn`, and `notes` is loaded, the WebUI migrates up to ten melodies into available custom slots; larger legacy libraries are rejected rather than silently reassigned.
 
 ## Hardware
 
@@ -105,7 +107,7 @@ Each custom melody has an optional name of up to 31 characters, shown in the Web
 | Radio | SX1278 **or** SX1262 (selected via build flag) |
 | Display | SSD1306 (I2C) or ST7567 (SPI), 128x64 |
 | Input | 3 buttons (UP, OK, DOWN) with interrupt + debounce |
-| Storage | SPIFFS for config.json and messages.csv |
+| Storage | SPIFFS for config.json, ringtones.json, and messages.csv |
 
 ### Pin mapping (TTGO LoRa32 V1)
 
@@ -213,7 +215,7 @@ python -m esptool --chip esp32s3 --port "$PORT" erase_region 0x210000 0xF0000
 pio run -e "$ENV" --upload-port "$PORT" -t uploadfs
 ```
 
-`uploadfs` replaces the files in `waffle_platformio/data`, including `config.json` and stored messages. Edit that directory first or rewrite your custom configuration through Web UI afterward.
+`uploadfs` replaces the files in `waffle_platformio/data`, including `config.json`, `ringtones.json`, and stored messages. Edit that directory first or rewrite your custom configuration through Web UI afterward.
 
 ### WebSerial Configuration Tool
 
@@ -230,6 +232,9 @@ Supported commands (also usable from any serial terminal at 115200 baud):
 | `PING` | Returns `PONG` |
 | `CONFIG_GET` | Returns current config as JSON |
 | `CONFIG_SET {json}` | Writes config to SPIFFS |
+| `RINGTONES_BEGIN` | Starts a staged custom-ringtone upload without changing the active library |
+| `RINGTONE_SET <6-15> {json}` | Stages one named melody in the upload buffer |
+| `RINGTONES_END` | Commits the dedicated ringtone store and activates the uploaded library |
 | `MSG_GET` | Dumps stored messages |
 | `MSG_CLEAR` | Clears message storage |
 | `MSG_RESTORE_BEGIN` | Starts a transactional message restore |
@@ -275,7 +280,7 @@ A full backup has this shape:
 }
 ```
 
-The complete `config` object is included; the example above abbreviates it. This includes every RIC's custom ringtone name (`rn`) and melody (`notes`). Message text, including multiline breaks, RIC, RSSI, Unix timestamp, and read/unread state are preserved. Canonical version-3 rows and current object-format `ADDRESSES` entries are accepted; existing version-2 message rows are imported and normalized during restore. A backup can contain at most 64 messages, and each message can contain at most 255 UTF-8 bytes.
+The complete `config` object is included; the example above abbreviates it. RIC entries contain their selected `rt` value, while the top-level `CUSTOM_RINGTONES` array contains all ten custom names and melodies from the dedicated store. Message text, including multiline breaks, RIC, RSSI, Unix timestamp, and read/unread state are preserved. Canonical version-3 rows and current object-format `ADDRESSES` entries are accepted; existing version-2 message rows are imported and normalized during restore. A backup can contain at most 64 messages, and each message can contain at most 255 UTF-8 bytes.
 
 Message restore writes a temporary file and commits it with a recoverable backup rotation. A malformed row, serial error, or interrupted transfer does not intentionally replace the existing messages. Startup recovers the old or newly committed file if power is lost during the commit. Configuration is written first, so if a later message command fails, the configuration may already have changed; reconnect and inspect the pager before retrying. Full message restore requires firmware with the `MSG_RESTORE` commands. Older firmware can still restore config-only backups.
 
@@ -313,7 +318,7 @@ The provided server downloads manifests and firmware automatically. **Emergency 
 
 #### Factory recovery or a virgin ESP32
 
-Factory recovery erases the **entire 4MB flash**, then writes the bootloader, partition table, initial otadata, application, and default SPIFFS image. It permanently removes all configuration, messages, and NVS data. The default SPIFFS image is built from `waffle_platformio/data` and contains the current config schema, empty RIC and WiFi slots, disabled wireless features, and no stored messages.
+Factory recovery erases the **entire 4MB flash**, then writes the bootloader, partition table, initial otadata, application, and default SPIFFS image. It permanently removes all configuration, messages, custom ringtones, and NVS data. The default SPIFFS image is built from `waffle_platformio/data` and contains the current config schema, empty RIC and WiFi slots, ten blank custom ringtones, disabled wireless features, and no stored messages.
 
 1. Click **Firmware Update / Recovery** in the Connection card. This works without a bootable device or an existing serial firmware connection.
 2. Select a release with factory images and load its manifest automatically.
@@ -328,7 +333,7 @@ Open **Firmware Update / Recovery**, click **Erase Entire Flash**, and type `ERA
 
 ### config.json
 
-In the `waffle_platformio/data` folder, there's a `config.json` file that you can use to configure the device.
+In the `waffle_platformio/data` folder, there's a `config.json` file that you can use to configure the device. Custom melodies are stored separately in `ringtones.json`; they are included in `CONFIG_GET` responses and backups as `CUSTOM_RINGTONES`, but are not duplicated in `config.json`.
 
 ```json
 {
@@ -354,8 +359,8 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
     "SPIFFS": true
   },
   "ADDRESSES": [
-    {"a": 100, "en": 1, "no": 1, "vi": 0, "bu": 1, "fl": 1, "pr": 5, "rt": 5, "vb": 4, "rn": "Emergency chime", "notes": [{"n": 72, "d": 150}, {"n": 76, "d": 150}, {"n": 79, "d": 300}], "c": "Emergency"},
-    {"a": -1, "en": 0, "no": 0, "vi": 0, "bu": 0, "fl": 0, "pr": 0, "rt": 0, "vb": 0, "rn": "", "notes": [], "c": ""}
+    {"a": 100, "en": 1, "no": 1, "vi": 0, "bu": 1, "fl": 1, "pr": 5, "rt": 6, "vb": 4, "c": "Emergency"},
+    {"a": -1, "en": 0, "no": 0, "vi": 0, "bu": 0, "fl": 0, "pr": 0, "rt": 0, "vb": 0, "c": ""}
   ],
   "WIFI_ENABLED": false,
   "WIFI_CHECK_INTERVAL_MIN": 5,
@@ -391,11 +396,15 @@ In the `waffle_platformio/data` folder, there's a `config.json` file that you ca
   - `no` : `1` enables the master notification switch
   - `vi`, `bu`, `fl` : `1` enables vibration, buzzer, and screen-flash notifications respectively
   - `pr` : Notification priority from 0 to 5; higher values preempt a displayed popup, default 0
-  - `rt` : Ringtone pattern ID from 0 to 5; 0–4 are GPIO presets and 5 selects the custom `notes` melody, default 0
+  - `rt` : Ringtone ID from 0 to 15; 0–4 are fixed-frequency PWM presets, 5 is the triple sweep, and 6–15 select shared custom melodies, default 0
   - `vb` : Vibration pattern ID from 0 to 4, default 0
-  - `rn` : Optional custom ringtone name (max 31 chars), shown in the WebUI and included in backups; defaults to an empty string when absent
-  - `notes` : Optional custom melody array of `{"n": MIDI note or -1 for rest, "d": duration ms}` objects; maximum 64 entries and 5000 ms total; included with `rn` in config-only and full backups
   - `c` : Optional description string (max 31 chars), shown in the web UI message feed and Notifications slot label
+
+### ringtones.json
+
+The dedicated `/spiffs/ringtones.json` store contains a `CUSTOM_RINGTONES` array with exactly ten entries, corresponding to ringtone IDs 6–15. Every entry has a `name` string of at most 31 UTF-8 bytes and a `notes` array. Each note is `{"n": MIDI note or -1 for rest, "d": duration ms}`; a melody can contain at most 64 entries and 5000 ms total. Missing files or entries default to blank, silent slots.
+
+`CONFIG_GET` and config-only/full backups include the same top-level `CUSTOM_RINGTONES` array for portability. The WebUI writes the library with `RINGTONES_BEGIN`, one `RINGTONE_SET <6-15> {json}` command per slot, and `RINGTONES_END`. The firmware stages the upload, writes a temporary file with backup rotation, and activates the new library only after the dedicated store is saved.
 
 ### ntfy notifications
 

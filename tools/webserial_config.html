@@ -651,7 +651,17 @@
                                 <option value="2">2 — Triple beep</option>
                                 <option value="3">3 — Long beep</option>
                                 <option value="4">4 — Urgent rhythm</option>
-                                <option id="notificationRingtoneCustomOption" value="5">5 — Custom notes / MIDI</option>
+                                <option value="5">5 — Triple frequency sweep</option>
+                                <option value="6">6 — Custom 1 (blank)</option>
+                                <option value="7">7 — Custom 2 (blank)</option>
+                                <option value="8">8 — Custom 3 (blank)</option>
+                                <option value="9">9 — Custom 4 (blank)</option>
+                                <option value="10">10 — Custom 5 (blank)</option>
+                                <option value="11">11 — Custom 6 (blank)</option>
+                                <option value="12">12 — Custom 7 (blank)</option>
+                                <option value="13">13 — Custom 8 (blank)</option>
+                                <option value="14">14 — Custom 9 (blank)</option>
+                                <option value="15">15 — Custom 10 (blank)</option>
                             </select>
                         </div>
                         <div>
@@ -665,8 +675,22 @@
                             </select>
                         </div>
                     </div>
-                    <div id="notificationMelodyEditor" style="display:none;margin-top:12px;">
-                        <label for="notificationRingtoneName">Custom ringtone name (optional)</label>
+                    <div id="notificationMelodyEditor" style="margin-top:12px;">
+                        <h3>Custom ringtone library (shared by all RICs)</h3>
+                        <label for="customRingtoneSlot">Custom ringtone slot</label>
+                        <select id="customRingtoneSlot">
+                            <option value="6">6 — Custom 1 (blank)</option>
+                            <option value="7">7 — Custom 2 (blank)</option>
+                            <option value="8">8 — Custom 3 (blank)</option>
+                            <option value="9">9 — Custom 4 (blank)</option>
+                            <option value="10">10 — Custom 5 (blank)</option>
+                            <option value="11">11 — Custom 6 (blank)</option>
+                            <option value="12">12 — Custom 7 (blank)</option>
+                            <option value="13">13 — Custom 8 (blank)</option>
+                            <option value="14">14 — Custom 9 (blank)</option>
+                            <option value="15">15 — Custom 10 (blank)</option>
+                        </select>
+                        <label for="notificationRingtoneName">Custom ringtone name (optional, 31 UTF-8 bytes max)</label>
                         <input type="text" id="notificationRingtoneName" maxlength="31" placeholder="e.g. Morning chime" autocomplete="off">
                         <label for="notificationNotes">Notes (name:milliseconds, or R for a rest)</label>
                         <textarea id="notificationNotes" rows="3" style="width:100%;box-sizing:border-box;" placeholder="C4:200 E4:200 G4:400 R:100"></textarea>
@@ -677,7 +701,7 @@
                             <input type="file" id="notificationMidiFile" accept=".mid,.midi,audio/midi,audio/x-midi">
                             <button id="btnImportMidi" type="button">Import MIDI</button>
                             <button id="btnPreviewNotes" type="button">Preview notes</button>
-                            <button id="btnClearNotes" type="button">Clear notes</button>
+                            <button id="btnClearNotes" type="button">Clear ringtone</button>
                         </div>
                         <div id="notificationNotesStatus" style="color:#888;font-size:0.8em;margin-top:6px;"></div>
                     </div>
@@ -687,9 +711,9 @@
                         <span id="notificationPreviewStatus" style="color:#888;font-size:0.8em;"></span>
                     </div>
                     <label style="display:block;margin-top:10px;font-size:0.8em;color:#666;">
-                        Patterns use the pager's GPIO beep and vibration outputs and apply when Notify is enabled for the RIC.
-                        Click Write to Device in Actions below to save changes. Browser previews use Web Audio and, when available, the browser vibration API.
-                        Custom melodies use PWM and require a passive piezo buzzer on the BUZZER pin; preset patterns retain the original GPIO on/off behavior.
+                        Notification patterns apply when Notify is enabled for the RIC. Click Write to Device in Actions below to save changes.
+                        Every ringtone is frequency-driven through PWM and requires a passive piezo buzzer on the BUZZER pin: presets 0–4 use fixed-frequency rhythms, preset 5 plays three rising frequency sweeps, and slots 6–15 play shared custom melodies stored separately from the RIC configuration. Blank custom slots are silent.
+                        Vibration patterns still use the vibrator GPIO output. Browser previews use Web Audio and, when available, the browser vibration API.
                         MIDI import converts a monophonic melody to the same bounded notes format; chords are flattened in time order.
                     </label>
                 </details>
@@ -1315,8 +1339,6 @@
                         <input type="hidden" id="addr_${i}_pr" value="0">
                         <input type="hidden" id="addr_${i}_rt" value="0">
                         <input type="hidden" id="addr_${i}_vb" value="0">
-                        <input type="hidden" id="addr_${i}_rn" value="">
-                        <input type="hidden" id="addr_${i}_notes" value="[]">
                     </td>
                 `;
                 tbody.appendChild(tr);
@@ -1358,21 +1380,36 @@
             return Number.isFinite(parsed) ? Math.min(maximum, Math.max(0, parsed)) : 0;
         }
 
-        const RIC_RINGTONE_NAME_MAX = 32;
+        const CUSTOM_RINGTONE_NAME_MAX = 32;
 
         function normalizeRingtoneName(value) {
-            return (typeof value === 'string' ? value : '').slice(0, RIC_RINGTONE_NAME_MAX - 1);
+            const text = typeof value === 'string' ? value : '';
+            const encoder = new TextEncoder();
+            if (encoder.encode(text).length <= CUSTOM_RINGTONE_NAME_MAX - 1) return text;
+            let normalized = '';
+            let bytes = 0;
+            for (const character of text) {
+                const size = encoder.encode(character).length;
+                if (bytes + size > CUSTOM_RINGTONE_NAME_MAX - 1) break;
+                normalized += character;
+                bytes += size;
+            }
+            return normalized;
         }
 
         const NOTIFICATION_MELODY_MAX_NOTES = 64;
         const NOTIFICATION_MELODY_MAX_DURATION_MS = 5000;
         const NOTIFICATION_NOTE_MIN_MS = 20;
         const NOTIFICATION_NOTE_MAX_MS = 2000;
-        const NOTIFICATION_CUSTOM_RINGTONE = 5;
+        const NOTIFICATION_RINGTONE_MAX = 15;
+        const NOTIFICATION_SWEEP_RINGTONE = 5;
+        const CUSTOM_RINGTONE_FIRST = 6;
+        const CUSTOM_RINGTONE_COUNT = 10;
         const NOTIFICATION_NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
         const NOTIFICATION_NOTE_SEMITONES = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
         let notificationAudioContext = null;
         let notificationNotesError = '';
+        let customRingtones = Array.from({ length: CUSTOM_RINGTONE_COUNT }, () => ({ name: '', notes: [] }));
 
         function normalizeNotificationMelody(notes, truncate = false, metadata = null) {
             if (notes === undefined || notes === null || notes === '') {
@@ -1418,13 +1455,68 @@
             return normalized;
         }
 
-        function readNotificationMelody(slot) {
-            const input = $(`addr_${slot}_notes`);
-            try {
-                return normalizeNotificationMelody(JSON.parse(input ? input.value || '[]' : '[]'));
-            } catch (error) {
-                throw new Error(`RIC slot ${slot} notes: ${error.message}`);
+        function blankCustomRingtoneLibrary() {
+            return Array.from({ length: CUSTOM_RINGTONE_COUNT }, () => ({ name: '', notes: [] }));
+        }
+
+        function normalizeCustomRingtoneLibrary(value) {
+            if (value === undefined || value === null) return blankCustomRingtoneLibrary();
+            if (!Array.isArray(value) || value.length !== CUSTOM_RINGTONE_COUNT) {
+                throw new Error(`CUSTOM_RINGTONES must contain exactly ${CUSTOM_RINGTONE_COUNT} entries`);
             }
+            return value.map((entry, index) => {
+                if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+                    throw new Error(`Custom ringtone ${index + CUSTOM_RINGTONE_FIRST} must be an object`);
+                }
+                if (entry.name !== undefined && typeof entry.name !== 'string') {
+                    throw new Error(`Custom ringtone ${index + CUSTOM_RINGTONE_FIRST} name must be a string`);
+                }
+                return {
+                    name: normalizeRingtoneName(entry.name !== undefined ? entry.name : entry.rn),
+                    notes: normalizeNotificationMelody(entry.notes)
+                };
+            });
+        }
+
+        function migrateLegacyRingtoneConfig(config) {
+            const library = normalizeCustomRingtoneLibrary(config.CUSTOM_RINGTONES);
+            if (!Array.isArray(config.ADDRESSES)) {
+                return { addresses: config.ADDRESSES, customRingtones: library };
+            }
+            let nextCustom = 0;
+            const addresses = config.ADDRESSES.map(entry => {
+                if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+                const migrated = { ...entry };
+                const notes = normalizeNotificationMelody(migrated.notes);
+                const name = normalizeRingtoneName(migrated.rn);
+                if (config.CUSTOM_RINGTONES === undefined &&
+                    notificationSetting(migrated.rt, NOTIFICATION_RINGTONE_MAX) === NOTIFICATION_SWEEP_RINGTONE &&
+                    (notes.length > 0 || name)) {
+                    if (nextCustom >= CUSTOM_RINGTONE_COUNT) {
+                        throw new Error(`Cannot migrate more than ${CUSTOM_RINGTONE_COUNT} legacy custom ringtones into slots 6–15`);
+                    }
+                    library[nextCustom] = { name, notes };
+                    migrated.rt = CUSTOM_RINGTONE_FIRST + nextCustom;
+                    nextCustom++;
+                }
+                delete migrated.rn;
+                delete migrated.notes;
+                return migrated;
+            });
+            return { addresses, customRingtones: library };
+        }
+
+        function customRingtoneIndex() {
+            const ringtone = Number.parseInt($('customRingtoneSlot').value, 10);
+            return Number.isInteger(ringtone) && ringtone >= CUSTOM_RINGTONE_FIRST &&
+                   ringtone <= NOTIFICATION_RINGTONE_MAX ? ringtone - CUSTOM_RINGTONE_FIRST : -1;
+        }
+
+        function getCustomRingtonesFromEditor() {
+            return customRingtones.map(entry => ({
+                name: normalizeRingtoneName(entry.name),
+                notes: normalizeNotificationMelody(entry.notes).map(note => ({ n: note.n, d: note.d }))
+            }));
         }
 
         function notificationNoteName(note) {
@@ -1469,10 +1561,8 @@
                     bu: $(`addr_${i}_bu`).checked ? 1 : 0,
                     fl: $(`addr_${i}_fl`).checked ? 1 : 0,
                     pr: notificationSetting($(`addr_${i}_pr`).value, 5),
-                    rt: notificationSetting($(`addr_${i}_rt`).value, NOTIFICATION_CUSTOM_RINGTONE),
+                    rt: notificationSetting($(`addr_${i}_rt`).value, NOTIFICATION_RINGTONE_MAX),
                     vb: notificationSetting($(`addr_${i}_vb`).value, 4),
-                    rn: normalizeRingtoneName($(`addr_${i}_rn`).value),
-                    notes: readNotificationMelody(i),
                     c: $(`addr_${i}_c`).value || ''
                 });
             }
@@ -1486,7 +1576,6 @@
                     if (typeof entry !== 'object' || Array.isArray(entry)) {
                         throw new Error(`ADDRESSES slot ${i} must use the current object format`);
                     }
-                    const notes = normalizeNotificationMelody(entry.notes);
                     $(`addr_${i}_a`).value = entry.a !== undefined ? entry.a : -1;
                     $(`addr_${i}_en`).checked = !!entry.en;
                     $(`addr_${i}_no`).checked = !!entry.no;
@@ -1494,10 +1583,8 @@
                     $(`addr_${i}_bu`).checked = !!entry.bu;
                     $(`addr_${i}_fl`).checked = !!entry.fl;
                     $(`addr_${i}_pr`).value = notificationSetting(entry.pr, 5);
-                    $(`addr_${i}_rt`).value = notificationSetting(entry.rt, NOTIFICATION_CUSTOM_RINGTONE);
+                    $(`addr_${i}_rt`).value = notificationSetting(entry.rt, NOTIFICATION_RINGTONE_MAX);
                     $(`addr_${i}_vb`).value = notificationSetting(entry.vb, 4);
-                    $(`addr_${i}_rn`).value = normalizeRingtoneName(entry.rn);
-                    $(`addr_${i}_notes`).value = JSON.stringify(notes);
                     $(`addr_${i}_c`).value = entry.c || '';
                 } else {
                     $(`addr_${i}_a`).value = -1;
@@ -1509,8 +1596,6 @@
                     $(`addr_${i}_pr`).value = 0;
                     $(`addr_${i}_rt`).value = 0;
                     $(`addr_${i}_vb`).value = 0;
-                    $(`addr_${i}_rn`).value = '';
-                    $(`addr_${i}_notes`).value = '[]';
                     $(`addr_${i}_c`).value = '';
                 }
             }
@@ -1540,9 +1625,27 @@
             return Number.isInteger(slot) && slot >= 0 && slot < MAX_RICS ? slot : -1;
         }
 
-        function updateNotificationRingtoneOption(slot = notificationSlot()) {
-            const name = slot >= 0 ? normalizeRingtoneName($(`addr_${slot}_rn`).value) : '';
-            $('notificationRingtoneCustomOption').textContent = `5 — ${name || 'Custom notes / MIDI'}`;
+        function ringtoneLabel(ringtone) {
+            const presets = ['Single beep', 'Double beep', 'Triple beep', 'Long beep', 'Urgent rhythm'];
+            if (ringtone >= 0 && ringtone <= 4) return `${ringtone} — ${presets[ringtone]}`;
+            if (ringtone === NOTIFICATION_SWEEP_RINGTONE) return '5 — Triple frequency sweep';
+            const entry = customRingtones[ringtone - CUSTOM_RINGTONE_FIRST] || { name: '', notes: [] };
+            const fallback = `Custom ${ringtone - CUSTOM_RINGTONE_FIRST + 1}${entry.notes.length ? '' : ' (blank)'}`;
+            return `${ringtone} — ${entry.name || fallback}`;
+        }
+
+        function refreshRingtoneOptions() {
+            for (const id of ['notificationRingtone', 'customRingtoneSlot']) {
+                const select = $(id);
+                if (!select) continue;
+                const options = Array.from(select.options || select.children || []);
+                for (const option of options) {
+                    const ringtone = Number(option.value);
+                    if (ringtone >= CUSTOM_RINGTONE_FIRST && ringtone <= NOTIFICATION_RINGTONE_MAX) {
+                        option.textContent = ringtoneLabel(ringtone);
+                    }
+                }
+            }
         }
 
         function notificationRicLabel(slot) {
@@ -1558,11 +1661,12 @@
         }
 
         function setNotificationEditorEnabled(enabled) {
-            const ids = ['notificationRic', 'notificationPriority', 'notificationRingtone',
-                         'notificationRingtoneName', 'notificationVibration', 'notificationNotes', 'notificationMidiFile',
-                         'btnImportMidi', 'btnPreviewNotes', 'btnClearNotes',
-                         'btnPreviewRingtone', 'btnPreviewVibration'];
-            for (const id of ids) $(id).disabled = !enabled;
+            const ricIds = ['notificationRic', 'notificationPriority', 'notificationRingtone',
+                            'notificationVibration', 'btnPreviewRingtone', 'btnPreviewVibration'];
+            for (const id of ricIds) $(id).disabled = !enabled;
+            const customIds = ['customRingtoneSlot', 'notificationRingtoneName', 'notificationNotes',
+                               'notificationMidiFile', 'btnImportMidi', 'btnPreviewNotes', 'btnClearNotes'];
+            for (const id of customIds) $(id).disabled = false;
         }
 
         function setNotificationNotesStatus(message, error = false, warning = false) {
@@ -1571,38 +1675,40 @@
             status.style.color = error ? '#ff8080' : warning ? '#ffb020' : '#888';
         }
 
+        function refreshCustomRingtoneEditor() {
+            const index = customRingtoneIndex();
+            if (index < 0) return;
+            const entry = customRingtones[index];
+            $('notificationRingtoneName').value = entry.name;
+            $('notificationNotes').value = formatNotificationNotes(entry.notes);
+            notificationNotesError = '';
+            setNotificationNotesStatus(entry.notes.length
+                ? `${entry.notes.length} notes/rests loaded in ringtone ${index + CUSTOM_RINGTONE_FIRST}`
+                : `Ringtone ${index + CUSTOM_RINGTONE_FIRST} is blank`);
+            refreshRingtoneOptions();
+        }
+
+        function setCustomRingtonesToEditor(value) {
+            customRingtones = normalizeCustomRingtoneLibrary(value);
+            refreshRingtoneOptions();
+            refreshCustomRingtoneEditor();
+        }
+
         function refreshNotificationEditor() {
             const slot = notificationSlot();
             const enabled = slot >= 0;
             setNotificationEditorEnabled(enabled);
-            notificationNotesError = '';
             updateNotificationRicLabel(slot);
-            updateNotificationRingtoneOption(slot);
+            refreshRingtoneOptions();
             if (!enabled) {
                 $('notificationPriority').value = 0;
                 $('notificationRingtone').value = '0';
-                $('notificationRingtoneName').value = '';
                 $('notificationVibration').value = '0';
-                $('notificationNotes').value = '';
-                $('notificationMelodyEditor').style.display = 'none';
-                setNotificationNotesStatus('');
                 return;
             }
-            const ringtone = notificationSetting($(`addr_${slot}_rt`).value, NOTIFICATION_CUSTOM_RINGTONE);
             $('notificationPriority').value = notificationSetting($(`addr_${slot}_pr`).value, 5);
-            $('notificationRingtone').value = String(ringtone);
-            $('notificationRingtoneName').value = normalizeRingtoneName($(`addr_${slot}_rn`).value);
+            $('notificationRingtone').value = String(notificationSetting($(`addr_${slot}_rt`).value, NOTIFICATION_RINGTONE_MAX));
             $('notificationVibration').value = String(notificationSetting($(`addr_${slot}_vb`).value, 4));
-            $('notificationMelodyEditor').style.display = ringtone === NOTIFICATION_CUSTOM_RINGTONE ? 'block' : 'none';
-            try {
-                const notes = readNotificationMelody(slot);
-                $('notificationNotes').value = formatNotificationNotes(notes);
-                setNotificationNotesStatus(notes.length ? `${notes.length} notes/rests loaded` : 'No custom notes stored');
-            } catch (error) {
-                $('notificationNotes').value = '';
-                notificationNotesError = error.message;
-                setNotificationNotesStatus(error.message, true);
-            }
         }
 
         function refreshNotificationSlotList() {
@@ -1638,29 +1744,31 @@
         function storeNotificationEditor() {
             const slot = notificationSlot();
             if (slot < 0) return;
-            const ringtone = notificationSetting($('notificationRingtone').value, NOTIFICATION_CUSTOM_RINGTONE);
             $(`addr_${slot}_pr`).value = notificationSetting($('notificationPriority').value, 5);
-            $(`addr_${slot}_rt`).value = ringtone;
+            $(`addr_${slot}_rt`).value = notificationSetting($('notificationRingtone').value, NOTIFICATION_RINGTONE_MAX);
             $(`addr_${slot}_vb`).value = notificationSetting($('notificationVibration').value, 4);
-            $(`addr_${slot}_rn`).value = normalizeRingtoneName($('notificationRingtoneName').value);
-            updateNotificationRingtoneOption(slot);
-            $('notificationMelodyEditor').style.display = ringtone === NOTIFICATION_CUSTOM_RINGTONE ? 'block' : 'none';
-            if (ringtone === NOTIFICATION_CUSTOM_RINGTONE) {
-                try {
-                    const notes = parseNotificationNotesText($('notificationNotes').value);
-                    if (notes.length === 0) throw new Error('Add at least one note or rest for the custom ringtone');
-                    $(`addr_${slot}_notes`).value = JSON.stringify(notes);
-                    notificationNotesError = '';
-                    setNotificationNotesStatus(`${notes.length} notes/rests ready to write`);
-                } catch (error) {
-                    notificationNotesError = `Slot ${slot}: ${error.message}`;
-                    setNotificationNotesStatus(error.message, true);
-                }
-            } else {
-                notificationNotesError = '';
-                setNotificationNotesStatus('');
-            }
             updateNotificationRicLabel(slot);
+        }
+
+        function storeCustomRingtoneEditor() {
+            const index = customRingtoneIndex();
+            if (index < 0) return;
+            const ringtone = index + CUSTOM_RINGTONE_FIRST;
+            try {
+                const notes = parseNotificationNotesText($('notificationNotes').value);
+                customRingtones[index] = {
+                    name: normalizeRingtoneName($('notificationRingtoneName').value),
+                    notes
+                };
+                notificationNotesError = '';
+                setNotificationNotesStatus(notes.length
+                    ? `${notes.length} notes/rests ready to write to ringtone ${ringtone}`
+                    : `Ringtone ${ringtone} is blank`);
+            } catch (error) {
+                notificationNotesError = `Ringtone ${ringtone}: ${error.message}`;
+                setNotificationNotesStatus(error.message, true);
+            }
+            refreshRingtoneOptions();
         }
 
         async function notificationAudio() {
@@ -1703,19 +1811,50 @@
             }
         }
 
-        async function previewNotificationPattern(ringtone) {
-            if (ringtone && notificationSetting($('notificationRingtone').value, NOTIFICATION_CUSTOM_RINGTONE) === NOTIFICATION_CUSTOM_RINGTONE) {
-                try {
-                    await previewNotificationMelody(parseNotificationNotesText($('notificationNotes').value));
-                } catch (error) {
-                    $('notificationPreviewStatus').textContent = error.message;
+        async function previewNotificationSweep() {
+            const status = $('notificationPreviewStatus');
+            try {
+                const context = await notificationAudio();
+                let cursor = context.currentTime + 0.03;
+                for (let sweep = 0; sweep < 3; sweep++) {
+                    const oscillator = context.createOscillator();
+                    const gain = context.createGain();
+                    oscillator.type = 'square';
+                    oscillator.frequency.setValueAtTime(500, cursor);
+                    oscillator.frequency.exponentialRampToValueAtTime(2500, cursor + 0.4);
+                    gain.gain.setValueAtTime(0.12, cursor);
+                    gain.gain.setValueAtTime(0, cursor + 0.4);
+                    oscillator.connect(gain);
+                    gain.connect(context.destination);
+                    oscillator.start(cursor);
+                    oscillator.stop(cursor + 0.4);
+                    cursor += 0.5;
                 }
+                status.textContent = 'Playing three frequency sweeps';
+            } catch (error) {
+                status.textContent = error.message;
+            }
+        }
+
+        async function previewNotificationPattern(ringtone) {
+            const select = ringtone ? $('notificationRingtone') : $('notificationVibration');
+            const value = notificationSetting(select.value, ringtone ? NOTIFICATION_RINGTONE_MAX : 4);
+            const status = $('notificationPreviewStatus');
+            if (ringtone && value === NOTIFICATION_SWEEP_RINGTONE) {
+                await previewNotificationSweep();
                 return;
             }
-            const select = ringtone ? $('notificationRingtone') : $('notificationVibration');
+            if (ringtone && value >= CUSTOM_RINGTONE_FIRST) {
+                const entry = customRingtones[value - CUSTOM_RINGTONE_FIRST];
+                if (!entry || entry.notes.length === 0) {
+                    status.textContent = `Ringtone ${value} is blank`;
+                    return;
+                }
+                await previewNotificationMelody(entry.notes);
+                return;
+            }
             const patterns = ringtone ? RINGTONE_PREVIEW_PATTERNS : VIBRATION_PREVIEW_PATTERNS;
             const pattern = patterns[notificationSetting(select.value, 4)];
-            const status = $('notificationPreviewStatus');
             if (ringtone) {
                 try {
                     const context = await notificationAudio();
@@ -1901,50 +2040,38 @@
                 return;
             }
             try {
+                const index = customRingtoneIndex();
+                if (index < 0) throw new Error('Choose a custom ringtone slot before importing a melody');
                 const metadata = {};
                 const notes = parseMidiFile(await file.arrayBuffer(), metadata);
-                const slot = notificationSlot();
-                if (slot < 0) throw new Error('Enable a RIC slot before importing a melody');
-                $('notificationRingtone').value = String(NOTIFICATION_CUSTOM_RINGTONE);
                 $('notificationNotes').value = formatNotificationNotes(notes);
-                $(`addr_${slot}_notes`).value = JSON.stringify(notes);
-                storeNotificationEditor();
+                storeCustomRingtoneEditor();
+                if (notificationNotesError) throw new Error(notificationNotesError);
                 const truncation = metadata.truncated
                     ? ` — truncated from ${metadata.originalCount} to fit ${NOTIFICATION_MELODY_MAX_NOTES} entries and ${NOTIFICATION_MELODY_MAX_DURATION_MS} ms`
                     : '';
-                setNotificationNotesStatus(`Imported ${notes.length} notes/rests from ${file.name}${truncation}`, false, metadata.truncated);
+                setNotificationNotesStatus(`Imported ${notes.length} notes/rests from ${file.name} into ringtone ${index + CUSTOM_RINGTONE_FIRST}${truncation}`, false, metadata.truncated);
             } catch (error) {
                 setNotificationNotesStatus(`MIDI import failed: ${error.message}`, true);
             }
         }
 
         function clearNotificationNotes() {
-            const slot = notificationSlot();
-            if (slot < 0) return;
-            $(`addr_${slot}_notes`).value = '[]';
-            $('notificationNotes').value = '';
-            $('notificationRingtone').value = '0';
-            storeNotificationEditor();
-            setNotificationNotesStatus('Custom notes cleared; preset 0 selected');
+            const index = customRingtoneIndex();
+            if (index < 0) return;
+            customRingtones[index] = { name: '', notes: [] };
+            refreshCustomRingtoneEditor();
+            setNotificationNotesStatus(`Ringtone ${index + CUSTOM_RINGTONE_FIRST} cleared`);
         }
 
         function buildNotificationEditor() {
             $('notificationRic').addEventListener('change', refreshNotificationEditor);
             $('notificationPriority').addEventListener('input', storeNotificationEditor);
-            $('notificationRingtone').addEventListener('change', () => {
-                const slot = notificationSlot();
-                if (slot >= 0 && notificationSetting($('notificationRingtone').value, NOTIFICATION_CUSTOM_RINGTONE) === NOTIFICATION_CUSTOM_RINGTONE) {
-                    try {
-                        $('notificationNotes').value = formatNotificationNotes(readNotificationMelody(slot));
-                    } catch (error) {
-                        setNotificationNotesStatus(error.message, true);
-                    }
-                }
-                storeNotificationEditor();
-            });
+            $('notificationRingtone').addEventListener('change', storeNotificationEditor);
             $('notificationVibration').addEventListener('change', storeNotificationEditor);
-            $('notificationRingtoneName').addEventListener('input', storeNotificationEditor);
-            $('notificationNotes').addEventListener('input', storeNotificationEditor);
+            $('customRingtoneSlot').addEventListener('change', refreshCustomRingtoneEditor);
+            $('notificationRingtoneName').addEventListener('input', storeCustomRingtoneEditor);
+            $('notificationNotes').addEventListener('input', storeCustomRingtoneEditor);
             $('btnPreviewRingtone').addEventListener('click', () => previewNotificationPattern(true));
             $('btnPreviewVibration').addEventListener('click', () => previewNotificationPattern(false));
             $('btnPreviewNotes').addEventListener('click', () => {
@@ -1956,7 +2083,9 @@
             });
             $('btnImportMidi').addEventListener('click', importNotificationMidi);
             $('btnClearNotes').addEventListener('click', clearNotificationNotes);
+            refreshRingtoneOptions();
             refreshNotificationSlotList();
+            refreshCustomRingtoneEditor();
         }
 
         // === Serial connection ===
@@ -2164,6 +2293,8 @@
             if (!config || typeof config !== 'object' || Array.isArray(config)) {
                 throw new Error('Configuration backup must contain a JSON object');
             }
+            const ringtoneData = migrateLegacyRingtoneConfig(config);
+            setCustomRingtonesToEditor(ringtoneData.customRingtones);
             $('pagerName').value = config.PAGER_NAME || config.CALLSIGN || 'Waffle';
             $('callsign').value = config.CALLSIGN || '';
             $('xtimeAddress').value = config.XTIME_ADDRESS || 208;
@@ -2184,7 +2315,7 @@
             $('logSpiffs').checked = loggers.SPIFFS !== false;
             $('logUi').checked = loggers.UI !== false;
             $('logLed').checked = loggers.LED !== false;
-            setAddressesToTable(config.ADDRESSES);
+            setAddressesToTable(ringtoneData.addresses);
             $('wifiEnabled').checked = !!config.WIFI_ENABLED;
             $('wifiInterval').value = config.WIFI_CHECK_INTERVAL_MIN || 5;
             $('timezoneOffset').value = config.TIMEZONE_OFFSET_H ?? 0;
@@ -3237,30 +3368,28 @@
                 DEBUG_VERBOSE: parseInt($('debugVerbose').value, 10)
             }));
         });
-        function verifyUploadedNotifications(expectedAddresses, storedConfig) {
-            if (!storedConfig || !Array.isArray(storedConfig.ADDRESSES)) {
-                throw new Error('Pager did not return a valid configuration for verification');
+        function verifyUploadedRingtones(expectedAddresses, expectedCustomRingtones, storedConfig) {
+            if (!storedConfig || !Array.isArray(storedConfig.ADDRESSES) ||
+                storedConfig.ADDRESSES.length !== expectedAddresses.length ||
+                !Array.isArray(storedConfig.CUSTOM_RINGTONES)) {
+                throw new Error('Pager did not return a valid configuration and custom ringtone library for verification');
             }
+            const storedCustomRingtones = normalizeCustomRingtoneLibrary(storedConfig.CUSTOM_RINGTONES);
+            const expectedLibrary = normalizeCustomRingtoneLibrary(expectedCustomRingtones);
             for (let i = 0; i < expectedAddresses.length; i++) {
-                const expected = expectedAddresses[i];
-                const stored = storedConfig.ADDRESSES[i];
-                const expectedRingtone = notificationSetting(expected.rt, NOTIFICATION_CUSTOM_RINGTONE);
-                const storedRingtone = notificationSetting(stored && stored.rt, NOTIFICATION_CUSTOM_RINGTONE);
+                const expectedRingtone = notificationSetting(expectedAddresses[i].rt, NOTIFICATION_RINGTONE_MAX);
+                const storedRingtone = notificationSetting(storedConfig.ADDRESSES[i] && storedConfig.ADDRESSES[i].rt, NOTIFICATION_RINGTONE_MAX);
                 if (expectedRingtone !== storedRingtone) {
-                    throw new Error(`RIC slot ${i} ringtone was not retained (expected ${expectedRingtone}, got ${storedRingtone}). Flash current firmware with custom-melody support and retry.`);
+                    throw new Error(`RIC slot ${i} ringtone was not retained (expected ${expectedRingtone}, got ${storedRingtone}). Flash firmware with dedicated ringtone storage and retry.`);
                 }
-                const expectedNotes = normalizeNotificationMelody(expected.notes);
-                const storedNotes = normalizeNotificationMelody(stored && stored.notes);
-                const expectedName = normalizeRingtoneName(expected.rn);
-                const storedName = normalizeRingtoneName(stored && stored.rn);
-                if (expectedRingtone === NOTIFICATION_CUSTOM_RINGTONE || storedRingtone === NOTIFICATION_CUSTOM_RINGTONE ||
-                    expectedNotes.length > 0 || storedNotes.length > 0 || expectedName || storedName) {
-                    if (JSON.stringify(expectedNotes) !== JSON.stringify(storedNotes)) {
-                        throw new Error(`RIC slot ${i} custom notes were not retained (expected ${expectedNotes.length}, got ${storedNotes.length}). Flash current firmware with custom-melody support and retry.`);
-                    }
-                    if (expectedName !== storedName) {
-                        throw new Error(`RIC slot ${i} custom ringtone name was not retained`);
-                    }
+            }
+            for (let i = 0; i < CUSTOM_RINGTONE_COUNT; i++) {
+                const ringtone = i + CUSTOM_RINGTONE_FIRST;
+                if (expectedLibrary[i].name !== storedCustomRingtones[i].name) {
+                    throw new Error(`Custom ringtone ${ringtone} name was not retained`);
+                }
+                if (JSON.stringify(expectedLibrary[i].notes) !== JSON.stringify(storedCustomRingtones[i].notes)) {
+                    throw new Error(`Custom ringtone ${ringtone} notes were not retained (expected ${expectedLibrary[i].notes.length}, got ${storedCustomRingtones[i].notes.length}). Flash firmware with dedicated ringtone storage and retry.`);
                 }
             }
         }
@@ -3275,17 +3404,20 @@
 
             let addrs;
             let wifiNets;
-            const total = MAX_RICS + MAX_WIFI_NETWORKS + 4; // CONFIG_BEGIN + 32 RICs + CONFIG_END + WIFI_BEGIN + 32 WIFI_SETs + WIFI_END
+            let customRingtoneData;
+            const total = MAX_RICS + MAX_WIFI_NETWORKS + 16;
             const send = async (command, expected, timeoutMs = 5000) => {
                 await sendConfigUploadCommand(command, expected, timeoutMs);
             };
 
             try {
+                storeCustomRingtoneEditor();
                 if (typeof notificationNotesError !== 'undefined' && notificationNotesError) {
                     throw new Error(notificationNotesError);
                 }
                 addrs = getAddressesFromTable();
                 wifiNets = getWiFiNetworksFromTable();
+                customRingtoneData = getCustomRingtonesFromEditor();
                 const frequency = parseFloat($('frequency').value);
                 const frequencyOffset = parseFloat($('frequencyOffset').value);
                 if (!Number.isFinite(frequency) || frequency < 137 || frequency > 960) {
@@ -3400,13 +3532,28 @@
                 await send('WIFI_END', 'OK:WiFi saved', 15000);
                 await sleep(300);
 
-                const hasCustomNotifications = addrs.some(entry =>
-                    notificationSetting(entry.rt, NOTIFICATION_CUSTOM_RINGTONE) === NOTIFICATION_CUSTOM_RINGTONE ||
-                    normalizeNotificationMelody(entry.notes).length > 0 || normalizeRingtoneName(entry.rn).length > 0);
-                if (hasCustomNotifications) {
+                text.textContent = 'Starting custom ringtone upload...';
+                pct = Math.round((MAX_RICS + MAX_WIFI_NETWORKS + 4) / total * 100);
+                bar.style.width = `${pct}%`;
+                await send('RINGTONES_BEGIN', 'OK:RINGTONES_BEGIN');
+                for (let i = 0; i < CUSTOM_RINGTONE_COUNT; i++) {
+                    pct = Math.round((MAX_RICS + MAX_WIFI_NETWORKS + 6 + i) / total * 100);
+                    bar.style.width = `${pct}%`;
+                    text.textContent = `Writing custom ringtone ${i + CUSTOM_RINGTONE_FIRST}...`;
+                    await send(`RINGTONE_SET ${i + CUSTOM_RINGTONE_FIRST} ${JSON.stringify(customRingtoneData[i])}`, 'OK:RINGTONE');
+                    await sleep(80);
+                }
+                text.textContent = 'Saving custom ringtones...';
+                await send('RINGTONES_END', 'OK:Ringtones saved', 15000);
+                bar.style.width = '100%';
+                await sleep(300);
+
+                const hasCustomRingtones = customRingtoneData.some(entry => entry.name || entry.notes.length > 0) ||
+                    addrs.some(entry => notificationSetting(entry.rt, NOTIFICATION_RINGTONE_MAX) >= CUSTOM_RINGTONE_FIRST);
+                if (hasCustomRingtones) {
                     text.textContent = 'Verifying saved ringtones...';
                     const storedConfig = await requestFullBackupConfig(30000);
-                    verifyUploadedNotifications(addrs, storedConfig);
+                    verifyUploadedRingtones(addrs, customRingtoneData, storedConfig);
                 }
 
                 text.textContent = 'Config written successfully!';
@@ -3543,6 +3690,7 @@
                 throw new Error('Invalid full backup: config must contain a CALLSIGN string');
             }
             if (config.CALLSIGN !== backup.callsign) throw new Error('Invalid full backup: callsign metadata does not match config');
+            if (config.CUSTOM_RINGTONES !== undefined) normalizeCustomRingtoneLibrary(config.CUSTOM_RINGTONES);
             if (config.PAGER_NAME !== undefined && config.PAGER_NAME !== backup.pager_name) {
                 throw new Error('Invalid full backup: pager_name metadata does not match config');
             }
@@ -3611,7 +3759,7 @@
                         configExportResolve = null;
                         configExportTimer = null;
                         resolve(null);
-                    }, 5000);
+                    }, 30000);
                     try {
                         sendCommand('CONFIG_GET');
                     } catch (e) {
@@ -3621,7 +3769,7 @@
                         reject(e);
                     }
                 });
-                if (!config) throw new Error('No CONFIG response received within 5 seconds');
+                if (!config) throw new Error('No CONFIG response received within 30 seconds');
                 const filename = downloadConfigBackup(config);
                 $('configBackupStatus').textContent = `Saved ${filename}. It contains credentials; store it securely.`;
                 showStatus('Configuration backup saved', false);
@@ -3669,7 +3817,7 @@
             for (const id of ['btnSaveFullBackup', 'btnSaveConfig', 'btnRestoreConfig', 'btnGetMessages', 'btnPollMessages', 'btnClearMessages']) $(id).disabled = true;
             try {
                 $('configBackupStatus').textContent = 'Reading fresh configuration from the pager…';
-                const config = await requestFullBackupConfig();
+                const config = await requestFullBackupConfig(30000);
                 config.PAGER_NAME = String(config.PAGER_NAME || config.CALLSIGN || 'Waffle').trim() || 'Waffle';
                 config.CALLSIGN = String(config.CALLSIGN || 'pager').trim() || 'pager';
                 $('configBackupStatus').textContent = 'Reading all stored messages from the pager…';
@@ -3718,6 +3866,7 @@
                 if (!config || typeof config !== 'object' || Array.isArray(config) || typeof config.CALLSIGN !== 'string') {
                     throw new Error('Invalid pager backup: expected an object with a CALLSIGN string');
                 }
+                if (config.CUSTOM_RINGTONES !== undefined) normalizeCustomRingtoneLibrary(config.CUSTOM_RINGTONES);
                 if (config.ADDRESSES !== undefined &&
                     (!Array.isArray(config.ADDRESSES) || config.ADDRESSES.some(entry =>
                         !entry || typeof entry !== 'object' || Array.isArray(entry)))) {

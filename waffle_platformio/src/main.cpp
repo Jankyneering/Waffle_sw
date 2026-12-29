@@ -68,6 +68,15 @@ static volatile int RSSI        = -180;
 #define NOTIFICATION_MELODY_MAX_DURATION_MS 5000
 #define NOTIFICATION_NOTE_MIN_MS 20
 #define NOTIFICATION_NOTE_MAX_MS 2000
+#define NOTIFICATION_RINGTONE_MAX 15
+#define NOTIFICATION_SWEEP_RINGTONE 5
+#define CUSTOM_RINGTONE_FIRST 6
+#define CUSTOM_RINGTONE_COUNT 10
+#define CUSTOM_RINGTONE_NAME_MAX 32
+#define CUSTOM_RINGTONE_FILE_MAX 16384
+#define CUSTOM_RINGTONE_FILE "/spiffs/ringtones.json"
+#define CUSTOM_RINGTONE_TEMP_FILE "/spiffs/ringtones.json.tmp"
+#define CUSTOM_RINGTONE_BACKUP_FILE "/spiffs/ringtones.json.bak"
 
 typedef struct {
     int8_t note;
@@ -78,6 +87,11 @@ typedef struct {
     NotificationNote entries[NOTIFICATION_MELODY_MAX_NOTES];
     uint8_t count;
 } NotificationMelody;
+
+typedef struct {
+    NotificationMelody melody;
+    char name[CUSTOM_RINGTONE_NAME_MAX];
+} CustomRingtone;
 
 typedef struct {
     char text[512];
@@ -125,7 +139,6 @@ static SemaphoreHandle_t serialMutex = NULL;
 #define MAX_RICS 32
 #define POCSAG_MAX_RIC 2097151
 #define RIC_COMMENT_MAX 32
-#define RIC_RINGTONE_NAME_MAX 32
 
 // RIC entry: address + notification settings
 typedef struct {
@@ -138,8 +151,6 @@ typedef struct {
     uint8_t priority;
     uint8_t ringtone;
     uint8_t vibration;
-    NotificationMelody melody;
-    char ringtoneName[RIC_RINGTONE_NAME_MAX];
     char comment[RIC_COMMENT_MAX];
 } RicEntry;
 
@@ -160,6 +171,7 @@ int DISPLAY_SLEEP_TIME = DEFAULT_DISPLAY_SLEEP_TIME;
 double FREQUENCY_MHZ = FREQUENCY;
 double OFFSET_MHZ = OFFSET;
 RicEntry rics[MAX_RICS];
+CustomRingtone customRingtones[CUSTOM_RINGTONE_COUNT];
 
 // === WiFi / DAPNET / ntfy Configuration ===
 #define MAX_WIFI_NETWORKS 32
@@ -463,16 +475,84 @@ static bool playNotificationMelody(const NotificationMelody *melody) {
     return true;
 }
 
+static bool playNotificationSweep() {
+    const uint32_t startFrequency = 500;
+    const uint32_t endFrequency = 2500;
+    const int steps = 20;
+    releaseBuzzerPwm();
+    if (!prepareBuzzerPwm()) {
+        releaseBuzzerPwm();
+        return false;
+    }
+    for (int sweep = 0; sweep < 3; sweep++) {
+        for (int step = 0; step < steps; step++) {
+            uint32_t frequency = startFrequency + (endFrequency - startFrequency) * step / (steps - 1);
+            if (ledc_set_freq(BUZZER_PWM_SPEED_MODE, BUZZER_PWM_TIMER, frequency) != ESP_OK ||
+                !setBuzzerPwmDuty(BUZZER_PWM_DUTY)) {
+                releaseBuzzerPwm();
+                return false;
+            }
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+        if (!setBuzzerPwmDuty(0)) {
+            releaseBuzzerPwm();
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    releaseBuzzerPwm();
+    return true;
+}
+
+static bool playNotificationTonePattern(uint8_t pattern) {
+    if (pattern > 4) return false;
+    releaseBuzzerPwm();
+    if (!prepareBuzzerPwm()) {
+        releaseBuzzerPwm();
+        return false;
+    }
+    if (ledc_set_freq(BUZZER_PWM_SPEED_MODE, BUZZER_PWM_TIMER, 2000) != ESP_OK) {
+        releaseBuzzerPwm();
+        return false;
+    }
+    for (int i = 0; i < ringtonePatternLengths[pattern]; i++) {
+        const NotificationPulse *pulse = &ringtonePatterns[pattern][i];
+        if (pulse->onMs > 0) {
+            if (!setBuzzerPwmDuty(BUZZER_PWM_DUTY)) {
+                releaseBuzzerPwm();
+                return false;
+            }
+            vTaskDelay(pdMS_TO_TICKS(pulse->onMs));
+        }
+        if (!setBuzzerPwmDuty(0)) {
+            releaseBuzzerPwm();
+            return false;
+        }
+        if (pulse->offMs > 0) vTaskDelay(pdMS_TO_TICKS(pulse->offMs));
+    }
+    releaseBuzzerPwm();
+    return true;
+}
+
 static void playNotificationRingtone(const MessageNotification *notification) {
-    if (notification->ringtone == 5 && notification->melody.count > 0 &&
-        playNotificationMelody(&notification->melody)) return;
-    runNotificationPattern(BUZZER, ringtonePatterns, ringtonePatternLengths,
-                           notification->ringtone);
+    if (notification->ringtone <= 4) {
+        playNotificationTonePattern(notification->ringtone);
+        return;
+    }
+    if (notification->ringtone == NOTIFICATION_SWEEP_RINGTONE) {
+        playNotificationSweep();
+        return;
+    }
+    if (notification->ringtone <= NOTIFICATION_RINGTONE_MAX && notification->melody.count > 0) {
+        playNotificationMelody(&notification->melody);
+    }
 }
 
 // Forward declarations (functions defined later in file)
 static void serialWrite(const char *data, size_t len);
 static bool saveConfig();
+static void readCustomRingtones();
+static bool saveCustomRingtones(const CustomRingtone *ringtones);
 static int loadMessageSummaries(int *listedCount = nullptr);
 static void loadRicSummaries();
 
@@ -510,7 +590,7 @@ radioHandler sxradio(LORA_SCK, LORA_MISO, LORA_MOSI, LORA_SS, LORA_DIO0, LORA_RS
 esp_vfs_spiffs_conf_t spiffsConfig = {
     .base_path              = "/spiffs",
     .partition_label        = NULL,
-    .max_files              = 5,
+    .max_files              = 10,
     .format_if_mount_failed = true,
 };
 
@@ -637,7 +717,7 @@ static uint8_t sanitizeNotificationPattern(int pattern) {
 
 static uint8_t sanitizeRingtonePattern(int pattern) {
     if (pattern < 0) return 0;
-    if (pattern > 5) return 5;
+    if (pattern > NOTIFICATION_RINGTONE_MAX) return NOTIFICATION_RINGTONE_MAX;
     return (uint8_t)pattern;
 }
 
@@ -665,11 +745,38 @@ static void parseNotificationMelodyConfig(cJSON *root, NotificationMelody *melod
     }
 }
 
+static size_t customRingtoneNamePrefixLength(const char *name) {
+    size_t length = strlen(name);
+    size_t offset = 0;
+    while (offset < length && offset < CUSTOM_RINGTONE_NAME_MAX - 1) {
+        unsigned char lead = (unsigned char)name[offset];
+        size_t characterLength = 1;
+        if ((lead & 0xE0) == 0xC0) characterLength = 2;
+        else if ((lead & 0xF0) == 0xE0) characterLength = 3;
+        else if ((lead & 0xF8) == 0xF0) characterLength = 4;
+        if (offset + characterLength > length ||
+            offset + characterLength > CUSTOM_RINGTONE_NAME_MAX - 1) break;
+        offset += characterLength;
+    }
+    return offset;
+}
+
+static void parseCustomRingtoneConfig(cJSON *root, CustomRingtone *ringtone) {
+    memset(ringtone, 0, sizeof(*ringtone));
+    cJSON *name = cJSON_GetObjectItem(root, "name");
+    if (name == NULL) name = cJSON_GetObjectItem(root, "rn");
+    if (name != NULL && cJSON_IsString(name)) {
+        size_t nameLength = customRingtoneNamePrefixLength(name->valuestring);
+        memcpy(ringtone->name, name->valuestring, nameLength);
+        ringtone->name[nameLength] = 0;
+    }
+    parseNotificationMelodyConfig(root, &ringtone->melody);
+}
+
 static void parseRicNotificationConfig(cJSON *root, RicEntry *ric) {
     cJSON *priority = cJSON_GetObjectItem(root, "pr");
     cJSON *ringtone = cJSON_GetObjectItem(root, "rt");
     cJSON *vibration = cJSON_GetObjectItem(root, "vb");
-    cJSON *ringtoneName = cJSON_GetObjectItem(root, "rn");
     ric->priority = priority != NULL && cJSON_IsNumber(priority)
                         ? sanitizeRicPriority(priority->valueint)
                         : 0;
@@ -679,13 +786,6 @@ static void parseRicNotificationConfig(cJSON *root, RicEntry *ric) {
     ric->vibration = vibration != NULL && cJSON_IsNumber(vibration)
                          ? sanitizeNotificationPattern(vibration->valueint)
                          : 0;
-    if (ringtoneName != NULL && cJSON_IsString(ringtoneName)) {
-        strncpy(ric->ringtoneName, ringtoneName->valuestring, RIC_RINGTONE_NAME_MAX - 1);
-        ric->ringtoneName[RIC_RINGTONE_NAME_MAX - 1] = 0;
-    } else {
-        ric->ringtoneName[0] = 0;
-    }
-    parseNotificationMelodyConfig(root, &ric->melody);
 }
 
 static void parseMessageConfig(cJSON *root) {
@@ -739,6 +839,7 @@ static void applyTimezone() {
 }
 
 void readConfig() {
+    readCustomRingtones();
     // Initialize defaults: all slots unused, notifications off
     for (int i = 0; i < MAX_RICS; i++) {
         rics[i].address = -1;
@@ -750,8 +851,6 @@ void readConfig() {
         rics[i].priority = 0;
         rics[i].ringtone = 0;
         rics[i].vibration = 0;
-        rics[i].melody.count = 0;
-        rics[i].ringtoneName[0] = 0;
         rics[i].comment[0] = 0;
     }
 
@@ -1259,6 +1358,9 @@ static void handleUIActions() {
 
     case UI_ACTION_FACTORY_RESET:
         remove("/spiffs/config.json");
+        remove(CUSTOM_RINGTONE_FILE);
+        remove(CUSTOM_RINGTONE_TEMP_FILE);
+        remove(CUSTOM_RINGTONE_BACKUP_FILE);
         remove("/spiffs/messages.csv");
         esp_restart();
         break;
@@ -1629,7 +1731,9 @@ static bool processIncomingMessageLocked(int addr, int rssi, const char *incomin
                 notification.priority = rics[i].priority;
                 notification.ringtone = rics[i].ringtone;
                 notification.vibration = rics[i].vibration;
-                notification.melody = rics[i].melody;
+                if (rics[i].ringtone >= CUSTOM_RINGTONE_FIRST && rics[i].ringtone <= NOTIFICATION_RINGTONE_MAX) {
+                    notification.melody = customRingtones[rics[i].ringtone - CUSTOM_RINGTONE_FIRST].melody;
+                }
                 if (rics[i].notifyVibrate) notification.mask |= NOTIFY_VIBRATE;
                 if (rics[i].notifyBuzzer)  notification.mask |= NOTIFY_BUZZER;
                 if (rics[i].notifyFlash)   notification.mask |= NOTIFY_FLASH;
@@ -2705,6 +2809,8 @@ static char cmdBuf[SERIAL_CMD_MAX];
 static bool msgRestoreActive = false;
 static int msgRestoreCount = 0;
 static char msgRestoreLine[MSG_LINE_LEN];
+static CustomRingtone pendingCustomRingtones[CUSTOM_RINGTONE_COUNT];
+static bool customRingtoneUploadActive = false;
 
 static void recoverMessageStore() {
     struct stat st;
@@ -2749,15 +2855,132 @@ static void addRicNotificationConfig(cJSON *entry, const RicEntry *ric) {
     cJSON_AddNumberToObject(entry, "pr", ric->priority);
     cJSON_AddNumberToObject(entry, "rt", ric->ringtone);
     cJSON_AddNumberToObject(entry, "vb", ric->vibration);
-    cJSON_AddStringToObject(entry, "rn", ric->ringtoneName);
+}
+
+static void resetCustomRingtoneLibrary(CustomRingtone *ringtones) {
+    memset(ringtones, 0, sizeof(CustomRingtone) * CUSTOM_RINGTONE_COUNT);
+}
+
+static void addCustomRingtoneConfig(cJSON *entry, const CustomRingtone *ringtone) {
+    cJSON_AddStringToObject(entry, "name", ringtone->name);
     cJSON *notes = cJSON_CreateArray();
-    for (int i = 0; i < ric->melody.count; i++) {
+    for (int i = 0; i < ringtone->melody.count; i++) {
         cJSON *note = cJSON_CreateObject();
-        cJSON_AddNumberToObject(note, "n", ric->melody.entries[i].note);
-        cJSON_AddNumberToObject(note, "d", ric->melody.entries[i].durationMs);
+        cJSON_AddNumberToObject(note, "n", ringtone->melody.entries[i].note);
+        cJSON_AddNumberToObject(note, "d", ringtone->melody.entries[i].durationMs);
         cJSON_AddItemToArray(notes, note);
     }
     cJSON_AddItemToObject(entry, "notes", notes);
+}
+
+static void addCustomRingtoneLibrary(cJSON *root, const CustomRingtone *ringtones) {
+    cJSON *items = cJSON_CreateArray();
+    for (int i = 0; i < CUSTOM_RINGTONE_COUNT; i++) {
+        cJSON *entry = cJSON_CreateObject();
+        addCustomRingtoneConfig(entry, &ringtones[i]);
+        cJSON_AddItemToArray(items, entry);
+    }
+    cJSON_AddItemToObject(root, "CUSTOM_RINGTONES", items);
+}
+
+static void recoverCustomRingtoneStore() {
+    struct stat st;
+    bool hasCurrent = stat(CUSTOM_RINGTONE_FILE, &st) == 0;
+    bool hasBackup = stat(CUSTOM_RINGTONE_BACKUP_FILE, &st) == 0;
+    if (!hasCurrent && hasBackup) {
+        rename(CUSTOM_RINGTONE_BACKUP_FILE, CUSTOM_RINGTONE_FILE);
+    } else if (hasCurrent && hasBackup) {
+        remove(CUSTOM_RINGTONE_BACKUP_FILE);
+    }
+    remove(CUSTOM_RINGTONE_TEMP_FILE);
+}
+
+static void readCustomRingtones() {
+    resetCustomRingtoneLibrary(customRingtones);
+    resetCustomRingtoneLibrary(pendingCustomRingtones);
+    customRingtoneUploadActive = false;
+    recoverCustomRingtoneStore();
+    FILE *f = fopen(CUSTOM_RINGTONE_FILE, "r");
+    if (f == NULL) {
+        ESP_LOGI(TAG_SPIFFS, "No custom ringtone store; using blank slots");
+        return;
+    }
+    fseek(f, 0, SEEK_END);
+    long fileSize = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (fileSize <= 0 || fileSize > CUSTOM_RINGTONE_FILE_MAX) {
+        ESP_LOGE(TAG_SPIFFS, "Invalid custom ringtone store size");
+        fclose(f);
+        return;
+    }
+    char *content = (char *)malloc((size_t)fileSize + 1);
+    if (content == NULL) {
+        ESP_LOGE(TAG_SPIFFS, "Could not allocate custom ringtone store buffer");
+        fclose(f);
+        return;
+    }
+    size_t bytesRead = fread(content, 1, (size_t)fileSize, f);
+    fclose(f);
+    content[bytesRead] = 0;
+    cJSON *root = cJSON_Parse(content);
+    free(content);
+    bool valid = bytesRead == (size_t)fileSize && root != NULL && cJSON_IsObject(root);
+    cJSON *items = valid ? cJSON_GetObjectItem(root, "CUSTOM_RINGTONES") : NULL;
+    valid = items != NULL && cJSON_IsArray(items) && cJSON_GetArraySize(items) <= CUSTOM_RINGTONE_COUNT;
+    int count = valid ? cJSON_GetArraySize(items) : 0;
+    for (int i = 0; valid && i < count; i++) {
+        cJSON *entry = cJSON_GetArrayItem(items, i);
+        if (!cJSON_IsObject(entry)) {
+            valid = false;
+        } else {
+            parseCustomRingtoneConfig(entry, &pendingCustomRingtones[i]);
+        }
+    }
+    if (valid) {
+        memcpy(customRingtones, pendingCustomRingtones, sizeof(customRingtones));
+        ESP_LOGI(TAG_SPIFFS, "Loaded %d custom ringtones", count);
+    } else {
+        resetCustomRingtoneLibrary(customRingtones);
+        resetCustomRingtoneLibrary(pendingCustomRingtones);
+        ESP_LOGE(TAG_SPIFFS, "Invalid custom ringtone store; using blank slots");
+    }
+    if (root != NULL) cJSON_Delete(root);
+}
+
+static bool saveCustomRingtones(const CustomRingtone *ringtones) {
+    if (ringtones == NULL) return false;
+    recoverCustomRingtoneStore();
+    cJSON *root = cJSON_CreateObject();
+    if (root == NULL) return false;
+    addCustomRingtoneLibrary(root, ringtones);
+    char *json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (json == NULL) return false;
+    bool saved = false;
+    FILE *f = fopen(CUSTOM_RINGTONE_TEMP_FILE, "w");
+    if (f != NULL) {
+        bool writeOk = fputs(json, f) >= 0;
+        if (fclose(f) != 0) writeOk = false;
+        if (writeOk) {
+            struct stat st;
+            bool hadOriginal = stat(CUSTOM_RINGTONE_FILE, &st) == 0;
+            if (hadOriginal && rename(CUSTOM_RINGTONE_FILE, CUSTOM_RINGTONE_BACKUP_FILE) != 0) writeOk = false;
+            if (writeOk && rename(CUSTOM_RINGTONE_TEMP_FILE, CUSTOM_RINGTONE_FILE) == 0) {
+                saved = true;
+                if (hadOriginal) remove(CUSTOM_RINGTONE_BACKUP_FILE);
+            } else {
+                if (hadOriginal && stat(CUSTOM_RINGTONE_FILE, &st) != 0) {
+                    rename(CUSTOM_RINGTONE_BACKUP_FILE, CUSTOM_RINGTONE_FILE);
+                }
+                remove(CUSTOM_RINGTONE_TEMP_FILE);
+            }
+        } else {
+            remove(CUSTOM_RINGTONE_TEMP_FILE);
+        }
+    }
+    free(json);
+    if (!saved) ESP_LOGE(TAG_SPIFFS, "Could not save custom ringtone store");
+    return saved;
 }
 
 static bool saveConfig() {
@@ -2850,6 +3073,7 @@ static bool saveConfig() {
 }
 
 static void serialSendConfig() {
+    MessageStoreLock lock;
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "PAGER_NAME", PAGER_NAME);
     cJSON_AddStringToObject(root, "CALLSIGN", CALLSIGN);
@@ -2864,6 +3088,7 @@ static void serialSendConfig() {
     cJSON_AddNumberToObject(root, "FREQUENCY", FREQUENCY_MHZ);
     cJSON_AddNumberToObject(root, "OFFSET", OFFSET_MHZ);
     addLoggerConfig(root);
+    addCustomRingtoneLibrary(root, customRingtones);
 
     cJSON *addrs = cJSON_CreateArray();
     for (int i = 0; i < MAX_RICS; i++) {
@@ -3048,6 +3273,46 @@ static void serialHandleCommand(const char *cmd) {
         serialWrite("OK:SET_TIME\n", sizeof("OK:SET_TIME\n") - 1);
     } else if (strncmp(cmd, "CONFIG_GET", 10) == 0) {
         serialSendConfig();
+    } else if (strcmp(cmd, "RINGTONES_BEGIN") == 0) {
+        resetCustomRingtoneLibrary(pendingCustomRingtones);
+        customRingtoneUploadActive = true;
+        serialWrite("OK:RINGTONES_BEGIN\n", sizeof("OK:RINGTONES_BEGIN\n") - 1);
+    } else if (strncmp(cmd, "RINGTONE_SET ", 13) == 0) {
+        const char *value = cmd + 13;
+        const char *space = strchr(value, ' ');
+        int ringtone = atoi(value);
+        if (!customRingtoneUploadActive || space == NULL || ringtone < CUSTOM_RINGTONE_FIRST ||
+            ringtone > NOTIFICATION_RINGTONE_MAX) {
+            serialWrite("ERR:Bad RINGTONE_SET\n", sizeof("ERR:Bad RINGTONE_SET\n") - 1);
+            return;
+        }
+        cJSON *root = cJSON_Parse(space + 1);
+        if (root == NULL) {
+            serialWrite("ERR:Invalid JSON\n", sizeof("ERR:Invalid JSON\n") - 1);
+            return;
+        }
+        if (!cJSON_IsObject(root)) {
+            cJSON_Delete(root);
+            serialWrite("ERR:Bad RINGTONE_SET\n", sizeof("ERR:Bad RINGTONE_SET\n") - 1);
+            return;
+        }
+        parseCustomRingtoneConfig(root, &pendingCustomRingtones[ringtone - CUSTOM_RINGTONE_FIRST]);
+        cJSON_Delete(root);
+        serialWrite("OK:RINGTONE\n", sizeof("OK:RINGTONE\n") - 1);
+    } else if (strcmp(cmd, "RINGTONES_END") == 0) {
+        if (!customRingtoneUploadActive) {
+            serialWrite("ERR:No ringtone upload\n", sizeof("ERR:No ringtone upload\n") - 1);
+            return;
+        }
+        if (!saveCustomRingtones(pendingCustomRingtones)) {
+            customRingtoneUploadActive = false;
+            serialWrite("ERR:Ringtone save failed\n", sizeof("ERR:Ringtone save failed\n") - 1);
+            return;
+        }
+        MessageStoreLock lock;
+        memcpy(customRingtones, pendingCustomRingtones, sizeof(customRingtones));
+        customRingtoneUploadActive = false;
+        serialWrite("OK:Ringtones saved\n", sizeof("OK:Ringtones saved\n") - 1);
     } else if (strncmp(cmd, "CONFIG_BEGIN ", 13) == 0) {
         // Start RIC-by-RIC config upload: parse header, clear all RICs
         const char *json = cmd + 13;
@@ -3092,8 +3357,6 @@ static void serialHandleCommand(const char *cmd) {
             rics[i].priority = 0;
             rics[i].ringtone = 0;
             rics[i].vibration = 0;
-            rics[i].melody.count = 0;
-            rics[i].ringtoneName[0] = 0;
             rics[i].comment[0] = 0;
         }
         serialWrite("OK:BEGIN\n", sizeof("OK:BEGIN\n") - 1);
@@ -3357,8 +3620,6 @@ static void serialHandleCommand(const char *cmd) {
                 rics[i].priority = 0;
                 rics[i].ringtone = 0;
                 rics[i].vibration = 0;
-                rics[i].melody.count = 0;
-                rics[i].ringtoneName[0] = 0;
                 rics[i].comment[0] = 0;
             }
         }
@@ -3457,6 +3718,9 @@ static void serialHandleCommand(const char *cmd) {
         remove(MSG_RESTORE_FILE);
         remove(MSG_BACKUP_FILE);
         remove("/spiffs/config.json");
+        remove(CUSTOM_RINGTONE_FILE);
+        remove(CUSTOM_RINGTONE_TEMP_FILE);
+        remove(CUSTOM_RINGTONE_BACKUP_FILE);
         remove("/spiffs/messages.csv");
         serialWrite("OK:Factory reset\n", 17);
         vTaskDelay(pdMS_TO_TICKS(200));
