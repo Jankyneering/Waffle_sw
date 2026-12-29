@@ -175,9 +175,9 @@ int UIHandler::splashScreen() {
 
     u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
     u8g2_DrawStr(&u8g2, 0, 64, _code_rev);
-    u8g2_DrawStr(&u8g2, 72, 16, "Waffle");
-    u8g2_DrawStr(&u8g2, 72, 28, "POCSAG");
-    u8g2_DrawStr(&u8g2, 72, 44, _callsign);
+    u8g2_DrawStr(&u8g2, 72, 12, "Waffle");
+    u8g2_DrawStr(&u8g2, 72, 24, "POCSAG");
+    u8g2_DrawStr(&u8g2, 72, 40, _callsign);
 
     char resetReason[32];
     esp_reset_reason_t reset_reason = esp_reset_reason();
@@ -201,7 +201,7 @@ int UIHandler::splashScreen() {
     default:                 strcpy(resetReason, "Unknown"); break;
     }
 
-    u8g2_DrawStr(&u8g2, 72, 56, resetReason);
+    u8g2_DrawStr(&u8g2, 72, 52, resetReason);
     u8g2_SendBuffer(&u8g2);
     return 0;
 }
