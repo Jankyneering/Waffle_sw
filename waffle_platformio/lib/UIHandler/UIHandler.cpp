@@ -50,11 +50,13 @@ static const char *MSG_OPTIONS[] = {
 #define MSG_OPTIONS_COUNT 4
 
 UIHandler::UIHandler(int pin_sda, int pin_scl) {
+    _displayMutex = xSemaphoreCreateRecursiveMutex();
     _PIN_SDA = pin_sda;
     _PIN_SCL = pin_scl;
 }
 
 UIHandler::UIHandler(int pin_mosi, int pin_sck, int pin_cs, int pin_dc, int pin_reset, int pin_backlight) {
+    _displayMutex = xSemaphoreCreateRecursiveMutex();
     _PIN_MOSI      = pin_mosi;
     _PIN_SCK       = pin_sck;
     _PIN_CS        = pin_cs;
@@ -65,9 +67,11 @@ UIHandler::UIHandler(int pin_mosi, int pin_sck, int pin_cs, int pin_dc, int pin_
 
 UIHandler::~UIHandler() {
     ESP_LOGI(TAG_UI, "Destroying UIHandler");
+    if (_displayMutex != nullptr) vSemaphoreDelete(_displayMutex);
 }
 
 int UIHandler::init(char *callsign, const char *tag, const char *code_rev, esp_log_level_t log_level) {
+    DisplayLock lock(_displayMutex);
     _callsign  = callsign;
     TAG_UI     = tag;
     _LOG_LEVEL = log_level;
@@ -119,6 +123,7 @@ int UIHandler::init(char *callsign, const char *tag, const char *code_rev, esp_l
 }
 
 int UIHandler::sleep() {
+    DisplayLock lock(_displayMutex);
     ESP_LOGI(TAG_UI, "Putting display to sleep");
     sleepFlag = true;
     u8g2_SetPowerSave(&u8g2, 1);
@@ -129,6 +134,7 @@ int UIHandler::sleep() {
 }
 
 int UIHandler::wake() {
+    DisplayLock lock(_displayMutex);
     ESP_LOGI(TAG_UI, "Waking display");
     sleepFlag = false;
     u8g2_SetPowerSave(&u8g2, 0);
@@ -153,17 +159,20 @@ int UIHandler::getBacklightState() {
 }
 
 int UIHandler::redraw() {
+    DisplayLock lock(_displayMutex);
     drawState();
     return 0;
 }
 
 int UIHandler::blankScreen() {
+    DisplayLock lock(_displayMutex);
     u8g2_ClearBuffer(&u8g2);
     u8g2_SendBuffer(&u8g2);
     return 0;
 }
 
 int UIHandler::splashScreen() {
+    DisplayLock lock(_displayMutex);
     ESP_LOGI(TAG_UI, "Displaying splash screen");
     u8g2_ClearBuffer(&u8g2);
 

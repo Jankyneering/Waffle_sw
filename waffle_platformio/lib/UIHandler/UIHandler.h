@@ -7,6 +7,8 @@
 
 #include "esp_log.h"
 #include "u8g2.h"
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -152,6 +154,19 @@ public:
     bool sleepFlag = false;
 
 private:
+    class DisplayLock {
+    public:
+        explicit DisplayLock(SemaphoreHandle_t mutex) : _mutex(mutex) {
+            if (_mutex != nullptr) xSemaphoreTakeRecursive(_mutex, portMAX_DELAY);
+        }
+        ~DisplayLock() {
+            if (_mutex != nullptr) xSemaphoreGiveRecursive(_mutex);
+        }
+    private:
+        SemaphoreHandle_t _mutex;
+    };
+
+    SemaphoreHandle_t _displayMutex = nullptr;
     int _PIN_SDA       = -1;
     int _PIN_SCL       = -1;
     int _PIN_MOSI      = -1;
