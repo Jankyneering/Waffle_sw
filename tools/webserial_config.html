@@ -399,7 +399,6 @@
             <div class="tab-nav">
                 <button class="tab-btn active" data-tab="live">📺 Live</button>
                 <button class="tab-btn" data-tab="settings">⚙️ Settings</button>
-                <button class="tab-btn" data-tab="pocsag">📡 POCSAG Transmit</button>
                 <button class="tab-btn" data-tab="update">🔄 Update</button>
                 <button class="tab-btn" data-tab="console">🐛 Debug</button>
             </div>
@@ -753,60 +752,13 @@
                 </div>
             </div>
 
-            <!-- === POCSAG TRANSMIT TAB === -->
-            <div id="tab-pocsag" class="tab-panel">
-                <div class="card">
-                    <h2>📡 POCSAG Transmit</h2>
-                    <p style="color:#aaa;font-size:0.85em;">
-                        Send one alphanumeric POCSAG message on the configured DAPNET frequency.
-                        Manual transmission requires the SX1278 firmware and an authorized frequency.
-                    </p>
-                    <div class="row">
-                        <div>
-                            <label for="pocsagTxRic">Destination RIC</label>
-                            <input type="number" id="pocsagTxRic" value="1" min="1" max="2097151" step="1" style="width:150px;">
-                        </div>
-                        <div style="flex:1;min-width:220px;">
-                            <label for="pocsagTxText">Message (1–80 printable ASCII characters)</label>
-                            <input type="text" id="pocsagTxText" maxlength="80" style="width:100%;" placeholder="Test message" autocomplete="off">
-                        </div>
-                    </div>
-                    <div class="screen-controls" style="margin-top:10px;align-items:center;">
-                        <button id="btnPocsagTx" class="primary" type="button">Transmit Message</button>
-                        <button id="btnPocsagStatus" type="button">Refresh Radio Status</button>
-                        <span id="pocsagTxCharCount" style="color:#888;font-size:0.8em;">0/80</span>
-                    </div>
-                    <div id="pocsagTxStatus" style="color:#888;font-size:0.85em;margin-top:8px;">Connect the pager before transmitting.</div>
-                </div>
-
-                <div class="card">
-                    <h3>WiFi → UHF POCSAG bridge</h3>
-                    <label style="display:flex;gap:7px;align-items:center;cursor:pointer;">
-                        <input type="checkbox" id="pocsagBridgeEnabled" style="width:auto;margin:0;">
-                        Enable ntfy-to-POCSAG bridge
-                    </label>
-                    <p style="color:#ffb020;font-size:0.85em;">
-                        <strong>All RICs are forwarded.</strong> Local RIC slots do not filter bridge traffic, so other pagers can receive the messages.
-                        While enabled, RF reception is disabled and the status bar shows TX instead of RSSI. WiFi and ntfy polling continue.
-                    </p>
-                    <p style="color:#666;font-size:0.8em;">
-                        Bridge messages are sanitized to 7-bit ASCII with line breaks preserved and truncated to 80 bytes. Use only on a frequency and with messages you are authorized to retransmit.
-                        Click Write Bridge Setting to save and apply the checkbox through the normal configuration upload.
-                    </p>
-                    <div class="screen-controls" style="align-items:center;">
-                        <button id="btnPocsagWriteConfig" type="button">Write Bridge Setting</button>
-                        <span id="pocsagBridgeStatus" style="color:#888;font-size:0.8em;">Disabled</span>
-                    </div>
-                </div>
-            </div>
-
             <!-- === UPDATE TAB === -->
             <div id="tab-update" class="tab-panel">
                 <div class="card">
                     <h2>🔄 Firmware Update</h2>
                     <p style="color:#aaa;font-size:0.85em;">
-                        Install a feature alpha, stable release, or nightly/RC build, or select an older build to roll back.
-                        Only the Lolin S3 Mini SX1278 debug/release images for ESP32-S3 with 4MB flash are accepted.
+                        Install the latest alpha or select an older release to roll back. Only
+                        <code>lolin-s3-mini-sx1278-debug</code> images for ESP32-S3 with 4MB flash are accepted.
                     </p>
                     <div class="row" style="align-items:center;">
                         <div>
@@ -817,17 +769,6 @@
                             <button id="btnCheckVersion">Check Device Version</button>
                             <button id="btnRefreshReleases">Refresh Releases</button>
                         </div>
-                    </div>
-                    <div class="row" style="margin-top:12px;align-items:flex-end;">
-                        <div>
-                            <label for="releaseChannel">Release channel</label>
-                            <select id="releaseChannel">
-                                <option value="alpha">Alpha — feature branches</option>
-                                <option value="release">Release — main</option>
-                                <option value="nightly">Nightly / RC — dev (latest 5)</option>
-                            </select>
-                        </div>
-                        <div style="color:#666;font-size:0.8em;">Channel filtering does not change the installed firmware.</div>
                     </div>
                     <label for="releaseSelect" style="display:block;margin-top:12px;">Available releases</label>
                     <select id="releaseSelect" style="width:100%;margin-top:4px;">
@@ -868,7 +809,7 @@
                 <div class="card">
                     <h3>Install selected release</h3>
                     <p style="color:#ffb020;font-size:0.85em;">
-                        Prerelease firmware may be unstable. The updater writes only the app partition with
+                        Alpha firmware may be unstable. The updater writes only the app partition with
                         <code>eraseAll: false</code>, preserving SPIFFS configuration and messages. Do not unplug
                         or reset the device while flashing.
                     </p>
@@ -940,15 +881,6 @@
                     </label>
                     <div style="color:#666;font-size:0.75em;margin-bottom:6px;">
                         Manual Capture Screen commands and errors remain visible. This browser preference does not change device logging.
-                    </div>
-                    <form id="customCommandForm" style="display:flex;gap:8px;margin:10px 0 6px;">
-                        <input type="text" id="customCommand" placeholder="Custom command, e.g. POCSAG_CW 5"
-                               autocomplete="off" spellcheck="false" maxlength="4095"
-                               style="flex:1;min-width:0;font-family:monospace;" aria-label="Custom serial command">
-                        <button type="submit" class="primary">Send</button>
-                    </form>
-                    <div style="color:#666;font-size:0.75em;margin-bottom:8px;">
-                        Enter one command without a newline. Leading/trailing whitespace is removed; destructive commands are not confirmed automatically.
                     </div>
                     <div id="log"></div>
                     <div style="color:#666; font-size:0.75em; margin-top:6px;">Log persists across disconnects and page reloads (saved in browser).</div>
@@ -1033,9 +965,6 @@
         let flashInProgress = false;
         let currentVersion = 'Unknown';
         let releaseCache = [];
-        let allReleaseCache = [];
-        let releasesLoaded = false;
-        let releaseChannel = 'alpha';
         let currentRelease = null;
         let currentManifest = null;
         let manifestRequest = 0;
@@ -1057,14 +986,12 @@
         let configUploadActive = false;
         let configUploadVerificationActive = false;
         let fullBackupInProgress = false;
-        let pocsagTxPending = null;
 
         const $ = id => document.getElementById(id);
         const SCREEN_W = 128;
         const SCREEN_H = 64;
         const GITHUB_REPOSITORY = 'Jankyneering/Waffle_sw';
         const UPDATE_ENVIRONMENT = 'lolin-s3-mini-sx1278-debug';
-        const UPDATE_ENVIRONMENTS = Object.freeze([UPDATE_ENVIRONMENT, 'lolin-s3-mini-sx1278-release']);
         const ESPTOOL_MODULE_URL = 'https://unpkg.com/@espressif/esptool-js@0.8.3/bundle.js';
         const UPDATE_LAYOUT = Object.freeze({
             chipFamily: 'ESP32-S3',
@@ -2279,7 +2206,6 @@
             let closed = true;
             try {
                 settlePing(false);
-                settlePocsagTx(new Error('Disconnected during POCSAG transmission'), 'ERR:POCSAG_TX disconnected');
                 settleConfigUploadCommand(new Error('Disconnected during config upload'));
                 settleMessageExport(new Error('Disconnected during message export'), null);
                 settleMessageRestore(new Error('Disconnected during message restore'), '');
@@ -2356,7 +2282,6 @@
             }
             // Loop exited — handle disconnection
             settlePing(false);
-            settlePocsagTx(new Error('Serial connection lost during POCSAG transmission'), 'ERR:POCSAG_TX disconnected');
             settleConfigUploadCommand(new Error('Serial connection lost during config upload'));
             settleMessageExport(new Error('Serial connection lost during message export'), null);
             settleMessageRestore(new Error('Serial connection lost during message restore'), '');
@@ -2413,17 +2338,6 @@
                 : 'Time RIC mode: only the configured time RIC updates the clock automatically; WiFi NTP is ignored.';
         }
 
-        function updatePocsagBridgeStatus() {
-            const element = $('pocsagBridgeStatus');
-            if (!element) return;
-            const enabled = $('pocsagBridgeEnabled').checked;
-            const ready = $('wifiEnabled').checked && $('ntfyEnabled').checked;
-            element.textContent = enabled
-                ? (ready ? 'Enabled in form; write to apply' : 'Enabled in form; WiFi and ntfy are required for polling')
-                : 'Disabled in form';
-            element.style.color = enabled ? '#ffb020' : '#888';
-        }
-
         function applyConfigToForm(config) {
             if (!config || typeof config !== 'object' || Array.isArray(config)) {
                 throw new Error('Configuration backup must contain a JSON object');
@@ -2458,8 +2372,6 @@
             $('dapnetUser').value = config.DAPNET_USER || '';
             $('dapnetPass').value = config.DAPNET_PASS || '';
             $('ntfyEnabled').checked = !!config.NTFY_ENABLED;
-            $('pocsagBridgeEnabled').checked = !!config.POCSAG_BRIDGE_ENABLED;
-            updatePocsagBridgeStatus();
             $('ntfyUrl').value = config.NTFY_URL || 'https://ntfy.sh';
             $('ntfyUser').value = config.NTFY_USER || '';
             $('ntfyPass').value = config.NTFY_PASS || '';
@@ -2589,16 +2501,6 @@
                 $('currentVersion').textContent = currentVersion;
                 log(line);
                 updateReleaseMatch();
-            } else if (line.startsWith('POCSAG_STATUS:')) {
-                const params = new URLSearchParams(line.substring(14).replace(/,/g, '&'));
-                const bridge = params.get('bridge') === '1';
-                const ready = params.get('ready') === '1';
-                const transmitting = params.get('tx') === '1';
-                const receiving = params.get('rx') === '1';
-                $('pocsagBridgeStatus').textContent = `Radio ${ready ? 'ready' : 'not ready'}; bridge ${bridge ? 'on' : 'off'}; RF ${receiving ? 'RX' : 'TX/off'}${transmitting ? '; transmitting' : ''}`;
-                $('pocsagBridgeStatus').style.color = bridge ? '#ffb020' : '#888';
-                if (transmitting) $('pocsagTxStatus').textContent = 'Transmission in progress…';
-                log(line);
             } else if (line.startsWith('NTFY_STATUS:')) {
                 log(line);
                 const params = new URLSearchParams(line.substring(12).replace(/,/g, '&'));
@@ -2627,7 +2529,6 @@
                     showStatus('Device clock updated', false);
                     return;
                 }
-                if (settlePocsagTx(null, line)) return;
                 if (settleConfigUploadCommand(null, line)) return;
                 if (settleMessageRestore(null, line)) return;
                 log(line);
@@ -2640,7 +2541,6 @@
                     log(line);
                     return;
                 }
-                if (settlePocsagTx(new Error(line.substring(4)), line)) return;
                 if (settleConfigUploadCommand(new Error(line.substring(4)), line)) return;
                 if (settleMessageRestore(new Error(line.substring(4)), line)) return;
                 if (line.includes('SET_TIME')) $('timeSetStatus').textContent = line.substring(4);
@@ -2711,63 +2611,6 @@
                 return false;
             });
             return writeQueue;
-        }
-
-        function settlePocsagTx(error, line = '') {
-            const pending = pocsagTxPending;
-            if (!pending) return false;
-            if (!error && line !== 'OK:POCSAG_TX') return false;
-            if (error && !line.includes('POCSAG_TX')) return false;
-            clearTimeout(pending.timer);
-            pocsagTxPending = null;
-            if (error) pending.reject(error);
-            else pending.resolve(line);
-            return true;
-        }
-
-        function sendPocsagTxCommand(command) {
-            if (pocsagTxPending) return Promise.reject(new Error('Another POCSAG transmission is already pending'));
-            return new Promise((resolve, reject) => {
-                const pending = { resolve, reject, timer: null };
-                pocsagTxPending = pending;
-                pending.timer = setTimeout(() => {
-                    settlePocsagTx(new Error('Timed out waiting for POCSAG_TX'), 'ERR:POCSAG_TX timeout');
-                }, 30000);
-                Promise.resolve(sendCommand(command)).then(sent => {
-                    if (sent === false) settlePocsagTx(new Error('Could not send POCSAG_TX'), 'ERR:POCSAG_TX write failed');
-                }).catch(error => settlePocsagTx(error, 'ERR:POCSAG_TX write failed'));
-            });
-        }
-
-        async function transmitManualPocsag() {
-            const ric = Number($('pocsagTxRic').value);
-            const text = $('pocsagTxText').value;
-            if (!Number.isInteger(ric) || ric < 1 || ric > POCSAG_MAX_RIC) {
-                showStatus('RIC must be an integer between 1 and 2097151', true);
-                return;
-            }
-            if (!/^[\x20-\x7E]+$/.test(text) || text.length > 80) {
-                showStatus('Message must contain 1–80 printable ASCII characters', true);
-                return;
-            }
-            const button = $('btnPocsagTx');
-            button.disabled = true;
-            $('pocsagTxStatus').textContent = `Transmitting to RIC ${ric}…`;
-            $('pocsagTxStatus').style.color = '#ffb020';
-            try {
-                await sendPocsagTxCommand(`POCSAG_TX ${ric} ${text}`);
-                $('pocsagTxStatus').textContent = `Transmission complete for RIC ${ric}.`;
-                $('pocsagTxStatus').style.color = '#7ee2a8';
-            } catch (error) {
-                $('pocsagTxStatus').textContent = `Transmission failed: ${error.message}`;
-                $('pocsagTxStatus').style.color = '#ff8080';
-            } finally {
-                button.disabled = false;
-            }
-        }
-
-        function updatePocsagTxCharCount() {
-            $('pocsagTxCharCount').textContent = `${$('pocsagTxText').value.length}/80`;
         }
 
         function settlePing(value) {
@@ -2999,66 +2842,41 @@
             throw lastError || new Error('Release asset download failed');
         }
 
-        function releaseChannelFor(release) {
-            const tag = String(release.tag_name || '');
-            if (!release.prerelease && /^v\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(tag)) return 'release';
-            if (/^(?:nightly|rc)-\d{8}-\d{6}$/.test(tag)) return 'nightly';
-            if (/^alpha-/.test(tag)) return 'alpha';
-            return '';
-        }
-
-        async function applyReleaseChannel() {
-            if (flashInProgress) return;
-            if (!releasesLoaded) {
-                await loadReleases();
-                return;
-            }
-            const select = $('releaseSelect');
-            const matching = allReleaseCache.filter(release => releaseChannelFor(release) === releaseChannel);
-            releaseCache = releaseChannel === 'nightly' ? matching.slice(0, 5) : matching;
-            select.innerHTML = '';
-            manifestRequest++;
-            currentRelease = null;
-            currentManifest = null;
-            clearLocalFiles();
-            if (releaseCache.length === 0) {
-                select.appendChild(new Option(`No ${releaseChannel} releases with updater manifests found`, ''));
-                select.disabled = true;
-                $('selectedReleaseName').textContent = 'No release selected';
-                $('releaseNotes').textContent = `No compatible ${releaseChannel} releases were found.`;
-                updateReleaseLinks();
-                updateReleaseMatch();
-                setInstallReady();
-                updateFactoryAvailability();
-                return;
-            }
-            for (const release of releaseCache) {
-                const date = new Date(release.published_at).toLocaleString();
-                select.appendChild(new Option(`${release.tag_name} (${releaseChannel}) — ${date}`, release.tag_name));
-            }
-            select.disabled = false;
-            select.value = releaseCache[0].tag_name;
-            await selectRelease();
-        }
-
         async function loadReleases() {
             if (flashInProgress) return;
             const button = $('btnRefreshReleases');
             const select = $('releaseSelect');
             button.disabled = true;
             select.disabled = true;
-            releaseChannel = $('releaseChannel').value;
             $('releaseNotes').textContent = 'Loading releases…';
             try {
                 const releases = await fetchJson(
-                    `https://api.github.com/repos/${GITHUB_REPOSITORY}/releases?per_page=100`
+                    `https://api.github.com/repos/${GITHUB_REPOSITORY}/releases?per_page=50`
                 );
                 if (flashInProgress) return;
-                allReleaseCache = releases
+                releaseCache = releases
                     .filter(release => !release.draft && releaseAsset(release, 'firmware.bin') && releaseAsset(release, 'manifest.json'))
                     .sort((a, b) => new Date(b.published_at) - new Date(a.published_at));
-                releasesLoaded = true;
-                await applyReleaseChannel();
+                select.innerHTML = '';
+                if (releaseCache.length === 0) {
+                    select.appendChild(new Option('No releases with updater manifests found', ''));
+                    currentRelease = null;
+                    currentManifest = null;
+                    clearLocalFiles();
+                    $('selectedReleaseName').textContent = 'No release selected';
+                    $('releaseNotes').textContent = 'No compatible releases were found.';
+                    setInstallReady();
+                    updateFactoryAvailability();
+                    return;
+                }
+                for (const release of releaseCache) {
+                    const date = new Date(release.published_at).toLocaleString();
+                    const label = `${release.tag_name}${release.prerelease ? ' (alpha)' : ''} — ${date}`;
+                    select.appendChild(new Option(label, release.tag_name));
+                }
+                select.disabled = false;
+                select.value = releaseCache[0].tag_name;
+                await selectRelease();
             } catch (e) {
                 if (flashInProgress) return;
                 select.innerHTML = '';
@@ -3074,16 +2892,13 @@
             if (!manifest || typeof manifest !== 'object') throw new Error('Invalid release manifest');
             const expected = {
                 ...UPDATE_LAYOUT,
-                version: release.tag_name,
-                channel: releaseChannel
+                environment: UPDATE_ENVIRONMENT,
+                version: release.tag_name
             };
             for (const [key, value] of Object.entries(expected)) {
                 if (manifest[key] !== value) {
                     throw new Error(`Unsupported manifest ${key}: ${manifest[key]}`);
                 }
-            }
-            if (!UPDATE_ENVIRONMENTS.includes(manifest.environment)) {
-                throw new Error(`Unsupported manifest environment: ${manifest.environment}`);
             }
             if (manifest.name !== 'Waffle') throw new Error('Manifest is not for Waffle');
             const firmwareAsset = releaseAsset(release, 'firmware.bin');
@@ -3602,14 +3417,10 @@
                 document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
                 btn.classList.add('active');
                 $('tab-' + tabId).classList.add('active');
-                if (tabId === 'pocsag') {
-                    updatePocsagTxCharCount();
-                    updatePocsagBridgeStatus();
-                    if (port) sendCommand('POCSAG_STATUS');
-                } else if (tabId === 'update') {
+                if (tabId === 'update') {
                     updateMode = true;
                     updateConnBadge(!!port);
-                    if (!releasesLoaded) loadReleases();
+                    if (releaseCache.length === 0) loadReleases();
                     if (port) requestDeviceVersion();
                 } else if (tabId === 'settings') {
                     refreshNotificationEditor();
@@ -3624,40 +3435,8 @@
 
         $('btnGetConfig').addEventListener('click', () => sendCommand('CONFIG_GET'));
         $('btnNtfyStatus').addEventListener('click', () => sendCommand('NTFY_STATUS'));
-        $('btnPocsagTx').addEventListener('click', transmitManualPocsag);
-        $('btnPocsagStatus').addEventListener('click', () => sendCommand('POCSAG_STATUS'));
-        $('customCommandForm').addEventListener('submit', async (event) => {
-            event.preventDefault();
-            const input = $('customCommand');
-            const command = input.value.trim();
-            if (!command) {
-                showStatus('Enter a custom command first', true);
-                return;
-            }
-            const byteLength = new TextEncoder().encode(command).length;
-            if (byteLength > SERIAL_CMD_MAX_BYTES) {
-                showStatus(`Command is ${byteLength} bytes; maximum is ${SERIAL_CMD_MAX_BYTES}`, true);
-                return;
-            }
-            const sent = await sendCommand(command);
-            if (sent) {
-                input.value = '';
-                showStatus('Custom command sent', false);
-            } else {
-                showStatus('Could not send the custom command', true);
-            }
-        });
-        $('btnPocsagWriteConfig').addEventListener('click', writeConfigToDevice);
-        $('pocsagTxText').addEventListener('input', updatePocsagTxCharCount);
-        $('pocsagBridgeEnabled').addEventListener('change', updatePocsagBridgeStatus);
-        $('wifiEnabled').addEventListener('change', updatePocsagBridgeStatus);
-        $('ntfyEnabled').addEventListener('change', updatePocsagBridgeStatus);
         $('btnCheckVersion').addEventListener('click', requestDeviceVersion);
         $('btnRefreshReleases').addEventListener('click', loadReleases);
-        $('releaseChannel').addEventListener('change', () => {
-            releaseChannel = $('releaseChannel').value;
-            applyReleaseChannel();
-        });
         $('releaseSelect').addEventListener('change', selectRelease);
         $('btnFlashRelease').addEventListener('click', flashSelectedRelease);
         $('manifestFile').addEventListener('change', useLocalManifest);
@@ -3667,6 +3446,22 @@
         $('btnEraseFlash').addEventListener('click', eraseEntireFlash);
         $('messageOrder').addEventListener('change', () => {
             messageNewestFirst = $('messageOrder').value !== 'oldest';
+        });
+        const loggerControls = {
+            logSystem: 'SYSTEM',
+            logMain: 'MAIN',
+            logRadio: 'RADIO',
+            logWifi: 'WIFI',
+            logSpiffs: 'SPIFFS',
+            logUi: 'UI',
+            logLed: 'LED'
+        };
+        Object.entries(loggerControls).forEach(([id, logger]) => {
+            $(id).addEventListener('change', () => {
+                sendCommand('CONFIG_SET ' + JSON.stringify({
+                    LOGGERS: { [logger]: $(id).checked }
+                }));
+            });
         });
         $('debugVerbose').addEventListener('change', () => {
             sendCommand('CONFIG_SET ' + JSON.stringify({
@@ -3704,7 +3499,7 @@
                 showStatus('A configuration upload is already in progress', true);
                 return false;
             }
-            if (messageExportActive || messageRestorePending || configExportResolve || pongResolve || configUploadPending || pocsagTxPending) {
+            if (messageExportActive || messageRestorePending || configExportResolve || pongResolve || configUploadPending) {
                 showStatus('Wait for the current serial, backup, restore, or message operation to finish', true);
                 return false;
             }
@@ -3805,8 +3600,7 @@
                         LED: $('logLed').checked
                     },
                     FREQUENCY: frequency,
-                    OFFSET: frequencyOffset,
-                    POCSAG_BRIDGE_ENABLED: $('pocsagBridgeEnabled').checked
+                    OFFSET: frequencyOffset
                 }), 'OK:BEGIN');
                 await sleep(200);
 
@@ -3839,8 +3633,7 @@
                     ntfyUser: $('ntfyUser').value,
                     ntfyPass: $('ntfyPass').value,
                     ntfyTopic: ntfyTopic,
-                    ntfyPollInterval: ntfyPollInterval,
-                    pocsagBridge: $('pocsagBridgeEnabled').checked
+                    ntfyPollInterval: ntfyPollInterval
                 }), 'OK:WIFI_BEGIN');
                 await sleep(200);
 
@@ -3890,8 +3683,6 @@
                 }
 
                 text.textContent = 'Config written successfully!';
-                $('pocsagBridgeStatus').textContent = $('pocsagBridgeEnabled').checked ? 'Enabled and saved' : 'Disabled and saved';
-                $('pocsagBridgeStatus').style.color = $('pocsagBridgeEnabled').checked ? '#ffb020' : '#888';
                 if (invalidRics.length) {
                     showStatus(`Config written; RIC slot(s) ${invalidRics.join(', ')} cannot match over the air`, true);
                 } else {
@@ -4387,8 +4178,6 @@
             $('btnConnect').disabled = true;
         }
 
-        updatePocsagTxCharCount();
-        updatePocsagBridgeStatus();
         updateTimeSourceHelp();
         buildAddressTable();
         buildNotificationEditor();

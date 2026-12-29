@@ -75,15 +75,6 @@ public:
     // Enter continuous RX mode.
     int startRx();
 
-    // Retune subsequent RX and TX operations to the given frequency (MHz).
-    int setFrequency(float mhz);
-
-#if defined(SX1278)
-    int stopRx();
-    int transmitMessage(uint32_t ric, const char *text, size_t length);
-    int transmitCarrier(uint32_t durationMs);
-#endif
-
     // Poll radio hardware and process any pending data.
     // Returns number of decoded messages waiting.
     int available();
@@ -184,10 +175,6 @@ private:
 
 #else
     // --- SX1278 packet mode: direct register access ---
-    int writeRegStatus(uint8_t addr, uint8_t value);
-    int readRegStatus(uint8_t addr, uint8_t *value);
-    int waitForMode(uint8_t expectedMode, uint8_t *lastMode, uint8_t *lastIrqFlags);
-    int enterStandby(int64_t *nextBitDeadlineUs = nullptr);
     void writeReg(uint8_t addr, uint8_t value);
     uint8_t readReg(uint8_t addr);
     void writeRegs(uint8_t addr, const uint8_t *data, size_t len);
@@ -195,46 +182,12 @@ private:
     void readFifo(uint8_t *data, size_t len);
     int configFSK();
     int setSyncWord(uint32_t syncWord);
-    int writeFrequencyRaw(uint32_t frf);
-    int configureTxPa();
-    typedef struct {
-        int64_t startUs;
-        int64_t nextDeadlineUs;
-        uint32_t bitIndex;
-        bool errorPending;
-        bool errorStartLate;
-        uint32_t errorBit;
-        int errorCodewordBit;
-        int64_t errorOffsetUs;
-    } PocsagTxTiming;
-    typedef struct {
-        bool pending;
-        bool read;
-        bool frequency;
-        uint8_t reg;
-        uint8_t value;
-        uint32_t frf;
-        int code;
-    } PocsagSpiError;
-    typedef struct {
-        bool pending;
-        bool timing;
-        int64_t offsetUs;
-        uint8_t mode;
-        uint8_t irqFlags;
-    } PocsagModeError;
-
-    bool _deferTxErrors = false;
-    PocsagSpiError _spiError = {};
-    PocsagModeError _standbyError = {};
-    PocsagModeError _txEntryError = {};
-
-    int transmitCodeword(uint32_t codeword, uint32_t baseFrf, PocsagTxTiming *timing);
     static void IRAM_ATTR dio0IsrHandler(void *arg);
 #endif
 
     // --- Shared methods ---
     int reset();
+    int setFrequency(float mhz);
     void processRadio();
     void processCodeword(uint32_t cw, int codewordIndex);
     uint32_t bchDecode(uint32_t cw, bool *ok);

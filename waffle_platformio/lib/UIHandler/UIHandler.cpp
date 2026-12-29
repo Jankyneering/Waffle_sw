@@ -405,12 +405,6 @@ void UIHandler::setWifiRSSI(int rssi) {
     _redrawFlag++;
 }
 
-void UIHandler::setPocsagBridge(bool enabled) {
-    if (_pocsagBridge == enabled) return;
-    _pocsagBridge = enabled;
-    _redrawFlag++;
-}
-
 const char *UIHandler::getEditedCallsign() {
     return _editCallsign;
 }
@@ -492,13 +486,9 @@ void UIHandler::createMenuBar(u8g2_t *u8g2, const char *title) {
     if (_unreadCount > 0) {
         u8g2_DrawBitmap(u8g2, 94, 2, 2, 7, envelope);
     }
-    if (_pocsagBridge) {
-        u8g2_SetFont(u8g2, u8g2_font_6x13_mf);
-        u8g2_DrawStr(u8g2, 110, 10, "TX");
-    } else {
-        int displayRSSI = (_messageRSSI != -999) ? _messageRSSI : _rssi;
-        if (displayRSSI != -1) drawRSSIbars(u8g2, 110, 1, displayRSSI);
-    }
+    // Use message RSSI override when viewing a stored message, else live RSSI
+    int displayRSSI = (_messageRSSI != -999) ? _messageRSSI : _rssi;
+    if (displayRSSI != -1) drawRSSIbars(u8g2, 110, 1, displayRSSI);
 
     if (_gotXTIME && _state == UI_STATE_IDLE) {
         struct timeval tv;
