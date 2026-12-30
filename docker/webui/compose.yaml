@@ -1,0 +1,24 @@
+services:
+  webui:
+    build:
+      context: ../..
+      dockerfile: docker/webui/Dockerfile
+    image: waffle-webui:dev
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - webui-data:/data
+    environment:
+      WEBUI_CHANNEL: release
+      WEBUI_UPDATE_INTERVAL_SECONDS: "900"
+      WEBUI_REPOSITORY: Jankyneering/Waffle_sw
+      WEBUI_ALLOWED_HOSTS: "127.0.0.1,localhost,::1"
+
+volumes:
+  webui-data:

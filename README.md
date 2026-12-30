@@ -70,6 +70,7 @@ The RadioLib dependency (and the broken `RadioLib_esp32_hal`) has been replaced 
 - **⚙️ Configuration** — edit callsign, RICs, and alert priorities without reflashing.
 - **🔄 Update channels** — select feature alpha, stable release, or the latest five nightly/RC builds.
 - **🐛 Raw debug commands** — send any existing serial command from the Console tab with the same UTF-8 byte limit and upload guards as the other WebUI controls.
+- **🐳 Docker WebUI** — run a lightweight non-root container with persistent Release (`main`) or Nightly (`dev`) HTML auto-updates; see the [container guide](docker/webui/README.md).
 
 ### Display power, indicators, and scrolling
 

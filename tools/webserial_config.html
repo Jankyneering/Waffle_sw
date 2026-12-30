@@ -754,6 +754,27 @@
 
             <!-- === UPDATE TAB === -->
             <div id="tab-update" class="tab-panel">
+                <div class="card" id="webuiAutoUpdateCard" hidden>
+                    <h2>🌐 WebUI auto-update</h2>
+                    <p style="color:#aaa;font-size:0.85em;">
+                        Download the WebUI HTML from the selected branch. This container-wide setting is shared by all users and is independent of the firmware release channel below.
+                    </p>
+                    <form id="webuiUpdateForm" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin:10px 0;">
+                        <div>
+                            <label for="webuiUpdateChannel">WebUI source</label>
+                            <select id="webuiUpdateChannel">
+                                <option value="release">Release — main</option>
+                                <option value="nightly">Nightly — dev</option>
+                                <option value="off">Disabled</option>
+                            </select>
+                        </div>
+                        <button type="submit" class="primary" id="btnWebuiUpdateSave">Save &amp; check now</button>
+                        <button type="button" id="btnWebuiUpdateRefresh">Refresh status</button>
+                    </form>
+                    <div id="webuiUpdateStatus" style="color:#888;font-size:0.85em;margin-top:8px;">Loading updater status…</div>
+                    <div id="webuiUpdateDetails" style="color:#888;font-size:0.78em;margin-top:8px;white-space:pre-wrap;overflow-wrap:anywhere;"></div>
+                </div>
+
                 <div class="card">
                     <h2>🔄 Firmware Update</h2>
                     <p style="color:#aaa;font-size:0.85em;">
@@ -3453,6 +3474,92 @@
             }
         }
 
+        function webuiChannelLabel(channel) {
+            const labels = {
+                release: 'Release (main)',
+                nightly: 'Nightly (dev)',
+                off: 'Disabled'
+            };
+            return labels[channel] || 'Unknown channel';
+        }
+
+        function webuiUpdateTime(value) {
+            return value ? new Date(value).toLocaleString() : 'Never';
+        }
+
+        function renderWebuiUpdateStatus(status) {
+            $('webuiAutoUpdateCard').hidden = false;
+            $('webuiUpdateChannel').value = status.channel;
+            const active = status.activeSource === 'download'
+                ? `Downloaded ${status.activeChannel ? webuiChannelLabel(status.activeChannel) : 'WebUI'}`
+                : 'Built into the container';
+            const lines = [
+                `Auto-update: ${status.autoUpdate ? `${webuiChannelLabel(status.channel)}; every ${status.updateIntervalSeconds} seconds` : 'Disabled'}`,
+                `Active WebUI: ${active}`,
+                `Last check: ${webuiUpdateTime(status.lastCheckAt)}`,
+                `Last successful check: ${webuiUpdateTime(status.lastSuccessAt)}`,
+                `Active SHA-256: ${status.activeSha256 || 'Unavailable'}`
+            ];
+            if (status.updateInProgress) lines.push('Update in progress…');
+            $('webuiUpdateDetails').textContent = lines.join('\n');
+            $('webuiUpdateStatus').textContent = status.lastError
+                ? `Last update failed: ${status.lastError}`
+                : (status.updateInProgress ? 'Checking for updates…' : 'Updater status loaded');
+            $('webuiUpdateStatus').style.color = status.lastError ? '#ff8080' : '#888';
+        }
+
+        let webuiUpdateRequestSerial = 0;
+
+        async function refreshWebuiUpdateStatus(showErrors = false) {
+            const requestSerial = ++webuiUpdateRequestSerial;
+            try {
+                const response = await fetch('/api/webui/status', {
+                    cache: 'no-store',
+                    headers: { 'Accept': 'application/json' }
+                });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const status = await response.json();
+                if (requestSerial !== webuiUpdateRequestSerial) return null;
+                renderWebuiUpdateStatus(status);
+                return status;
+            } catch (error) {
+                if (requestSerial !== webuiUpdateRequestSerial) return null;
+                $('webuiAutoUpdateCard').hidden = true;
+                if (showErrors) showStatus(`WebUI updater status unavailable: ${error.message}`, true);
+                return null;
+            }
+        }
+
+        async function saveWebuiUpdateChannel(event) {
+            event.preventDefault();
+            const button = $('btnWebuiUpdateSave');
+            const channel = $('webuiUpdateChannel').value;
+            const requestSerial = ++webuiUpdateRequestSerial;
+            button.disabled = true;
+            try {
+                const response = await fetch('/api/webui/settings', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json'
+                    },
+                    body: JSON.stringify({ channel })
+                });
+                const result = await response.json().catch(() => ({ error: `HTTP ${response.status}` }));
+                if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+                if (requestSerial !== webuiUpdateRequestSerial) return;
+                renderWebuiUpdateStatus(result);
+                showStatus(`WebUI auto-update saved: ${webuiChannelLabel(channel)}`, false);
+            } catch (error) {
+                if (requestSerial === webuiUpdateRequestSerial) {
+                    showStatus(`Could not save WebUI auto-update: ${error.message}`, true);
+                }
+            } finally {
+                button.disabled = false;
+                refreshWebuiUpdateStatus(false);
+            }
+        }
+
         function openUpdatePanel() {
             if (flashInProgress) return;
             updateMode = true;
@@ -3472,6 +3579,7 @@
                 if (tabId === 'update') {
                     updateMode = true;
                     updateConnBadge(!!port);
+                    refreshWebuiUpdateStatus(false);
                     if (!releasesLoaded) loadReleases();
                     if (port) requestDeviceVersion();
                 } else if (tabId === 'settings') {
@@ -3508,6 +3616,8 @@
                 showStatus('Could not send the custom command', true);
             }
         });
+        $('webuiUpdateForm').addEventListener('submit', saveWebuiUpdateChannel);
+        $('btnWebuiUpdateRefresh').addEventListener('click', () => refreshWebuiUpdateStatus(true));
         $('btnCheckVersion').addEventListener('click', requestDeviceVersion);
         $('btnRefreshReleases').addEventListener('click', loadReleases);
         $('releaseChannel').addEventListener('change', () => {
@@ -4239,6 +4349,7 @@
             $('btnConnect').disabled = true;
         }
 
+        refreshWebuiUpdateStatus(false);
         updateTimeSourceHelp();
         buildAddressTable();
         buildNotificationEditor();

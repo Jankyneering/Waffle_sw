@@ -19,9 +19,16 @@ Coverage includes:
   targets, and packaging preflight ordering.
 - WebUI raw-command validation, release-channel filtering, manifest checks,
   and deferred firmware-logger writes.
+- WebUI updater downloads, total watchdog deadlines (including an uninterruptible
+  connect), cancellation, stale-write prevention, truncated-response recovery,
+  conditional requests, crash-safe restart recovery, same-channel persistence,
+  and volume writability.
+- Worker wake-up, atomic-write directory fsync, dynamic HEAD routing, anti-framing
+  headers, Host/Origin validation, settings API validation, out-of-order WebUI
+  request guards, and minimal container build-context configuration.
 - Source checks that the deferred TX feature and its schema/controls are
   absent and the known-working RX start sequence remains intact.
 
 These are host and static checks only. They do not verify SX1278 register
-behavior, over-air reception, or on-pager state. Those checks require the
-actual hardware.
+behavior, over-air reception, on-pager state, or the container image build.
+Hardware and Docker/Podman runtime checks require those respective environments.
