@@ -160,6 +160,11 @@ PlatformIO also generates `sdkconfig.<environment>`. An existing environment
 platform or ESP-IDF update. A clean target does not make the configuration
 rely on defaults.
 
+Both S3 Mini environments must use `CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG` as the
+primary console. The secondary USB serial console is output-only and cannot
+receive WebUI commands. Keep `CONFIG_ESP_CONSOLE_SECONDARY_NONE=y` and the
+matching `CONFIG_CONSOLE_UART_NUM=-1` alias.
+
 ## Run the host tests
 
 With the Python environment active, run:

@@ -198,8 +198,13 @@ class ReleaseToolTests(unittest.TestCase):
         self.assertIn("--validate-only", workflow)
         self.assertLess(
             workflow.index("Check packaging tool channel support"),
+            workflow.index("Run host tests"),
+        )
+        self.assertLess(
+            workflow.index("Run host tests"),
             workflow.index("Install PlatformIO"),
         )
+        self.assertIn("python tests/host/run_tests.py", workflow)
 
     def test_workflow_channel_targets(self):
         alpha = (WORKFLOWS / "alpha.yml").read_text()
@@ -269,6 +274,46 @@ class WebUiTests(unittest.TestCase):
 
 
 class SourceTreeTests(unittest.TestCase):
+    def test_s3_firmware_uses_primary_usb_serial_console(self):
+        for environment in ("debug", "release"):
+            with self.subTest(environment=environment):
+                path = (
+                    ROOT / "waffle_platformio"
+                    / f"sdkconfig.lolin-s3-mini-sx1278-{environment}"
+                )
+                config = path.read_text()
+
+                def value(name):
+                    match = re.search(rf"^{re.escape(name)}=(.+)$", config, re.MULTILINE)
+                    return match.group(1) if match else None
+
+                for name, expected in {
+                    "CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG": "y",
+                    "CONFIG_ESP_CONSOLE_SECONDARY_NONE": "y",
+                    "CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED": "y",
+                    "CONFIG_ESP_CONSOLE_UART_NUM": "-1",
+                    "CONFIG_ESP_CONSOLE_ROM_SERIAL_PORT_NUM": "4",
+                    "CONFIG_ESP_STDIO_MAX_VFS_ENTRIES": "2",
+                    "CONFIG_CONSOLE_UART_NUM": "-1",
+                }.items():
+                    self.assertEqual(value(name), expected, name)
+                for name in (
+                    "CONFIG_ESP_CONSOLE_UART_DEFAULT",
+                    "CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG",
+                    "CONFIG_ESP_CONSOLE_UART",
+                    "CONFIG_ESP_CONSOLE_UART_BAUDRATE",
+                    "CONFIG_CONSOLE_UART_DEFAULT",
+                    "CONFIG_CONSOLE_UART",
+                    "CONFIG_CONSOLE_UART_BAUDRATE",
+                ):
+                    self.assertIsNone(value(name), name)
+
+        main = (ROOT / "waffle_platformio" / "src" / "main.cpp").read_text()
+        self.assertIn(
+            "#if defined(S3MINI) && defined(CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG)",
+            main,
+        )
+
     def test_tx_firmware_feature_is_absent(self):
         paths = [
             ROOT / "waffle_platformio" / "src" / "main.cpp",
