@@ -5,16 +5,132 @@ and the serial commands in the current source.
 
 ## Data files
 
-| File | Purpose |
-|------|---------|
-| `waffle_platformio/data/config.json` | Pager, radio, RIC, display, logger, WiFi, DAPNET, and ntfy settings |
-| `waffle_platformio/data/ringtones.json` | Ten shared custom melodies |
-| `waffle_platformio/data/messages.csv` | Stored messages; empty in factory data |
-| `waffle_platformio/partitions.csv` | NVS, otadata, application, and SPIFFS layout |
+### Host files and device paths
+
+The host directory `waffle_platformio/data/` is not a directory on the ESP32.
+`buildfs` packages its files into a SPIFFS image. At runtime, the firmware
+mounts the SPIFFS partition at `/spiffs`.
+
+| Host factory input | Device path | Contents |
+|--------------------|-------------|----------|
+| `waffle_platformio/data/config.json` | `/spiffs/config.json` | Pager, radio, RIC, display, logger, WiFi, DAPNET, and ntfy settings |
+| `waffle_platformio/data/ringtones.json` | `/spiffs/ringtones.json` | Ten shared custom melodies |
+| `waffle_platformio/data/messages.csv` | `/spiffs/messages.csv` | Stored messages; empty in factory data |
+| `waffle_platformio/partitions.csv` | Not a SPIFFS file | Flash partition layout used by the build and flashing tools |
+
+The firmware creates `/spiffs/dapnet_last.txt` and `/spiffs/ntfy_last.txt` at
+runtime. They have no checked-in factory input.
 
 The checked-in files are factory inputs. Do not add private credentials,
 personal RICs, or private messages to them. Use the WebUI to configure a pager
 and to create private backups.
+
+### Flash partition layout
+
+`waffle_platformio/partitions.csv` currently defines these partitions:
+
+| Partition | Type | Offset | Size | End, exclusive |
+|-----------|------|--------|------|----------------|
+| `nvs` | data, NVS | `0x9000` | `0x5000` | `0xe000` |
+| `otadata` | data, OTA | `0xe000` | `0x2000` | `0x10000` |
+| `app0` | application, `ota_0` | `0x10000` | `0x200000` | `0x210000` |
+| `spiffs` | data, SPIFFS | `0x210000` | `0xF0000` | `0x300000` |
+
+The SPIFFS partition is 983040 bytes (960 KiB). These offsets identify whole
+partitions, not individual files. SPIFFS manages object placement inside its
+partition. Do not assign a fixed flash address to `config.json`, a message, or
+another file.
+
+`firmware.bin` is an application image for `app0` at `0x10000`. `spiffs.bin` is
+an image of the SPIFFS partition at `0x210000`, built from `data/`. Neither
+image is a file inside `/spiffs`.
+
+The firmware uses these mount settings:
+
+- `base_path = "/spiffs"` sets the device-side VFS path.
+- `partition_label = NULL` selects the first SPIFFS partition. The current CSV
+  contains one SPIFFS partition, at `0x210000`.
+- `max_files = 10` limits simultaneously open files. It is not a limit of ten
+  stored files.
+- `format_if_mount_failed = true` can format the partition when mounting fails.
+  A mount failure can therefore cause data loss.
+
+### Persistent files on the ESP32
+
+| Device path | Format and contents | Normal write behavior |
+|-------------|---------------------|-----------------------|
+| `/spiffs/config.json` | JSON object with the configuration keys listed below. This includes RICs, WiFi passwords, and DAPNET/ntfy credentials. | Direct truncate-and-write. No temporary or backup file is used. |
+| `/spiffs/ringtones.json` | JSON object with the `CUSTOM_RINGTONES` array for IDs 6–15. | Writes a temporary file, rotates the old file to a backup, then renames the new file. |
+| `/spiffs/messages.csv` | One stored message per physical row. Canonical rows use version 3; the parser also accepts version 2. | Appends new messages. Edits rewrite the file. Restore uses a temporary file and backup rotation. |
+| `/spiffs/dapnet_last.txt` | One newline-terminated decimal Unix timestamp. It records the newest fetched DAPNET timestamp. | Direct truncate-and-write after the timestamp advances. |
+| `/spiffs/ntfy_last.txt` | Three newline-terminated text lines: configuration hash, last message ID, and timestamp baseline. | Direct truncate-and-write when the polling state changes. |
+
+`saveConfig()` does not write `CUSTOM_RINGTONES` into `config.json`. The custom
+melodies have their own file. `CONFIG_GET` and WebUI configuration backups add
+`CUSTOM_RINGTONES` to the returned configuration object from
+`/spiffs/ringtones.json`.
+
+The two state-file formats are:
+
+```text
+/spiffs/dapnet_last.txt:
+<decimal-unix-timestamp>
+
+/spiffs/ntfy_last.txt:
+<8-lowercase-hex-digit-configuration-hash>
+<last-ntfy-message-id>
+<decimal-unix-timestamp-baseline>
+```
+
+The angle brackets show placeholders; they are not file contents. The ntfy
+message-ID line can be empty. The hash covers `NTFY_URL`, `NTFY_TOPIC`, and
+`NTFY_USER`. A hash mismatch clears the saved cursor and baseline, then writes
+a new state file. Neither state file uses temporary-file rotation.
+
+### Temporary and recovery files
+
+| Device path | Purpose |
+|-------------|---------|
+| `/spiffs/ringtones.json.tmp` | Staged replacement for the custom-ringtone store |
+| `/spiffs/ringtones.json.bak` | Previous custom-ringtone store during replacement |
+| `/spiffs/messages.restore` | Staged canonical v3 rows during message restore |
+| `/spiffs/messages.backup` | Previous message store during restore |
+
+These files are normally absent after a successful operation. During boot
+recovery, the firmware handles message and ringtone files in the same way:
+
+- If the active file is missing and its backup exists, it renames the backup to
+  the active path.
+- If both the active file and backup exist, it removes the backup.
+- It removes the staged temporary file.
+
+An interrupted direct write to `config.json`, `dapnet_last.txt`, or
+`ntfy_last.txt` has no equivalent backup recovery.
+
+### Updates, reset, and erasure
+
+- A normal application update does not replace the SPIFFS image. It preserves
+  the device configuration, messages, ringtones, and state files.
+- `uploadfs` writes the host `waffle_platformio/data/` image. It can replace the
+  device configuration, ringtones, and messages. Back up the pager first. See
+  [Erase operations](development.md#erase-operations).
+- `MSG_CLEAR` removes `/spiffs/messages.restore` and
+  `/spiffs/messages.backup`, then truncates `/spiffs/messages.csv`. Other files
+  remain.
+- `FACTORY_RESET` removes `/spiffs/config.json`, `/spiffs/messages.csv`, the
+  active/temporary/backup custom-ringtone files, and the message
+  restore/backup files. It then restarts. It does not remove
+  `/spiffs/dapnet_last.txt` or `/spiffs/ntfy_last.txt`. It is not an NVS or
+  whole-chip erase.
+- Full factory recovery or `erase_flash` can erase the application, SPIFFS, and
+  NVS. Use it only when you intend to remove all of them.
+- `SPIFFS_LS` lists the names and available sizes of files currently in
+  `/spiffs`.
+
+WebUI backup downloads are host-side files. Restoring a backup writes its
+contents to the device files above; it does not save the downloaded backup JSON
+as a file. The firmware's `.bak` and `.backup` files are internal recovery
+files, not WebUI backup downloads.
 
 ## Configuration keys
 
@@ -146,8 +262,9 @@ an inbound port or a public IP address.
   publication without a RIC, or without a matching enabled RIC, is ignored. It
   is not stored as an unaddressed message.
 - Polling uses the ntfy `poll=1` API and Basic Auth when credentials are set.
-- `/spiffs/ntfy_last.txt` stores the message cursor and initial timestamp
-  baseline. This prevents cached messages from appearing again after restart.
+- `/spiffs/ntfy_last.txt` stores the configuration hash, message cursor, and
+  initial timestamp baseline in the three-line format above. This prevents
+  cached messages from appearing again after restart.
 - Changing the server, topic, or username resets the cursor.
 - Polling can delay delivery by the poll interval and network conditions.
 - ntfy mode keeps WiFi connected and can use more power than periodic DAPNET
