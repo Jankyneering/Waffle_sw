@@ -1,3 +1,4 @@
+import csv
 import hashlib
 import json
 import re
@@ -130,6 +131,54 @@ class DocumentationTests(unittest.TestCase):
             re.findall(r"^\| `([A-Z_]+)(?: [^`]*)?` \|", serial, re.MULTILINE)
         )
         self.assertEqual(documented, commands)
+
+    def test_spiffs_reference_covers_every_literal_device_file(self):
+        source = (ROOT / "waffle_platformio" / "src" / "main.cpp").read_text(
+            encoding="utf-8"
+        )
+        paths = set(re.findall(r'"(/spiffs/[^"%\s]+)"', source))
+        expected = {
+            "/spiffs/config.json",
+            "/spiffs/ringtones.json",
+            "/spiffs/ringtones.json.tmp",
+            "/spiffs/ringtones.json.bak",
+            "/spiffs/messages.csv",
+            "/spiffs/messages.restore",
+            "/spiffs/messages.backup",
+            "/spiffs/dapnet_last.txt",
+            "/spiffs/ntfy_last.txt",
+        }
+        self.assertEqual(paths, expected)
+        reference = (ROOT / "docs" / "reference.md").read_text(encoding="utf-8")
+        for path in sorted(paths):
+            with self.subTest(path=path):
+                self.assertIn(f"`{path}`", reference)
+
+    def test_storage_reference_matches_partitions_and_mount_settings(self):
+        partition_source = (
+            ROOT / "waffle_platformio" / "partitions.csv"
+        ).read_text(encoding="utf-8")
+        rows = [
+            [value.strip() for value in row]
+            for row in csv.reader(partition_source.splitlines())
+            if row and not row[0].lstrip().startswith("#")
+        ]
+        reference = (ROOT / "docs" / "reference.md").read_text(encoding="utf-8")
+        for row in rows:
+            name, _, _, offset, size = row[:5]
+            with self.subTest(partition=name):
+                self.assertIn(f"| `{name}` |", reference)
+                self.assertIn(f"`{offset}`", reference)
+                self.assertIn(f"`{size}`", reference)
+        for setting in (
+            'base_path = "/spiffs"',
+            "partition_label = NULL",
+            "max_files = 10",
+            "format_if_mount_failed = true",
+        ):
+            with self.subTest(setting=setting):
+                self.assertIn(f"`{setting}`", reference)
+        self.assertIn("983040 bytes (960 KiB)", reference)
 
     def test_renderer_has_no_task_specific_compiler_fallback(self):
         for path in (ROOT / "tools" / "ui_docs").rglob("*"):
