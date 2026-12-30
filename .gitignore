@@ -6,3 +6,7 @@ build
 *Log.yaml
 waffle_platformio/build/CMakeFiles/CMakeConfigureLog.yaml
 waffle_platformio/build/*
+
+# Generated UI documentation and its stubs are source files, not runtime logs.
+!docs/ui/*.png
+!tools/ui_docs/include/esp_log.h
