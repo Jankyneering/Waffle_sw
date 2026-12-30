@@ -1,0 +1,1849 @@
+{
+  "schema_version": 1,
+  "render_type": "code-generated host render of the real u8g2 framebuffer",
+  "hardware_verified": false,
+  "display": {
+    "controller": "ST7567 enhanced DG128064I",
+    "setup": "u8g2_Setup_st7567_enh_dg128064i_f",
+    "firmware_defines": [
+      "ST7567",
+      "RELEASE",
+      "S3MINI"
+    ],
+    "logical_rotation": "U8G2_R0",
+    "firmware_flip_mode": 1,
+    "firmware_contrast": 200,
+    "width": 128,
+    "height": 64
+  },
+  "fixture_disclosure": {
+    "label": "EXAMPLE FIXTURE DATA - NOT HARDWARE DATA",
+    "callsign": "EXAMPLE",
+    "code_revision": "host-render",
+    "detail_timestamp": "2025-01-01T00:00:00Z",
+    "reset_reason": "Power on (stubbed)",
+    "dynamic_values": "All callsign, message, RIC, RSSI, unread-count and Wi-Fi values are invented examples defined in tools/ui_docs/capture.cpp.",
+    "wall_clock": "Disabled with setXTIME(false); esp_timer is fixed."
+  },
+  "coverage": {
+    "capture_count": 55,
+    "captured_states": [
+      "ABOUT",
+      "BLANK",
+      "CONFIRM_DELETE",
+      "CONFIRM_ERASE",
+      "CONFIRM_FACTORY",
+      "IDLE",
+      "MARK_READ",
+      "MENU",
+      "MESSAGES",
+      "MESSAGE_DETAIL",
+      "MESSAGE_OPTIONS",
+      "POPUP_MESSAGE",
+      "SETTINGS",
+      "SET_RICS",
+      "SPLASH"
+    ],
+    "unreachable_states": [
+      {
+        "state": "SET_CALLSIGN",
+        "reason": "Drawing and button handlers exist, but no current public UIHandler transition enters this state; callsign editing is identified in the source as web-UI-only."
+      }
+    ]
+  },
+  "limitations": [
+    "These are code-generated host renders, not hardware photos; no hardware verification was performed.",
+    "PNGs show the logical U8G2_R0 framebuffer. ST7567 flip mode, contrast, SPI/GPIO electrical behavior and panel timing are not emulated.",
+    "Fixed esp_timer time suppresses automatic ticker/detail/popup scrolling. Manual detail scrolling is captured; time-dependent popup and idle ticker phases are not exhaustive.",
+    "Idle wall-clock time is hidden for determinism; the example detail timestamp is rendered in UTC."
+  ],
+  "firmware_menus": {
+    "root": {
+      "count": 4,
+      "items": [
+        "Messages",
+        "Settings",
+        "About",
+        "Back"
+      ]
+    },
+    "settings": {
+      "count": 10,
+      "items": [
+        "RICs",
+        "WiFi",
+        "Message order",
+        "Debug log",
+        "Backlight",
+        "LCD sleep",
+        "Erase messages",
+        "Factory reset",
+        "About",
+        "Back"
+      ]
+    },
+    "message_options": {
+      "count": 4,
+      "items": [
+        "Mark as read",
+        "Mark as unread",
+        "Delete",
+        "Back"
+      ]
+    }
+  },
+  "sources": {
+    "tools/ui_docs/capture.cpp": "a2e6b49af709a6e0756ddc30193d7a65bd06dd648918851eaac5edef31f2aa41",
+    "tools/ui_docs/include/driver/gpio.h": "0a88d2c7998f877ac3e53cac300ca0bf45298135bf01186da88f12f162967aa1",
+    "tools/ui_docs/include/driver/spi_master.h": "ff88f02379bfd873c0645f657e065d3233e34a73e8c12a5c189ded4e520f291f",
+    "tools/ui_docs/include/esp_log.h": "77e27ff21a5a583318db6dd52b19ad72c9f45ff4810aa8827014075cda2ac663",
+    "tools/ui_docs/include/esp_timer.h": "718239085b995f59a6944e28099d5229711c5618510d2374873b6157762161bb",
+    "tools/ui_docs/include/freertos/FreeRTOS.h": "17749a93e26a227fcf1dd0138b6ea3e27857df31faa776147a19caa3efeeec72",
+    "tools/ui_docs/include/freertos/semphr.h": "4460a1f61e824670799683b679288690668999efb985e55e664f8e3ab4a5d1cb",
+    "tools/ui_docs/include/freertos/task.h": "a13bcb030a287befe52b2a87f26aaf66790e62e915319cd1a9755eb56c08c926",
+    "tools/ui_docs/include/sdkconfig.h": "798dd487c1fae90bf495c5b8997c16b0cacf0f5b2b0e6778f47e1573e3d2a6bb",
+    "tools/ui_docs/include/u8g2_esp32_hal.h": "613b28a9a61cba720f9f2ac98a64eabad4298527ce07680fd38883629d1d3f69",
+    "tools/ui_docs/render.py": "dd89f9fbb7f46f5d31332f69b3847857702b155cf3ee631b9a7add63c2fba842",
+    "waffle_platformio/components/u8g2/csrc/u8g2_bitmap.c": "04a85f7ccc9e646a6bafe781c16cc22633d5d2bcd0bf13b18973d72afd56da5d",
+    "waffle_platformio/components/u8g2/csrc/u8g2_box.c": "d329109913b00cfc42038cec55c07b0d8faf50e5995808fa0e0c132a5afd37c5",
+    "waffle_platformio/components/u8g2/csrc/u8g2_buffer.c": "9ca065a47345bb6bba3f7a81cad60ad7a15c3f2ca926137ad20f1e0ef1df4609",
+    "waffle_platformio/components/u8g2/csrc/u8g2_cleardisplay.c": "e1ca6ab2e977d9b1e6c72e020c80f6ea38dcab61eb9177e7b0b68ea5c6847c00",
+    "waffle_platformio/components/u8g2/csrc/u8g2_d_memory.c": "95a7e83a166b378afb2a6cb6dca5ec4e74eaa436b68e691d9f005e05a3c073a2",
+    "waffle_platformio/components/u8g2/csrc/u8g2_d_setup.c": "b20f5822148a38bc58e76716124060efe238e999dec049b1e15635d6f303c8b3",
+    "waffle_platformio/components/u8g2/csrc/u8g2_font.c": "3d205ff43e0da767aaf87787777ef38ae930a876702c560e7d0e60183ad9730a",
+    "waffle_platformio/components/u8g2/csrc/u8g2_fonts.c": "9d9e7008243cb2e9706176540c5b7d4850d75dd972a54a71a9993e1ae4a1903e",
+    "waffle_platformio/components/u8g2/csrc/u8g2_hvline.c": "d48b74b5796fded75809ce62066605baf994a6b10664e4229387eebbee83bcfd",
+    "waffle_platformio/components/u8g2/csrc/u8g2_intersection.c": "ed81a18801dfc27220f09162d8ec2a74cc76467bf672431dd6fac9bde66b46c4",
+    "waffle_platformio/components/u8g2/csrc/u8g2_kerning.c": "018f7c7278a837391a710729c8897ebac4cf4ca61156acd4187d9637657cb19b",
+    "waffle_platformio/components/u8g2/csrc/u8g2_line.c": "a26d7b7ab8ebe3d48a318a93ae618b04b02623c8d86ee02d18ed47b1f4f0302e",
+    "waffle_platformio/components/u8g2/csrc/u8g2_ll_hvline.c": "86fce4a252cbe32cdff4ac8bc694866136366d0311f8aaee1b0517a3c69b4ce8",
+    "waffle_platformio/components/u8g2/csrc/u8g2_setup.c": "80bf40f40e35ab010d33ac8bebb9a7035c6293645f6f6b662a31a9fe52321d15",
+    "waffle_platformio/components/u8g2/csrc/u8x8_8x8.c": "ab841ccae017a2e75977f991b0fdd6b38c0d5563a26ac1d58d4d8152a941678e",
+    "waffle_platformio/components/u8g2/csrc/u8x8_byte.c": "bb0f154d4fd7adf26b7f9f4188298d9d3e867627b6edc83385d64e26ec00cf23",
+    "waffle_platformio/components/u8g2/csrc/u8x8_cad.c": "305028d372678bc935eb856cc8dbce4aa8889325723735ba093d1f237a88a268",
+    "waffle_platformio/components/u8g2/csrc/u8x8_d_st7567.c": "47e087b5458204ec591fddd1e548fe1551bc593a57cf1cf8f94652aab1489963",
+    "waffle_platformio/components/u8g2/csrc/u8x8_display.c": "d04b8972f964401c447bf6105b9951f50cfe4b665248e9a4c875c5c32b910cdd",
+    "waffle_platformio/components/u8g2/csrc/u8x8_gpio.c": "884bc9f983276256faced6767a942ca5e79a03568b284165c0d1c4f855b0d630",
+    "waffle_platformio/components/u8g2/csrc/u8x8_setup.c": "3f50da0b74fea01a3386a3192d412aceadc09cac3e5cbb0b879c1a7e80a38886",
+    "waffle_platformio/components/u8g2/csrc/u8x8_string.c": "e1ff04b175b2ed08102d7a077f93e4d9d1d565c2df64185b22ec6705ca31529f",
+    "waffle_platformio/components/u8g2/csrc/u8x8_u16toa.c": "5a6877ecb5b0665a48f952588e5bdd173407cf4dac399bcfa75ba64dad412b42",
+    "waffle_platformio/components/u8g2/csrc/u8x8_u8toa.c": "444a0c6465a875eea039c330b4d85ca3fa582c95023697d4dcd6ea47af190489",
+    "waffle_platformio/lib/UIHandler/UIHandler.cpp": "329a2cb4c3b5796622e7a7d4a955e97925b669baccb891d37010f7a10096bd74",
+    "waffle_platformio/lib/UIHandler/UIHandler.h": "7ac256087b9bbdc410e82724ad1e852ade0bded50bfa4756a981e36ad5830fc8",
+    "waffle_platformio/lib/UIHandler/graphics.h": "18cc0caf6bfd8f9003106b3da57c8e38af1a3f7d646b23445e376286a30266bc",
+    "waffle_platformio/platformio.ini": "cf8d30605f36efda079ddae0a990b29980830a5d425b8b0b247f39c662377ac5",
+    "waffle_platformio/src/config.h": "e467da25844909465ece7791d02edeaf616c2946d8c9129e103a64ead7112a5b"
+  },
+  "captures": [
+    {
+      "id": "splash",
+      "state": "SPLASH",
+      "menu_path": "Startup > Splash",
+      "fixture": "example",
+      "navigation_buttons": [],
+      "image": "splash.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "3cf7a837abcca6d8e126cdc6dae3365004188ea04a88757c7d4589f8f73b8f70"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "f30121ea6b7b8856922d3338b578ead040f70355af235682912a362a06fbf684"
+      }
+    },
+    {
+      "id": "blank",
+      "state": "BLANK",
+      "menu_path": "Display > Blank",
+      "fixture": "example",
+      "navigation_buttons": [],
+      "image": "blank.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "767f9825433936ffe58137ea8613bfcc24442cf8cc182ff8fc7bd95c7e167e64"
+      }
+    },
+    {
+      "id": "idle_empty",
+      "state": "IDLE",
+      "menu_path": "Idle > No messages",
+      "fixture": "empty",
+      "navigation_buttons": [],
+      "image": "idle_empty.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "0944dd085656b71b9d3c4e6cefb49b311f8a3bdff660cb0b5e8387a4cc18076c"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "14f8266b1f10b621e780c726a1cab5320c0023de324c6fbc28db4c7c28cd6648"
+      }
+    },
+    {
+      "id": "idle_example",
+      "state": "IDLE",
+      "menu_path": "Idle > Example unread message",
+      "fixture": "example",
+      "navigation_buttons": [],
+      "image": "idle_example.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "63fa30977b44c4a69a7569763cb83cf9c04dca7385c94070fbcd189f99447c02"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "ca1ff6bd1093006ab26cf29b4b42dbae340bc9093bf6e7aa523ff3838268b55b"
+      }
+    },
+    {
+      "id": "root_00_messages",
+      "state": "MENU",
+      "menu_path": "Idle > Menu > Messages",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK"
+      ],
+      "image": "root_00_messages.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "fddcd315dcc2cb1b6b0bf41541e14ea013ef08daa93cdbf834d680abd52d9be8"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "86758f08e6f16055f9a644a382f94a63eb46e081d2cf651525e8319a6d9f214e"
+      },
+      "capture_group": "root",
+      "menu_index": 0,
+      "menu_label": "Messages"
+    },
+    {
+      "id": "root_01_settings",
+      "state": "MENU",
+      "menu_path": "Idle > Menu > Settings",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN"
+      ],
+      "image": "root_01_settings.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "2296f8828ec8914bcbfac6a81799729d8561922dde77947cbb5c29f019f0a50f"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "3a85a6aabacf31742cb0e206c6779a9af86d3c4c0730cbf67a69b676d40b6a11"
+      },
+      "capture_group": "root",
+      "menu_index": 1,
+      "menu_label": "Settings"
+    },
+    {
+      "id": "root_02_about",
+      "state": "MENU",
+      "menu_path": "Idle > Menu > About",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "DOWN"
+      ],
+      "image": "root_02_about.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "8f1b26c55633fae6e52aeab8ec543c02f4ea038f9bdb2d99da657b3c8bb7b698"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "03f147e6d6738747d2dead68a8d741f4ca1182ea2aeb74f503e999a9ca9a5f8b"
+      },
+      "capture_group": "root",
+      "menu_index": 2,
+      "menu_label": "About"
+    },
+    {
+      "id": "root_03_back",
+      "state": "MENU",
+      "menu_path": "Idle > Menu > Back",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN"
+      ],
+      "image": "root_03_back.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "407f9e2fd41f09103d79a444493678515f5082c22146e7efa9cc01f026f0daa6"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "cd8cb95297411b412240657dedfa8582393944bfbeee8bc1c3f5191993125ff6"
+      },
+      "capture_group": "root",
+      "menu_index": 3,
+      "menu_label": "Back"
+    },
+    {
+      "id": "about_from_root",
+      "state": "ABOUT",
+      "menu_path": "Idle > Menu > About",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "DOWN",
+        "OK"
+      ],
+      "image": "about_from_root.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "e9282b9ceba1cdb5dbd174800fd3aa0d95d97500e124fa04b79f53c753574e36"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "5c8e89876326b62852efaa63cda379cce349b4774d69367abf5349c40a7dbb9e"
+      }
+    },
+    {
+      "id": "about_from_settings",
+      "state": "ABOUT",
+      "menu_path": "Idle > Menu > Settings > About",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "OK"
+      ],
+      "image": "about_from_settings.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "e9282b9ceba1cdb5dbd174800fd3aa0d95d97500e124fa04b79f53c753574e36"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "5c8e89876326b62852efaa63cda379cce349b4774d69367abf5349c40a7dbb9e"
+      }
+    },
+    {
+      "id": "messages_empty",
+      "state": "MESSAGES",
+      "menu_path": "Idle > Menu > Messages > Empty",
+      "fixture": "empty",
+      "navigation_buttons": [
+        "OK",
+        "OK"
+      ],
+      "image": "messages_empty.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "da939da7cf1ceb4dc6f013fb72179861eacc13aa956b2751f2349802fbd1d6ef"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "57bf5f7342f15661321f7e480765c954a281760351be31666100e057e4353ed4"
+      }
+    },
+    {
+      "id": "messages_00",
+      "state": "MESSAGES",
+      "menu_path": "Idle > Menu > Messages > Example message 1",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "OK"
+      ],
+      "image": "messages_00.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "ab6cbbe36495dd5b1f0ec746d868dbb4eef32bccbc2b800d01b9cd50b2a4e23c"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "fad53a9fc3c4ddca5b5b343b38318b829b72960909df76437ad4f3f02711863c"
+      }
+    },
+    {
+      "id": "messages_01",
+      "state": "MESSAGES",
+      "menu_path": "Idle > Menu > Messages > Example message 2",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "OK",
+        "DOWN"
+      ],
+      "image": "messages_01.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "cc771297ec2733c2f8b341acdf9335e5bd6c94ff7a60eb9594d7a916e201929c"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "0fcf2d9267ca211d65422bafcb7ffab531505951d8fce3fb028becb77e7eeecd"
+      }
+    },
+    {
+      "id": "messages_02",
+      "state": "MESSAGES",
+      "menu_path": "Idle > Menu > Messages > Example message 3",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "OK",
+        "DOWN",
+        "DOWN"
+      ],
+      "image": "messages_02.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "be005688922b62f4ba639e3dc6ab8792ca792d8079f9753c34683ea8c120583b"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "490d36e2f454ed75dfe168ef25347cf342f471b3425c57127ba6ba1e91305412"
+      }
+    },
+    {
+      "id": "messages_03",
+      "state": "MESSAGES",
+      "menu_path": "Idle > Menu > Messages > Example message 4",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN"
+      ],
+      "image": "messages_03.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "5f2c21be234632f4c7d449dcb8b9ab7df7c9fa698f13f5153474aacf8afdffdf"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "679223d125b3db3dfca568218a4ab01c698a5bf227321a258fb865abe3eba893"
+      }
+    },
+    {
+      "id": "messages_04",
+      "state": "MESSAGES",
+      "menu_path": "Idle > Menu > Messages > Example message 5",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN"
+      ],
+      "image": "messages_04.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "e20a85c382c1f306072404d9e28041644ad56ef2777ffadfb62e7bea557a4a49"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "e8ea9b26f2b1d90fcd5a50fab3c07430d2519606856fcab83a93043809c653b3"
+      }
+    },
+    {
+      "id": "messages_05",
+      "state": "MESSAGES",
+      "menu_path": "Idle > Menu > Messages > Back",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN"
+      ],
+      "image": "messages_05.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "25e26c5405da81f860442a53d08992539dc489c54b28e4af0f244b8dbf0f3cba"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "6bb521826dcfc0b06689dfc8e94afeb1317e377e3e21031c90375f15b2562f2d"
+      }
+    },
+    {
+      "id": "message_detail_initial",
+      "state": "MESSAGE_DETAIL",
+      "menu_path": "Idle > Menu > Messages > Example message 1 > Detail",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "OK",
+        "OK"
+      ],
+      "image": "message_detail_initial.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "891dd7f298eb7b7807804d06a38ddb7b29e0694bf7bc13b522ef0eaf410c54e0"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "03858900e8081a800f77ae7862ba2596c045b1b77d81a4b49dfaf5a1db31c31c"
+      }
+    },
+    {
+      "id": "message_detail_scrolled",
+      "state": "MESSAGE_DETAIL",
+      "menu_path": "Idle > Menu > Messages > Example message 1 > Detail > Scrolled",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "OK",
+        "OK",
+        "DOWN"
+      ],
+      "image": "message_detail_scrolled.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "69618bfd4adb61f5c1208fa1fcde42786e7a2bee33ca683e5bf049a111fc5d59"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "5f9ef00b3fd4e51409a12bfa77c4e14203736f6aac281ab494bcfac347446e81"
+      }
+    },
+    {
+      "id": "message_detail_back",
+      "state": "MESSAGE_DETAIL",
+      "menu_path": "Idle > Menu > Messages > Example message 1 > Detail > Back",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "OK",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN"
+      ],
+      "image": "message_detail_back.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "6f52c24897639701bc8feae8e7e62a62c3e27952c00508116708be093b362496"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "2d2a8be69b723389f77b0209e71a0d7fabdd9ed4b21f887c370898f8a7a42940"
+      }
+    },
+    {
+      "id": "message_options_00_mark_as_read",
+      "state": "MESSAGE_OPTIONS",
+      "menu_path": "Idle > Menu > Messages > Example message 1 > Options > Mark as read",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "OK",
+        "OK",
+        "OK"
+      ],
+      "image": "message_options_00_mark_as_read.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "d19346e857feb8c309258bf1ea23187202b954c0b32b203e72c95eebaf2f7979"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "40b85ae30f6e1bee0d4f05430507f4371ac139f4b818f9b647086fceb05c7ab9"
+      },
+      "capture_group": "message_options",
+      "menu_index": 0,
+      "menu_label": "Mark as read"
+    },
+    {
+      "id": "message_options_01_mark_as_unread",
+      "state": "MESSAGE_OPTIONS",
+      "menu_path": "Idle > Menu > Messages > Example message 1 > Options > Mark as unread",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "OK",
+        "OK",
+        "OK",
+        "DOWN"
+      ],
+      "image": "message_options_01_mark_as_unread.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "8209659cf6bfb53ab76bb9005322745a239a13cf13be43573393289dcd715eb5"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "6d850692cb02fde9a2ada704e550b8a1c4f833bce48434e3a9c8be770b44f168"
+      },
+      "capture_group": "message_options",
+      "menu_index": 1,
+      "menu_label": "Mark as unread"
+    },
+    {
+      "id": "message_options_02_delete",
+      "state": "MESSAGE_OPTIONS",
+      "menu_path": "Idle > Menu > Messages > Example message 1 > Options > Delete",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "OK",
+        "OK",
+        "OK",
+        "DOWN",
+        "DOWN"
+      ],
+      "image": "message_options_02_delete.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "6e9f38a16e963889f332124caf3fd92ff7c328cb29149338efd0f691bd821bb1"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "dce9b45d3ee915181f597ad654f73bd96734b08b4c1c15e04bb8d7ccf4fd13bf"
+      },
+      "capture_group": "message_options",
+      "menu_index": 2,
+      "menu_label": "Delete"
+    },
+    {
+      "id": "message_options_03_back",
+      "state": "MESSAGE_OPTIONS",
+      "menu_path": "Idle > Menu > Messages > Example message 1 > Options > Back",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "OK",
+        "OK",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN"
+      ],
+      "image": "message_options_03_back.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "585b0231f86a704a1e0ff7bf3fe2a7b0d20172135f61b1e9c7b1508fc06c0c78"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "3d84cfa2be6ed9657297c464c041e18decb44ea517b9a7cccc9776fd1d2a895b"
+      },
+      "capture_group": "message_options",
+      "menu_index": 3,
+      "menu_label": "Back"
+    },
+    {
+      "id": "confirm_delete_no",
+      "state": "CONFIRM_DELETE",
+      "menu_path": "Idle > Menu > Messages > Example message 1 > Options > Delete > No",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "OK",
+        "OK",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "OK"
+      ],
+      "image": "confirm_delete_no.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "94ffe6fe9e9e768655a00f8f1b4c3e3788c83049b538a38b8fa2856ffe721b4d"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "a071c13aa1103dcd713128327f6a07e29a1d92b5fc840ad0dc9021bc58b8fe5e"
+      }
+    },
+    {
+      "id": "confirm_delete_yes",
+      "state": "CONFIRM_DELETE",
+      "menu_path": "Idle > Menu > Messages > Example message 1 > Options > Delete > Yes",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "OK",
+        "OK",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "OK",
+        "UP"
+      ],
+      "image": "confirm_delete_yes.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "6026a996a9c621d86fb6648c88f9165173c7034455f0cda4142a1e67201c843a"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "a55a173b3f2e299ceca1b867da58c37f88e4a35fa012db708c4bbb55a6a2ab04"
+      }
+    },
+    {
+      "id": "popup_message",
+      "state": "POPUP_MESSAGE",
+      "menu_path": "Idle > New message popup",
+      "fixture": "example",
+      "navigation_buttons": [],
+      "image": "popup_message.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "2661a43200b54770a4494ac83c55b44ffbcf5d59e02432f77eee6d0f2da565a2"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "247f30571a0d3f6b705dd33cb6de8a72581ff385b8fe09cc2c025c355679e2af"
+      }
+    },
+    {
+      "id": "mark_read_yes",
+      "state": "MARK_READ",
+      "menu_path": "Idle > New message popup > Mark as read > Yes",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK"
+      ],
+      "image": "mark_read_yes.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "4bc1cc3b74ec79b770467a87f42ef5d5cdfbe26ad657fb59393960cf0194fc1d"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "e702865f817bc84d1f63953499a017b9bb5910cfcd04efecfc3c3c3d13c818be"
+      }
+    },
+    {
+      "id": "mark_read_no",
+      "state": "MARK_READ",
+      "menu_path": "Idle > New message popup > Mark as read > No",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN"
+      ],
+      "image": "mark_read_no.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "59d337731c67cc3c5ed6eee18095e70b81b22842be71ef5ac539de80b1e67249"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "6ce86dc31cf58a0ce06d7a8a97b7d32998ec9d9a96cc9510c6e021e2f761f927"
+      }
+    },
+    {
+      "id": "settings_00_rics",
+      "state": "SETTINGS",
+      "menu_path": "Idle > Menu > Settings > RICs",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK"
+      ],
+      "image": "settings_00_rics.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "1bed9d8ce6068076138154be02a5bdbd94d5d450bc11bb9219a5cd17c21895d7"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "23e12e33b8dff8e64cd399337b720fad8ade4d30f68725a0a5e799e085377336"
+      },
+      "capture_group": "settings",
+      "menu_index": 0,
+      "menu_label": "RICs"
+    },
+    {
+      "id": "settings_01_wifi",
+      "state": "SETTINGS",
+      "menu_path": "Idle > Menu > Settings > WiFi",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "DOWN"
+      ],
+      "image": "settings_01_wifi.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "25658e8a5c5b42d6c11409248a0d3920d0227435dc5b5352b5197e0cec07d1a1"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "b3ae1279727d0312113c94033fe7c6e46ce8a0577b9978befdc199f5301c9221"
+      },
+      "capture_group": "settings",
+      "menu_index": 1,
+      "menu_label": "WiFi"
+    },
+    {
+      "id": "settings_02_message_order",
+      "state": "SETTINGS",
+      "menu_path": "Idle > Menu > Settings > Message order",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "DOWN",
+        "DOWN"
+      ],
+      "image": "settings_02_message_order.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "73d3fc386bf4d81eaf5025c731b43ec2697cabc794dba63d42304ddf8269e9fd"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "1a97619c42e801994ae2bdecec7167c680bb7ce2b45a1a93f5fd089479a8e618"
+      },
+      "capture_group": "settings",
+      "menu_index": 2,
+      "menu_label": "Message order"
+    },
+    {
+      "id": "settings_03_debug_log",
+      "state": "SETTINGS",
+      "menu_path": "Idle > Menu > Settings > Debug log",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN"
+      ],
+      "image": "settings_03_debug_log.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "fd77c78c13b04ad7e525630335eacf66937be11d8d3d9091f048f94dcd4aa778"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "704f5b7d2c85c87026ce8bf9f8b520d1f2130fd88b3490724fabf600e49f4f9d"
+      },
+      "capture_group": "settings",
+      "menu_index": 3,
+      "menu_label": "Debug log"
+    },
+    {
+      "id": "settings_04_backlight",
+      "state": "SETTINGS",
+      "menu_path": "Idle > Menu > Settings > Backlight",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN"
+      ],
+      "image": "settings_04_backlight.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "8ba6cb3a582ad6620f3a2c5c67d98722a0c11f0053649f7796c58e092d236ba1"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "da058e4dddfd90b221e69693e629f00d3a78c3492189a466d1aea9e9f9e143bd"
+      },
+      "capture_group": "settings",
+      "menu_index": 4,
+      "menu_label": "Backlight"
+    },
+    {
+      "id": "settings_05_lcd_sleep",
+      "state": "SETTINGS",
+      "menu_path": "Idle > Menu > Settings > LCD sleep",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN"
+      ],
+      "image": "settings_05_lcd_sleep.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "cd4d8468bb197009a0aad3ab0569f1bc84c8886eb84ecf9a22f9db69848be0c9"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "da5e35cd08525a6027e184a4419f33332e6fb771dddb6785b7ab65dd81ea1ea7"
+      },
+      "capture_group": "settings",
+      "menu_index": 5,
+      "menu_label": "LCD sleep"
+    },
+    {
+      "id": "settings_06_erase_messages",
+      "state": "SETTINGS",
+      "menu_path": "Idle > Menu > Settings > Erase messages",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN"
+      ],
+      "image": "settings_06_erase_messages.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "34949d2b9751e284f39a9bc932c2ee4127270f035a4e94aea23a9a2fc72ead1f"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "6a0eaf300ca59c3408ea3170ae75ca07eaa6cda330a127908dd22cb0800b1e46"
+      },
+      "capture_group": "settings",
+      "menu_index": 6,
+      "menu_label": "Erase messages"
+    },
+    {
+      "id": "settings_07_factory_reset",
+      "state": "SETTINGS",
+      "menu_path": "Idle > Menu > Settings > Factory reset",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN"
+      ],
+      "image": "settings_07_factory_reset.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "c7da5015e0af337d0b3eae7fcf9bad43564360b26d9d3455d9e2f8a15ca658ae"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "0474c467ad2606583e0ff8f2e0a40a2610041463c4afe42a7691bab369bc77b6"
+      },
+      "capture_group": "settings",
+      "menu_index": 7,
+      "menu_label": "Factory reset"
+    },
+    {
+      "id": "settings_08_about",
+      "state": "SETTINGS",
+      "menu_path": "Idle > Menu > Settings > About",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN"
+      ],
+      "image": "settings_08_about.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "135fbd321478fb3fb4f074287f4db5c34e476aea4725208a454c778aeeacf582"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "43d382347161a8e189f6eac9b9c05bb19baac448aa0e95fc5a7c1950a5e3c94b"
+      },
+      "capture_group": "settings",
+      "menu_index": 8,
+      "menu_label": "About"
+    },
+    {
+      "id": "settings_09_back",
+      "state": "SETTINGS",
+      "menu_path": "Idle > Menu > Settings > Back",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN"
+      ],
+      "image": "settings_09_back.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "16fe71bcab4f3f3a5684a437f7f7c8db16934faa7a75a5c980d16ab4a35a76ef"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "3b2f485ab826a54648494cfe0bdca350130971a4d8ce1f28942c8af96bf629c8"
+      },
+      "capture_group": "settings",
+      "menu_index": 9,
+      "menu_label": "Back"
+    },
+    {
+      "id": "settings_01_wifi_changed",
+      "state": "SETTINGS",
+      "menu_path": "Idle > Menu > Settings > WiFi > Changed",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "DOWN",
+        "OK"
+      ],
+      "image": "settings_01_wifi_changed.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "00a61f6b2916d778dd5edffad60db387a24307c3ccd18ff060598bc197f49b01"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "08e180af134b5285dd14dac98e6c6c72d4c77e9ca7cc3f08943d2a0fd1470195"
+      }
+    },
+    {
+      "id": "settings_02_message_order_changed",
+      "state": "SETTINGS",
+      "menu_path": "Idle > Menu > Settings > Message order > Changed",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "OK"
+      ],
+      "image": "settings_02_message_order_changed.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "02973eb0232ffbc3e9fcae57f24626fc111e934fb3ba9c655536bd37cc8f0ba9"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "4f9a9072a28be2721db901b7389f74bbaddd5ba315c5357d7a92b010f4d38dbf"
+      }
+    },
+    {
+      "id": "settings_03_debug_log_changed",
+      "state": "SETTINGS",
+      "menu_path": "Idle > Menu > Settings > Debug log > Changed",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "OK"
+      ],
+      "image": "settings_03_debug_log_changed.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "6902a929551607d7952ccb2f7d4819ab2c438b333699454deb5faca7261d71b6"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "20693e2fe0fcb82af23f7473235c2a4327701802b7067b3999bbdde986df3320"
+      }
+    },
+    {
+      "id": "settings_04_backlight_changed",
+      "state": "SETTINGS",
+      "menu_path": "Idle > Menu > Settings > Backlight > Changed",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "OK"
+      ],
+      "image": "settings_04_backlight_changed.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "ea6485f2203d69ffd259dfd7f073d8ecfaf768f2d719395459a7e0ad04f9b0e1"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "d35b0b5be1b010874c6f0dfb68c598a42ba6f90083869d18edbd923aeacd4821"
+      }
+    },
+    {
+      "id": "settings_05_lcd_sleep_changed",
+      "state": "SETTINGS",
+      "menu_path": "Idle > Menu > Settings > LCD sleep > Changed",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "OK"
+      ],
+      "image": "settings_05_lcd_sleep_changed.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "22764a6d113fd6c0692f9ca56120e07305f57f946f05365acbdaec96d19b260e"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "4fea18b7be1e9d7a0743a50f09bd70c170aee0f40178b65886edc3063a7f0e14"
+      }
+    },
+    {
+      "id": "confirm_erase_no",
+      "state": "CONFIRM_ERASE",
+      "menu_path": "Idle > Menu > Settings > Erase messages > No",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "OK"
+      ],
+      "image": "confirm_erase_no.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "deb93a3a8bc1ac879cc90a4d165a8e3d94edf5ea503e397063237efd120b4110"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "ae1edaefb32c98e64a75bc8502c871dc68f591a0c6eb9cf9f22cc23db3e7645d"
+      }
+    },
+    {
+      "id": "confirm_erase_yes",
+      "state": "CONFIRM_ERASE",
+      "menu_path": "Idle > Menu > Settings > Erase messages > Yes",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "OK",
+        "UP"
+      ],
+      "image": "confirm_erase_yes.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "28c1c54d93a965b48b74f4713369a14d36b54d3a8049985351d86ae0594cfa0a"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "e3b11a156b8e643e069d5f0e9168a2fb6638f0d47cd2365b6ef37682c8fc0e16"
+      }
+    },
+    {
+      "id": "confirm_factory_no",
+      "state": "CONFIRM_FACTORY",
+      "menu_path": "Idle > Menu > Settings > Factory reset > No",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "OK"
+      ],
+      "image": "confirm_factory_no.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "d850aebcf4fb7b1d0c06c196b86a0a23700fa56d44e70ac3ec4ead6c8e361ffd"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "9aabdc83ca7683c9fac8cdad1df8626d010fc7c06c7d4a0b94c9ecef3bba0f3f"
+      }
+    },
+    {
+      "id": "confirm_factory_yes",
+      "state": "CONFIRM_FACTORY",
+      "menu_path": "Idle > Menu > Settings > Factory reset > Yes",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "OK",
+        "UP"
+      ],
+      "image": "confirm_factory_yes.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "acf0fec638ce45eab5f8f3afa24211f7179a31eed6233b11a270a2f3cf0aa156"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "f90309eb4e689424c82489138a9381553ec51fbb4c606af0ab3a2577b03adc8d"
+      }
+    },
+    {
+      "id": "rics_empty",
+      "state": "SET_RICS",
+      "menu_path": "Idle > Menu > Settings > RICs > Empty",
+      "fixture": "empty",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "OK"
+      ],
+      "image": "rics_empty.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "53cb58657892a7188d779314e9f4509851d8f9e9cdc3e0102129ade2ffe83f64"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "9cdd1e3a1dacb4203d47069643d4cd00798c044ff053892b0883ec5a9624cceb"
+      }
+    },
+    {
+      "id": "rics_00",
+      "state": "SET_RICS",
+      "menu_path": "Idle > Menu > Settings > RICs > Example RIC 1",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "OK"
+      ],
+      "image": "rics_00.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "29934de7f12c3368db1b4cbb29b908c152d5413c5649d48609ac4f4a776c29ee"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "e1687df83c99515b51dee2267fd0c2b9b3903ca8c8645994c6181162b325d878"
+      }
+    },
+    {
+      "id": "rics_01",
+      "state": "SET_RICS",
+      "menu_path": "Idle > Menu > Settings > RICs > Example RIC 2",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "OK",
+        "DOWN"
+      ],
+      "image": "rics_01.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "e765b583713e5954a30844f50f9950ed302f8cde137e502ef8c26c6aa186506a"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "882ec9275ef2f1f80d3633f66ff1beb025e6a8cb9d8ac54bb57ed232ecbc8d89"
+      }
+    },
+    {
+      "id": "rics_02",
+      "state": "SET_RICS",
+      "menu_path": "Idle > Menu > Settings > RICs > Example RIC 3",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "OK",
+        "DOWN",
+        "DOWN"
+      ],
+      "image": "rics_02.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "0fb92d5e1b94ec9a43b589236a4a196daf1bce2172fba01831116a76be6b91aa"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "da68e3e4dfdad729139d3d597ffe49e197585ca8c656173871de9e9bc0c1695e"
+      }
+    },
+    {
+      "id": "rics_03",
+      "state": "SET_RICS",
+      "menu_path": "Idle > Menu > Settings > RICs > Example RIC 4",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN"
+      ],
+      "image": "rics_03.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "af5a1f4dd007633e5d3e205e6c82d5dd5c1dd71064fb260d0a0e54dfdfb92890"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "8be4af6d5e077a6cf205669099aad294f270c4b92e056168e1b39dcb045d6b2e"
+      }
+    },
+    {
+      "id": "rics_04",
+      "state": "SET_RICS",
+      "menu_path": "Idle > Menu > Settings > RICs > Example RIC 5",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN"
+      ],
+      "image": "rics_04.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "8b176f0a6e5b25bc95dd78245b30ad346aedf5071abad62fd951fe4b191d3c93"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "867c4b5524df1cc6764d1cd7bb835623e4a85dacc0283a8a191dbd37cf6a8e3f"
+      }
+    },
+    {
+      "id": "rics_05",
+      "state": "SET_RICS",
+      "menu_path": "Idle > Menu > Settings > RICs > Back",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN",
+        "DOWN"
+      ],
+      "image": "rics_05.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "acc8e0bdc684596e4a6f979312126003e3125576279f64d0d756452d2de06c9a"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "c338b3e91aadf16e9f326d91328a3193dda0cd1b546908de3f52a63e2079d076"
+      }
+    }
+  ],
+  "generated_files": {
+    "index": "index.md",
+    "index_sha256": "9b1ed36399401e772109a967a9cb30f709b981ad7fb5a88e85daffb8136c4c0f",
+    "images": [
+      "splash.png",
+      "blank.png",
+      "idle_empty.png",
+      "idle_example.png",
+      "root_00_messages.png",
+      "root_01_settings.png",
+      "root_02_about.png",
+      "root_03_back.png",
+      "about_from_root.png",
+      "about_from_settings.png",
+      "messages_empty.png",
+      "messages_00.png",
+      "messages_01.png",
+      "messages_02.png",
+      "messages_03.png",
+      "messages_04.png",
+      "messages_05.png",
+      "message_detail_initial.png",
+      "message_detail_scrolled.png",
+      "message_detail_back.png",
+      "message_options_00_mark_as_read.png",
+      "message_options_01_mark_as_unread.png",
+      "message_options_02_delete.png",
+      "message_options_03_back.png",
+      "confirm_delete_no.png",
+      "confirm_delete_yes.png",
+      "popup_message.png",
+      "mark_read_yes.png",
+      "mark_read_no.png",
+      "settings_00_rics.png",
+      "settings_01_wifi.png",
+      "settings_02_message_order.png",
+      "settings_03_debug_log.png",
+      "settings_04_backlight.png",
+      "settings_05_lcd_sleep.png",
+      "settings_06_erase_messages.png",
+      "settings_07_factory_reset.png",
+      "settings_08_about.png",
+      "settings_09_back.png",
+      "settings_01_wifi_changed.png",
+      "settings_02_message_order_changed.png",
+      "settings_03_debug_log_changed.png",
+      "settings_04_backlight_changed.png",
+      "settings_05_lcd_sleep_changed.png",
+      "confirm_erase_no.png",
+      "confirm_erase_yes.png",
+      "confirm_factory_no.png",
+      "confirm_factory_yes.png",
+      "rics_empty.png",
+      "rics_00.png",
+      "rics_01.png",
+      "rics_02.png",
+      "rics_03.png",
+      "rics_04.png",
+      "rics_05.png"
+    ]
+  }
+}

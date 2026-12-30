@@ -1,0 +1,327 @@
+# Firmware reference
+
+This page records configuration formats, storage formats, the receive pipeline,
+and the serial commands in the current source.
+
+## Data files
+
+| File | Purpose |
+|------|---------|
+| `waffle_platformio/data/config.json` | Pager, radio, RIC, display, logger, WiFi, DAPNET, and ntfy settings |
+| `waffle_platformio/data/ringtones.json` | Ten shared custom melodies |
+| `waffle_platformio/data/messages.csv` | Stored messages; empty in factory data |
+| `waffle_platformio/partitions.csv` | NVS, otadata, application, and SPIFFS layout |
+
+The checked-in files are factory inputs. Do not add private credentials,
+personal RICs, or private messages to them. Use the WebUI to configure a pager
+and to create private backups.
+
+## Configuration keys
+
+The checked-in `config.json` contains these defaults:
+
+| Key | Factory value | Meaning |
+|-----|---------------|---------|
+| `PAGER_NAME` | `"Waffle"` | Name used in full-backup metadata and filenames |
+| `CALLSIGN` | `"N0CALL"` | Callsign shown on the display |
+| `XTIME_ADDRESS` | `208` | Time RIC address |
+| `TIMEZONE_OFFSET_H` | `0` | Fixed UTC offset in hours; fractions are rounded to the nearest minute |
+| `TIME_SOURCE` | `0` | `0` = time RIC; `1` = WiFi/NTP |
+| `TIME_RIC_FALLBACK` | `false` | Permit time-RIC updates during WiFi/NTP outages |
+| `MSG_NEWEST_FIRST` | `true` | Show newest stored messages first |
+| `DEBUG_VERBOSE` | `1` | `0` = off; `1` = RIC detail; `2` = RIC and message detail |
+| `BACKLIGHT_SLEEP_TIME` | `10` | Backlight timeout in seconds, 10–120 |
+| `DISPLAY_SLEEP_TIME` | `0` | LCD sleep in seconds, 10–300; `0` = never |
+| `FREQUENCY` | `439.98750` | Base radio frequency in MHz |
+| `OFFSET` | `0.00350` | Device-specific frequency correction in MHz |
+| `LOGGERS` | All `true` | Independent SYSTEM, MAIN, UI, LED, RADIO, WIFI, and SPIFFS loggers |
+| `ADDRESSES` | 32 blank slots | RIC configuration entries |
+| `WIFI_ENABLED` | `false` | Enable WiFi handover or ntfy operation |
+| `WIFI_CHECK_INTERVAL_MIN` | `5` | Periodic WiFi check interval in minutes |
+| `DAPNET_USER` | Empty | DAPNET username |
+| `DAPNET_PASS` | Empty | DAPNET password |
+| `NTFY_ENABLED` | `false` | Enable ntfy polling |
+| `NTFY_URL` | `"https://ntfy.sh"` | ntfy server base URL |
+| `NTFY_USER` | Empty | Optional ntfy Basic Auth username |
+| `NTFY_PASS` | Empty | Optional ntfy Basic Auth password |
+| `NTFY_TOPIC` | Empty | ntfy topic; required when ntfy is enabled |
+| `NTFY_POLL_INTERVAL_SEC` | `30` | Poll interval in seconds, 5–3600 |
+| `WIFI_NETWORKS` | 32 blank entries | SSID/password pairs |
+
+The receiver uses `FREQUENCY + OFFSET`. Reboot after changing either value.
+Daylight saving time is not automatic. Update the fixed offset after a
+daylight-saving change. Saved fractional offsets are rounded to the nearest
+whole minute.
+
+Current DAPNET requests use Basic Auth with the hardcoded
+`http://hampager.de/api/calls` endpoint. Credentials are sent over plaintext
+HTTP. Use DAPNET only on a trusted network. HTTPS guidance for credentials
+applies to the configurable ntfy endpoint, not this DAPNET endpoint.
+
+### RIC entries
+
+Each `ADDRESSES` entry uses the current object format:
+
+| Field | Meaning |
+|-------|---------|
+| `a` | RIC address; `-1` disables the slot |
+| `en` | `1` stores matching messages; `0` ignores them |
+| `no` | `1` enables the master notification switch |
+| `vi` | `1` enables vibration when Notify is on |
+| `bu` | `1` enables the buzzer when Notify is on |
+| `fl` | `1` enables screen flash when Notify is on |
+| `pr` | Notification priority, 0–5; higher values preempt a popup |
+| `rt` | Ringtone ID, 0–15 |
+| `vb` | Vibration pattern ID, 0–4 |
+| `c` | Optional comment, up to 31 bytes |
+
+The comment storage does not guarantee truncation at a UTF-8 character
+boundary. Use short ASCII comments when you edit configuration directly.
+
+Ringtone IDs 0–4 are 2000 Hz pulse patterns. ID 5 is a triple frequency sweep.
+IDs 6–15 select the shared custom melodies.
+
+## Custom ringtones
+
+`ringtones.json` contains a `CUSTOM_RINGTONES` array with exactly ten entries
+for IDs 6–15. Each entry has:
+
+- `name`: an optional name of at most 31 UTF-8 bytes.
+- `notes`: an array of `{"n": note, "d": duration_ms}` objects. Note `-1`
+  means a rest.
+
+A melody can contain at most 64 notes or rests and 5000 ms in total. Notes use
+MIDI values 0–127, or `-1` for a rest. The WebUI accepts durations of 20–2000 ms
+per entry. Missing entries default to blank, silent slots.
+
+The serial `RINGTONE_SET` helper also accepts legacy `rn` as a name alias when
+`name` is absent. Use `name` for current WebUI files and backups. Serial parsing
+can skip invalid notes and truncate excess entries or duration while it returns
+`OK:RINGTONE`. Verify the result with `CONFIG_GET`.
+
+`CONFIG_GET` and backups also include `CUSTOM_RINGTONES`. The firmware stages
+changes with `RINGTONES_BEGIN`, `RINGTONE_SET`, and `RINGTONES_END` before it
+activates the dedicated store. These three commands enforce the upload-active
+state.
+
+## Stored messages and backups
+
+Canonical version-3 CSV rows have this form:
+
+```text
+3,read,address,rssi,unix_timestamp,message
+```
+
+- `read` is exactly `0` for unread or `1` for read.
+- `address` is 0–2097151.
+- `unix_timestamp` is 0–2147483647. Zero means that the reception time is unknown.
+- Backslashes, carriage returns, and line feeds are escaped as `\\`, `\r`, and
+  `\n`. Multiline text therefore occupies one physical row.
+- Message text is limited to 255 UTF-8 bytes.
+- The pager UI scans at most 64 CSV rows and shows at most 32 message summaries.
+- Normal message append does not enforce a 64-message total. `MSG_GET` returns
+  every valid stored row.
+- Staged message restore accepts at most 64 messages.
+
+A full WebUI backup uses `"format": "waffle-full-backup"` and `"version": 1`.
+It contains the complete configuration and message objects. Config-only and
+full backups contain credentials. Full backups also contain private messages.
+WebUI full-backup validation accepts at most 64 messages. A device with more
+than 64 valid rows can therefore fail full-backup creation; the WebUI does not
+truncate the backup to make it fit.
+
+Message restore uses a temporary file and backup rotation. Configuration is
+written before messages during a full WebUI restore. A later message failure
+can therefore leave the new configuration active.
+
+## ntfy operation
+
+Waffle polls an ntfy topic through a configured WiFi network. It does not need
+an inbound port or a public IP address.
+
+- The bridge and pager must use the same server, topic, and credentials.
+- Waffle accepts structured `extra.ric` metadata. Without it, Waffle looks for
+  `RIC <address>` in the title, footer, or body.
+- The enabled-RIC filter still applies after a publication is read. A
+  publication without a RIC, or without a matching enabled RIC, is ignored. It
+  is not stored as an unaddressed message.
+- Polling uses the ntfy `poll=1` API and Basic Auth when credentials are set.
+- `/spiffs/ntfy_last.txt` stores the message cursor and initial timestamp
+  baseline. This prevents cached messages from appearing again after restart.
+- Changing the server, topic, or username resets the cursor.
+- Polling can delay delivery by the poll interval and network conditions.
+- ntfy mode keeps WiFi connected and can use more power than periodic DAPNET
+  handover.
+
+HTTPS is required when credentials are set. Credentials are stored in
+`config.json`. Protect configuration exports and SPIFFS images. Status responses
+do not include the server URL, topic, username, password, or message cursor.
+
+## Receive and UI pipeline
+
+```text
+SX1278/SX1262 radio
+  → on-air sync-word detection (inverted value 0x832DEA27)
+  → 64-byte FIFO read (16 codewords)
+  → bitwise inversion to logical POCSAG codewords (sync 0x7CD215D8)
+  → BCH(32,21) decode with single-bit correction
+  → address and message codeword parsing
+  → 7-bit ASCII unpacking
+  → FreeRTOS queue
+  → message storage, notifications, and UIHandler
+  → u8g2 framebuffer on the 128 × 64 display
+```
+
+The current PlatformIO environments select the SX1278. SX1262 driver source is
+also present, but it is not a current build environment.
+
+`UIHandler` owns the menu state and button handling. `u8g2` draws text,
+bitmaps, boxes, and frames into the framebuffer. The WebUI reads that same
+framebuffer for screen mirroring.
+
+Current workflows are POCSAG receive workflows. The message simulator injects
+a fake received message; it does not transmit POCSAG.
+
+## Serial interface
+
+Command names are case-sensitive. LF or CR terminates a command. The firmware
+does not trim leading or trailing whitespace. A command can contain at most
+4095 UTF-8 bytes. Oversized commands are discarded through the next line ending
+and return `ERR:Command too long`. Unknown commands return
+`ERR:Unknown command`.
+
+Only `MSG_RESTORE_BEGIN`, `MSG_RESTORE_END`, `RINGTONES_BEGIN`, and
+`RINGTONES_END` require an exact full-command match. The other handlers use
+prefix matching. For no-argument prefix-matched commands, trailing text is
+ignored. For example, `MSG_CLEARjunk`, `FACTORY_RESETjunk`, and `REBOOTjunk`
+still execute those operations. Do not append comments or other text to a
+command.
+
+`RIC_SET`, `WIFI_SET`, `RINGTONE_SET`, `MSG_DELETE`, `MSG_READ`, and `SIM_MSG`
+parse numbers with `atoi`. A numeric prefix is accepted, and a nonnumeric or
+empty argument becomes zero. Always supply valid decimal arguments. Invalid
+`MSG_DELETE` or `MSG_READ` arguments can select raw row zero.
+
+The serial transport depends on the build target:
+
+| Environment | Console transport |
+|-------------|-------------------|
+| `lolin-s3-mini-sx1278-debug` | ESP32-S3 USB Serial/JTAG |
+| `lolin-s3-mini-sx1278-release` | UART0 at 115200 baud |
+
+The WebUI opens the selected serial port at 115200 baud for both targets.
+
+The WebUI custom-command field trims leading and trailing whitespace. It does
+not confirm destructive commands automatically. Use the commands carefully.
+
+### Information and control commands
+
+| Command | Action and response |
+|---------|---------------------|
+| `PING` | Return `PONG`. |
+| `VERSION` | Return `VERSION:<CODE_REV>`. |
+| `STATUS` | Return uptime, RSSI, the raw `gotXTIME` pending flag as `xtime`, and free heap. This is not the separate `clockValid` flag. |
+| `WIFI_STATUS` | Return the enabled flag, WiFi state, and last DAPNET fetch time. |
+| `NTFY_STATUS` | Return enabled, connected, state, last-poll, last-error, and message-count fields. Credentials and the message cursor are not included. |
+| `SPIFFS_LS` | List `/spiffs` names and available sizes between `FILES_BEGIN` and `FILES_END`. |
+| `SPLASH` | Hold the splash until a button event. A ready display also returns `OK:Splash shown` and `EVT:SCREEN`. |
+| `REBOOT` | Restart the pager. |
+| `SCREEN_CAPTURE` | Send the framebuffer between `SCREEN_BEGIN` and `SCREEN_END` as uppercase hex, 32 bytes per line. |
+| `BTN_UP` | Inject an Up button event. |
+| `BTN_OK` | Inject an OK button event. |
+| `BTN_DOWN` | Inject a Down button event. |
+| `SIM_MSG <ric> <rssi> <text>` | Inject a fake message through the normal incoming-message path. This does not transmit RF. Use a RIC in 0–2097151 and text of at most 255 bytes. The RIC must match a configured slot; storage requires an enabled slot. A matched but disabled slot can return `OK:Simulated` without storage. |
+
+### Time commands
+
+| Command | Action |
+|---------|--------|
+| `SET_TIME <epoch>` | Set the clock from a positive Unix timestamp. |
+| `SET_TIME <epoch> <offset-hours>` | Set the clock and save a fixed UTC offset from -12 to +14. Fractional offsets are rounded to the nearest whole minute. |
+
+### Configuration commands
+
+| Command | Action |
+|---------|--------|
+| `CONFIG_GET` | Return the current configuration as `CONFIG:<json>`. |
+| `CONFIG_SET <json>` | Apply and save the supported general and optional `ADDRESSES` fields. |
+| `CONFIG_BEGIN <header-json>` | Immediately apply supported general header fields and clear all 32 RIC slots in RAM. |
+| `RIC_SET <index> <entry-json>` | Set one RIC slot. Index is 0–31; the entry uses the RIC fields documented above. |
+| `CONFIG_END` | Save the current general and RIC configuration, then refresh message and RIC summaries. |
+| `WIFI_BEGIN <header-json>` | Immediately apply WiFi, DAPNET, ntfy, and time header fields, then clear all 32 network slots in RAM. |
+| `WIFI_SET <index> <network-json>` | Set one network. Index is 0–31. The object has `ssid` and `pass` strings of at most 31 and 63 bytes. |
+| `WIFI_END` | Save the current configuration and signal a WiFi reconfiguration. |
+| `RINGTONES_BEGIN` | Clear the staged library and start an active-checked custom-ringtone upload. |
+| `RINGTONE_SET <6-15> <entry-json>` | Stage one custom melody during the active upload. The entry uses the format documented above. |
+| `RINGTONES_END` | Save and activate the staged melody library. An active upload is required. |
+
+`CONFIG_BEGIN` and `CONFIG_SET` support `PAGER_NAME`, `CALLSIGN`,
+`XTIME_ADDRESS`, `TIMEZONE_OFFSET_H`, `TIME_SOURCE`, `TIME_RIC_FALLBACK`,
+`FREQUENCY`, `OFFSET`, `MSG_NEWEST_FIRST`, `DEBUG_VERBOSE`,
+`BACKLIGHT_SLEEP_TIME`, `DISPLAY_SLEEP_TIME`, and `LOGGERS`. `CONFIG_SET` also
+accepts up to 32 `ADDRESSES` entries. If that array is present, unused slots are
+cleared. If it is absent, existing RICs remain. `CONFIG_BEGIN` clears all RICs
+instead of consuming an `ADDRESSES` array.
+
+`CONFIG_SET` is not a full `CONFIG_GET` restore. It does not apply WiFi, DAPNET,
+ntfy, WiFi-network, or custom-ringtone fields. It also does not refresh the RIC
+summaries.
+
+`WIFI_BEGIN` uses the lowercase header keys `enabled`, `interval`, `user`,
+`pass`, `ntfyEnabled`, `ntfyUrl`, `ntfyUser`, `ntfyPass`, `ntfyTopic`,
+`ntfyPollInterval`, and `timezone`. It also accepts `TIME_SOURCE` and
+`TIME_RIC_FALLBACK`. The interval is clamped to at least 1 minute, the ntfy poll
+interval to 5–3600 seconds, and the timezone to -12–+14 hours with minute
+rounding.
+
+Configuration and WiFi staging is not enforced or atomic. `RIC_SET`,
+`CONFIG_END`, `WIFI_SET`, and `WIFI_END` work without a preceding `BEGIN`.
+Each `END` saves current global state. Each `BEGIN` changes RAM immediately.
+Only ringtone upload and message restore enforce an active flag.
+
+Use a JSON object with the required fields. Some configuration handlers accept
+other JSON roots or missing fields and can return `OK` without applying the
+requested change. A `BEGIN` command can still clear slots in that case. Verify
+the result with `CONFIG_GET`; do not treat `OK` as proof that every field
+changed.
+
+The WebUI writes configuration in stages. It sends `CONFIG_BEGIN`, all 32
+`RIC_SET` entries, and `CONFIG_END`. It then sends `WIFI_BEGIN`, all 32
+`WIFI_SET` entries, and `WIFI_END`. Custom melodies use their own active-checked
+sequence. Do not replace this sequence with `CONFIG_GET` → `CONFIG_SET` for a
+full restore.
+
+### Message commands
+
+| Command | Action |
+|---------|--------|
+| `MSG_GET` | Return every parseable v2/v3 row, reformatted as canonical v3, between `MSGS_BEGIN` and `MSGS_END`. There is no 64-row output cap. |
+| `MSG_CLEAR` | Abort a restore, remove restore/backup files, and truncate `messages.csv`. UI summaries are not refreshed. |
+| `MSG_DELETE <index>` | Delete the zero-based raw CSV row at `index`. The command reads and rewrites at most 64 rows. |
+| `MSG_READ <index> [read-state]` | For a parseable row, set the zero-based raw CSV row read state. The state is optional and defaults to `1`; zero means unread and nonzero means read. The command reads and rewrites at most 64 rows. An in-range invalid row is rewritten unchanged and returns `OK:Message updated`. |
+| `MSG_RESTORE_BEGIN` | Start an empty, active-checked transactional message restore. |
+| `MSG_RESTORE <canonical-v3-row>` | Append one exact canonical version-3 row to the active staged restore. |
+| `MSG_RESTORE_END` | Replace the active message store with the staged rows and return the restored count. An active restore is required. |
+| `FACTORY_RESET` | Remove configuration, messages, custom-ringtone files, and message restore/backup files, then restart. |
+
+`MSG_CLEAR` and `FACTORY_RESET` are destructive. `MSG_DELETE` and `MSG_READ`
+use raw row indices, while `MSG_GET` omits invalid rows. Their indices can
+therefore differ if the file contains invalid rows.
+
+When `MSG_DELETE` or `MSG_READ` rewrites the file, it writes only the rows read,
+up to 64. Rows after the first 64 are lost. An out-of-range `MSG_DELETE` returns
+`OK:Message deleted` without deleting a row but still rewrites the file. An
+out-of-range `MSG_READ` returns `ERR:Invalid index` before the rewrite. Back up
+the store and avoid these edit commands when it contains more than 64 rows.
+
+`MSG_CLEAR` returns `OK:Messages cleared` even if opening the file for
+truncation fails. Verify the result with `MSG_GET`.
+
+A staged restore can contain at most 64 rows. Any inactive-state, row-limit,
+parse, canonical-format, write, or close error aborts the entire staged restore
+and removes its temporary file. `MSG_RESTORE_END` accepts an empty staged
+restore and commits zero rows.
+
+`FACTORY_RESET` is not a whole-chip or NVS erase. Other SPIFFS files remain.
+No current serial command transmits POCSAG or a carrier. `SIM_MSG` only injects
+a received-message event into the firmware.

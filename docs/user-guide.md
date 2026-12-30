@@ -1,0 +1,230 @@
+# Pager user guide
+
+The pager has a 128 × 64 display and three buttons: **UP**, **OK**, and **DOWN**.
+This guide follows the current `UIHandler` state machine.
+
+## Screenshot provenance
+
+The images in this guide are **code-generated host renders with example dynamic
+data**. They are not hardware photos and are not hardware-verified.
+
+The renderer executes the real `UIHandler.cpp` and `u8g2` sources. It drives the
+real button handlers and captures the real framebuffer. Callsigns, messages,
+RICs, RSSI values, counts, and timestamps are labeled example fixtures.
+
+The images show the logical `U8G2_R0` framebuffer. Physical panel orientation,
+flip mode, contrast, backlight, and electrical behavior are not simulated.
+
+- [Complete generated screen inventory](ui/index.md)
+- [Source hashes, navigation, fixtures, and limitations](ui/manifest.json)
+- [Renderer guide](../tools/ui_docs/README.md)
+
+## Buttons and menu geometry
+
+- **UP** moves to the previous item or scrolls up.
+- **DOWN** moves to the next item or scrolls down.
+- **OK** opens the selected item or confirms an action.
+- Root, settings, message, RIC, and option lists wrap at both ends.
+- Three rows are visible at once. A filled selection box marks the current row.
+- Up and down arrows show that more rows are available.
+
+On the idle screen, **OK** opens the root menu. **UP** and **DOWN** do nothing
+on that screen.
+
+## Idle screen
+
+The idle screen shows:
+
+- The callsign in the top bar.
+- `N unread` or `No new messages`.
+- The last message preview when one is available.
+- WiFi state, an unread envelope, and RSSI bars when those inputs are present.
+- Local `HH:MM` only when a valid system clock is available. The clock can be
+  set by a time RIC, WiFi/NTP, or `SET_TIME`.
+
+![Idle screen with example unread message](ui/idle_example.png)
+
+The default idle timeout is 30 seconds. Firmware activity and automatic
+scrolling also affect when the pager returns to idle.
+
+### Top-bar indicators
+
+- The envelope appears when the unread count is greater than zero.
+- WiFi icons show active, signal-strength, idle, and error states when WiFi is
+  enabled. No WiFi icon is drawn when WiFi is disabled.
+- RSSI bars use live radio RSSI, or the stored message RSSI in message detail.
+- Network messages with RSSI `-1` do not show RF bars or a numeric RSSI.
+
+For valid RF RSSI values, the bars use these ranges:
+
+| RSSI range | Bars |
+|------------|------|
+| `RSSI > -102 dBm` | 4 |
+| `-126 dBm < RSSI ≤ -102 dBm` | 3 |
+| `-150 dBm < RSSI ≤ -126 dBm` | 2 |
+| `-174 dBm < RSSI ≤ -150 dBm` | 1 |
+| `RSSI ≤ -174 dBm` | 0 |
+
+## Splash and blank screens
+
+The release splash contains the Waffle logo, `Waffle`, `POCSAG`, the callsign,
+the reset reason, and the code revision. A button dismisses a held splash.
+
+![Release splash with example fixture data](ui/splash.png)
+
+`blankScreen()` clears the framebuffer. Sleep, wake, and backlight operations
+control power; they are not additional menu screens.
+
+## Root menu
+
+The root menu contains **Messages**, **Settings**, **About**, and **Back**.
+
+![Root menu with Messages selected](ui/root_00_messages.png)
+
+**Back** returns to idle. **About** shows `Waffle POCSAG`, the code revision,
+and the RIC and message counts. **UP**, **OK**, or **DOWN** leaves About and
+returns to the previous menu context.
+
+![About screen](ui/about_from_root.png)
+
+## Messages
+
+The message list contains message rows and a final **Back** row. Three rows are
+visible at a time. An empty list shows `No messages` and **Back**.
+
+Each message row can contain:
+
+- A filled dot for an unread message.
+- The RIC comment when one is available, otherwise the numeric RIC address.
+- Numeric RSSI when the supplied value is not `-1`.
+
+![Message list with example data](ui/messages_00.png)
+
+**OK** on a valid message opens its detail. **OK** on **Back** returns to the
+root menu.
+
+### Message detail
+
+Detail view wraps message text and adds a timestamp row and a **Back** row.
+The timestamp uses local time. A nonpositive timestamp produces `Time unknown`.
+
+![Message detail with example text](ui/message_detail_initial.png)
+
+- **UP** scrolls up one line. If **Back** is selected, the first **UP** only
+  clears that selection. At the top with **Back** not selected, **UP** returns
+  to the message list.
+- **DOWN** scrolls down one line. At the bottom, **DOWN** selects **Back**.
+- **OK** on **Back** returns to the message list.
+- **OK** elsewhere in the detail opens message options.
+- Manual **UP** or **DOWN** pauses automatic detail scrolling.
+
+Unpaused detail and popup scrolling advances every 3000 ms and wraps to the
+top. The idle preview advances one byte every 200 ms when it is longer than 21
+bytes.
+
+### Message options
+
+The options are **Mark as read**, **Mark as unread**, **Delete**, and **Back**.
+
+![Message options](ui/message_options_02_delete.png)
+
+**Mark as read** and **Mark as unread** request the corresponding firmware
+action and return to the message list. **Back** returns to detail.
+
+**Delete** opens a confirmation with **No** selected by default. **UP** or
+**DOWN** toggles Yes/No. **OK** returns to the message list. Only **Yes**
+requests deletion.
+
+![Delete confirmation with No selected](ui/confirm_delete_no.png)
+
+## New-message popup
+
+An external new-message event opens the popup. It shows three rows of wrapped
+text and scroll arrows. It has no timestamp or **Back** row.
+
+![New-message popup with example text](ui/popup_message.png)
+
+Any button dismisses the popup. A valid message index opens **Mark as read?**
+with **Yes** selected. An invalid index returns to idle.
+
+![Mark-as-read confirmation](ui/mark_read_yes.png)
+
+**UP** or **DOWN** toggles Yes/No. **OK** returns to idle. Only **Yes** requests
+the mark-read action.
+
+## Settings
+
+The settings list contains ten entries. Dynamic values appear in the row text.
+
+| Entry | Display and OK behavior |
+|-------|-------------------------|
+| `RICs` | Opens the RIC list |
+| `WiFi` | Shows `WiFi: On` or `WiFi: Off`; OK toggles it |
+| `Message order` | Shows `Order: Newest` or `Order: Oldest`; OK toggles it |
+| `Debug log` | Cycles `Debug: Off`, `Debug: RIC`, and `Debug: Message` |
+| `Backlight` | Shows seconds; OK steps through 10–120 and wraps to 10 |
+| `LCD sleep` | Shows `Never` or seconds; OK steps 0 → 10…300 → 0 |
+| `Erase messages` | Opens erase confirmation with **No** selected |
+| `Factory reset` | Opens factory confirmation with **No** selected |
+| `About` | Opens About and returns to Settings |
+| `Back` | Returns to the root menu |
+
+![Settings with RICs selected](ui/settings_00_rics.png)
+
+![Backlight setting and scroll indicators](ui/settings_04_backlight.png)
+
+Value changes remain in Settings and request the corresponding firmware
+action.
+
+### Callsign and time settings
+
+The current device menu has no **Time settings** item. The compiled callsign
+screen only says `Edit via web UI`, and no current public button transition
+enters that state.
+
+Use the [WebUI user guide](https://github.com/Jankyneering/Waffle-WebUI/blob/main/docs/user-guide.md)
+to edit the callsign and to configure the time RIC, WiFi/NTP, fallback, and UTC
+offset.
+
+### RIC list
+
+The RIC list contains RIC rows and a final **Back** row. Three rows are visible
+at a time. An empty list shows `No RICs configured` and **Back**.
+
+A filled box means that the RIC is enabled. An empty box means that it is
+disabled. The row shows the comment or RIC address. **OK** on a RIC requests a
+toggle and remains in the list. Main performs the actual toggle and refreshes
+the summaries.
+
+![RIC list with example entries](ui/rics_00.png)
+
+### Erase messages
+
+**Erase messages** opens `Erase ALL` / `messages?` with **No** selected. Only
+**Yes** requests erasure of all stored messages. **OK** returns to Settings.
+Configuration is not the target of this action.
+
+![Erase-messages confirmation](ui/confirm_erase_no.png)
+
+### Factory reset
+
+**Factory reset** opens `Erase EVERYTHING?` / `Config + msgs` with **No**
+selected. Only **Yes** requests the factory-reset action. **OK** returns to
+Settings. Main removes configuration, custom ringtones, and messages, then
+restarts the pager.
+
+![Factory-reset confirmation with No selected](ui/confirm_factory_no.png)
+
+Back up configuration and messages with the WebUI before you confirm a factory
+reset. Backups contain credentials, and full backups also contain private
+messages. Full-backup validation accepts at most 64 messages; a larger store
+can fail the backup. See [Stored messages and backups](reference.md#stored-messages-and-backups).
+
+## WebUI and further reference
+
+- [WebUI user guide](https://github.com/Jankyneering/Waffle-WebUI/blob/main/docs/user-guide.md)
+  — configuration, backups, screen mirror, virtual buttons, and firmware updates.
+- [Firmware reference](reference.md) — configuration fields, storage formats,
+  ntfy, and every serial command.
+- [Development quick start](development.md) — builds, tests, flashing, and
+  packaging.

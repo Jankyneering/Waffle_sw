@@ -1,0 +1,4 @@
+#ifndef HOST_DRIVER_SPI_MASTER_H
+#define HOST_DRIVER_SPI_MASTER_H
+#define SPI2_HOST 2
+#endif
