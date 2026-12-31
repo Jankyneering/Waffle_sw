@@ -93,7 +93,7 @@ def validate_factory_defaults(data_dir=DATA_DIR):
         "ADDRESSES", "BACKLIGHT_SLEEP_TIME", "CALLSIGN", "DAPNET_PASS", "DAPNET_USER",
         "DEBUG_VERBOSE", "DISPLAY_SLEEP_TIME", "FREQUENCY", "LOGGERS", "MSG_NEWEST_FIRST",
         "NTFY_ENABLED", "NTFY_PASS", "NTFY_POLL_INTERVAL_SEC", "NTFY_TOPIC", "NTFY_URL",
-        "NTFY_USER", "OFFSET", "PAGER_NAME", "TIMEZONE_OFFSET_H",
+        "NTFY_USER", "OFFSET", "PAGER_NAME", "REPEATER_NAME_SYNC_RIC", "TIMEZONE_OFFSET_H",
         "TIME_RIC_FALLBACK", "TIME_SOURCE", "WIFI_CHECK_INTERVAL_MIN", "WIFI_ENABLED",
         "WIFI_NETWORKS", "XTIME_ADDRESS",
     }
@@ -118,6 +118,7 @@ def validate_factory_defaults(data_dir=DATA_DIR):
     require(config.get("PAGER_NAME") == "Waffle", "PAGER_NAME must be Waffle")
     require(config.get("CALLSIGN") in ("", "N0CALL"), "CALLSIGN must be blank or N0CALL")
     require(config.get("XTIME_ADDRESS") in (-1, 208), "XTIME_ADDRESS must be blank or 208")
+    require(config.get("REPEATER_NAME_SYNC_RIC") == 8, "REPEATER_NAME_SYNC_RIC must be 8")
     for key in ("FREQUENCY", "OFFSET"):
         value = config.get(key)
         require(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value),
@@ -357,7 +358,7 @@ def main():
 
 The normal WebUI update writes only the app partition at `0x10000` with `eraseAll: false`; SPIFFS configuration and messages are preserved.
 
-Factory recovery erases the entire chip and writes `bootloader.bin`, `partitions.bin`, `ota_data_initial.bin`, `firmware.bin`, and `spiffs.bin`. The default SPIFFS image is built from `waffle_platformio/data`. Every channel's packaging rejects populated RIC slots, personal callsigns, messages, credentials, custom ringtones, and unknown or legacy fields; `N0CALL` and time RIC `208` are allowed factory defaults. Factory recovery and full erase permanently remove configuration, messages, and NVS data. {channel_warnings[args.channel]}
+Factory recovery erases the entire chip and writes `bootloader.bin`, `partitions.bin`, `ota_data_initial.bin`, `firmware.bin`, and `spiffs.bin`. The default SPIFFS image is built from `waffle_platformio/data`. Every channel's packaging rejects populated RIC slots, personal callsigns, messages, credentials, custom ringtones, and unknown or legacy fields; `N0CALL`, time RIC `208`, and repeater-name sync RIC `8` are allowed factory defaults. Factory recovery and full erase permanently remove configuration, messages, and NVS data. {channel_warnings[args.channel]}
 
 If GitHub binary downloads are blocked by browser CORS, download the release assets with the browser links and select them under **Local update files** in the WebUI.
 """

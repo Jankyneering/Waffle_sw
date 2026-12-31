@@ -18,10 +18,12 @@
 #define UI_MESSAGE_MAX 256
 #define UI_MSG_LIST_SIZE 32
 #define UI_CALLSIGN_MAX 32
+#define UI_IDLE_STATUS_MAX 200
+#define UI_NETWORK_NAME_MAX 80
 
 typedef enum {
-    UI_STATE_IDLE,            // Default: callsign, time, RSSI, unread indicator
-    UI_STATE_MENU,            // Root menu: Messages / Settings / About
+    UI_STATE_IDLE,            // Default: identity ticker, time, RSSI, unread indicator
+    UI_STATE_MENU,            // Root menu: Messages / Settings / Network / About
     UI_STATE_MESSAGES,        // Scrollable message list
     UI_STATE_MESSAGE_DETAIL,  // Single message full text
     UI_STATE_MESSAGE_OPTIONS, // Mark read / Delete / Back
@@ -32,6 +34,7 @@ typedef enum {
     UI_STATE_SET_RICS,        // RIC list (toggle enabled)
     UI_STATE_CONFIRM_ERASE,   // "Erase all messages?" yes/no
     UI_STATE_CONFIRM_FACTORY, // "Factory reset?" yes/no
+    UI_STATE_NETWORK,         // RF/WiFi status and repeater name
     UI_STATE_ABOUT,           // About / info screen
     UI_STATE_POPUP_MESSAGE,   // New message notification popup
 } UIState;
@@ -132,6 +135,10 @@ public:
     void setWifiEnabled(bool enabled);
     bool getWifiEnabled();
     void setWifiRSSI(int rssi);
+
+    // Identity and repeater status for the idle ticker and Network screen.
+    void setNetworkStatus(const char *callsign, const char *pagerName,
+                          const char *repeaterName, int syncRic);
 
     // Callsign editing result
     const char *getEditedCallsign();
@@ -239,6 +246,18 @@ private:
     int _wifiState = 0;       // 0=off, 1=scanning, 2=connecting, 3=fetching, 4=error, 5=ntfy
     bool _wifiEnabled = false;
 
+    // Identity and repeater-name tickers. Long text is duplicated with three
+    // spaces between copies so the clipped viewport wraps without a blank frame.
+    char _idleStatus[UI_IDLE_STATUS_MAX] = "N0CALL";
+    int _idleStatusCycleLength = 0;
+    int _idleStatusScrollOffset = 0;
+    int64_t _idleStatusLastScrollMs = 0;
+    char _networkName[UI_NETWORK_NAME_MAX] = "Name: Unknown";
+    int _networkNameCycleLength = 0;
+    int _networkNameScrollOffset = 0;
+    int64_t _networkNameLastScrollMs = 0;
+    int _repeaterSyncRic = 8;
+
     // Callsign editor
     char _editCallsign[UI_CALLSIGN_MAX];
     int _editCharPos = 0;
@@ -269,6 +288,7 @@ private:
     void drawSetRics();
     void drawConfirmErase();
     void drawConfirmFactory();
+    void drawNetwork();
     void drawAbout();
     void drawPopupMessage();
 
@@ -285,6 +305,7 @@ private:
     void btnSetRics(UIButton btn);
     void btnConfirmErase(UIButton btn);
     void btnConfirmFactory(UIButton btn);
+    void btnNetwork(UIButton btn);
     void btnAbout(UIButton btn);
     void btnPopupMessage(UIButton btn);
 };

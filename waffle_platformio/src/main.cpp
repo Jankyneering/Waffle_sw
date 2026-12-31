@@ -39,6 +39,7 @@
 #include "UIHandler.h"
 #include "radioHandler.h"
 #include "messageStore.h"
+#include "repeaterName.h"
 
 #include "config.h"
 
@@ -157,6 +158,9 @@ typedef struct {
 char CALLSIGN[32] = "N0CALL";
 char PAGER_NAME[32] = "Waffle";
 int XTIME_ADDRESS = 208;
+int REPEATER_NAME_SYNC_RIC = 8;
+static RepeaterNameState repeaterNameState = {};
+static bool networkStatusPending = true;
 double TIMEZONE_OFFSET_H = 0;
 typedef enum {
     TIME_SOURCE_RIC = 0,
@@ -594,6 +598,60 @@ esp_vfs_spiffs_conf_t spiffsConfig = {
     .format_if_mount_failed = true,
 };
 
+static void markNetworkStatusPending() {
+    MessageStoreLock lock;
+    networkStatusPending = true;
+}
+
+static void applyRepeaterSyncRic(int ric) {
+    MessageStoreLock lock;
+    if (REPEATER_NAME_SYNC_RIC != ric) {
+        repeaterNameReset(&repeaterNameState);
+    }
+    REPEATER_NAME_SYNC_RIC = ric;
+    networkStatusPending = true;
+}
+
+static bool parseRepeaterSyncRicConfig(cJSON *root, int *ric) {
+    *ric = REPEATER_NAME_SYNC_RIC;
+    cJSON *item = cJSON_GetObjectItem(root, "REPEATER_NAME_SYNC_RIC");
+    if (item == NULL) return true;
+    if (!cJSON_IsNumber(item)) return false;
+    double value = item->valuedouble;
+    if (!isfinite(value) || value < 0 || value > POCSAG_MAX_RIC ||
+        floor(value) != value) {
+        return false;
+    }
+    *ric = (int)value;
+    return true;
+}
+
+static void expireRepeaterName(RepeaterNameSource source) {
+    MessageStoreLock lock;
+    if (repeaterNameExpire(&repeaterNameState, source)) {
+        networkStatusPending = true;
+    }
+}
+
+// Only the UI task calls the UI setter. Radio, WiFi, and serial paths publish
+// protected state and mark it pending instead of drawing from their own tasks.
+static void publishNetworkStatus() {
+    char callsign[sizeof(CALLSIGN)];
+    char pagerName[sizeof(PAGER_NAME)];
+    char repeaterName[REPEATER_NAME_MAX];
+    int syncRic;
+    {
+        MessageStoreLock lock;
+        if (!networkStatusPending) return;
+        networkStatusPending = false;
+        snprintf(callsign, sizeof(callsign), "%s", CALLSIGN);
+        snprintf(pagerName, sizeof(pagerName), "%s", PAGER_NAME);
+        snprintf(repeaterName, sizeof(repeaterName), "%s", repeaterNameState.name);
+        syncRic = REPEATER_NAME_SYNC_RIC;
+    }
+    uiHandler.setNetworkStatus(callsign, pagerName, repeaterName, syncRic);
+}
+
 static double sanitizeTimezoneOffset(double offset) {
     if (!isfinite(offset)) return 0;
     if (offset < -12) return -12;
@@ -867,6 +925,12 @@ void readConfig() {
     FREQUENCY_MHZ = FREQUENCY;
     OFFSET_MHZ = OFFSET;
     snprintf(PAGER_NAME, sizeof(PAGER_NAME), "Waffle");
+    {
+        MessageStoreLock lock;
+        REPEATER_NAME_SYNC_RIC = 8;
+        repeaterNameReset(&repeaterNameState);
+        networkStatusPending = true;
+    }
 
     // WiFi defaults
     WIFI_ENABLED = false;
@@ -939,6 +1003,14 @@ void readConfig() {
     if (xtime_address != NULL && cJSON_IsNumber(xtime_address)) {
         ESP_LOGI(TAG_SPIFFS, "XTIME_ADDRESS: %d", xtime_address->valueint);
         XTIME_ADDRESS = xtime_address->valueint;
+    }
+
+    int repeaterSyncRic;
+    if (!parseRepeaterSyncRicConfig(root, &repeaterSyncRic)) {
+        ESP_LOGW(TAG_SPIFFS, "Invalid REPEATER_NAME_SYNC_RIC; using default %d", REPEATER_NAME_SYNC_RIC);
+    } else {
+        applyRepeaterSyncRic(repeaterSyncRic);
+        ESP_LOGI(TAG_SPIFFS, "REPEATER_NAME_SYNC_RIC: %d", REPEATER_NAME_SYNC_RIC);
     }
 
     cJSON *timezoneOffset = cJSON_GetObjectItem(root, "TIMEZONE_OFFSET_H");
@@ -1492,6 +1564,7 @@ void vUITask(void *pvParameters) {
     loadRicSummaries();
     uiHandler.setWifiEnabled(WIFI_ENABLED);
     uiHandler.setWifiState((int)wifiState);
+    publishNetworkStatus();
     uiHandler.redraw();
 
     uint32_t currentTimeS  = 0;
@@ -1571,6 +1644,7 @@ void vUITask(void *pvParameters) {
         }
 
         // --- Redraw on demand ---
+        publishNetworkStatus();
         if (uiHandler.getRedrawFlag() > 0) {
             uiHandler.redraw();
             // Push screen update notification to web tool (if connected)
@@ -1588,6 +1662,7 @@ void vUITask(void *pvParameters) {
         }
         if (currentTimeS - RSSIlastTimeS > RSSI_DECAY && !RSSIdecay) {
             uiHandler.setRSSI(-180);
+            expireRepeaterName(REPEATER_NAME_SOURCE_RF);
             RSSIdecay = true;
         }
 
@@ -1684,7 +1759,7 @@ void vUITask(void *pvParameters) {
 }
 
 // Process an incoming message — shared by radio, WiFi, bridge HTTP and SIM_MSG.
-// Returns true if the address matched a configured RIC.
+// Returns true if the address matched a configured RIC or a special sync RIC.
 static bool processIncomingMessageLocked(int addr, int rssi, const char *incomingMessage, time_t timestamp, bool fromPush) {
     address = addr;
     if (rssi != -1) {
@@ -1700,6 +1775,19 @@ static bool processIncomingMessageLocked(int addr, int rssi, const char *incomin
 
     if (address == XTIME_ADDRESS) {
         setTime(incomingMessage, fromPush, timestamp);
+    }
+
+    if (address == REPEATER_NAME_SYNC_RIC) {
+        RepeaterNameSource source = fromPush ? REPEATER_NAME_SOURCE_WIFI : REPEATER_NAME_SOURCE_RF;
+        RepeaterNameUpdate update = repeaterNameUpdate(&repeaterNameState, incomingMessage, source);
+        if (update == REPEATER_NAME_UPDATE_INVALID) {
+            ESP_LOGW(TAG_RADIO, "Ignoring empty repeater-name sync payload for RIC=%d", address);
+        } else if (update == REPEATER_NAME_UPDATE_CHANGED) {
+            networkStatusPending = true;
+            ESP_LOGI(TAG_RADIO, "Repeater name updated from %s: %s",
+                     fromPush ? "WiFi" : "RF", repeaterNameState.name);
+        }
+        return true; // Status only: do not store, notify, or wake the display.
     }
 
     for (int i = 0; i < MAX_RICS; i++) {
@@ -1797,6 +1885,7 @@ static void wifiEventHandler(void *arg, esp_event_base_t eventBase,
                              int32_t eventId, void *eventData) {
     if (eventBase == WIFI_EVENT && eventId == WIFI_EVENT_STA_DISCONNECTED) {
         wifiConnected = false;
+        expireRepeaterName(REPEATER_NAME_SOURCE_WIFI);
         ntpTimeAvailable = false;
         xEventGroupSetBits(wifiEventGroup, WIFI_FAIL_BIT);
     } else if (eventBase == IP_EVENT && eventId == IP_EVENT_STA_GOT_IP) {
@@ -1952,7 +2041,7 @@ static bool findRicInText(const char *text, int *ric) {
         if (!isdigit((unsigned char)*q)) continue;
         char *end = NULL;
         long value = strtol(q, &end, 10);
-        if (end == q || value <= 0 || value > POCSAG_MAX_RIC) continue;
+        if (end == q || value < 0 || value > POCSAG_MAX_RIC) continue;
         *ric = (int)value;
         return true;
     }
@@ -1985,7 +2074,7 @@ static bool jsonRicValue(cJSON *root, int *ric) {
     cJSON *item = cJSON_GetObjectItem(extra, "ric");
     if (item == NULL || !cJSON_IsNumber(item)) return false;
     int value = item->valueint;
-    if (value <= 0 || value > POCSAG_MAX_RIC || item->valuedouble != (double)value) return false;
+    if (value < 0 || value > POCSAG_MAX_RIC || item->valuedouble != (double)value) return false;
     *ric = value;
     return true;
 }
@@ -2095,7 +2184,7 @@ static NtfyParseStatus parseNtfyMessage(cJSON *root, NtfyMessage *out) {
         return NTFY_PARSE_TOO_LARGE;
     }
     if (nested != NULL) cJSON_Delete(nested);
-    return out->ric > 0 ? NTFY_PARSE_OK : NTFY_PARSE_NO_RIC;
+    return out->ric >= 0 ? NTFY_PARSE_OK : NTFY_PARSE_NO_RIC;
 }
 
 static char ntfyRespBuf[NTFY_RESP_MAX];
@@ -2437,19 +2526,22 @@ static int fetchDapnetMessages() {
             if (ric == NULL || !cJSON_IsNumber(ric)) continue;
 
             int ricAddr = ric->valueint;
-            // Check if this RIC matches any of our subscribed RICs
-            for (int k = 0; k < MAX_RICS; k++) {
+            // Sync traffic does not need a normal enabled ADDRESSES slot.
+            bool matched = ricAddr == REPEATER_NAME_SYNC_RIC;
+            for (int k = 0; !matched && k < MAX_RICS; k++) {
                 if (rics[k].address == ricAddr && rics[k].address != -1 && rics[k].enabled) {
-                    if (DEBUG_VERBOSE == RADIO_VERBOSE_RIC) {
-                        ESP_LOGI(TAG_WIFI, "DAPNET msg for RIC %d", ricAddr);
-                    } else if (DEBUG_VERBOSE == RADIO_VERBOSE_MESSAGE) {
-                        ESP_LOGI(TAG_WIFI, "DAPNET msg for RIC %d: %.50s", ricAddr, text->valuestring);
-                    }
-                    // Use -1 as RSSI to indicate DAPNET source (no RF RSSI)
-                    processIncomingMessage(ricAddr, -1, text->valuestring, callTime, true);
-                    newCount++;
-                    break; // Only process once per RIC match
+                    matched = true;
                 }
+            }
+            if (matched) {
+                if (DEBUG_VERBOSE == RADIO_VERBOSE_RIC) {
+                    ESP_LOGI(TAG_WIFI, "DAPNET msg for RIC %d", ricAddr);
+                } else if (DEBUG_VERBOSE == RADIO_VERBOSE_MESSAGE) {
+                    ESP_LOGI(TAG_WIFI, "DAPNET msg for RIC %d: %.50s", ricAddr, text->valuestring);
+                }
+                // Use -1 as RSSI to indicate DAPNET source (no RF RSSI)
+                processIncomingMessage(ricAddr, -1, text->valuestring, callTime, true);
+                newCount++;
             }
         }
     }
@@ -2533,6 +2625,7 @@ static int scanForKnownNetworks() {
 static bool connectToNetwork(int netIdx) {
     wifiState = WIFI_STATE_CONNECTING;
     wifiConnected = false;
+    expireRepeaterName(REPEATER_NAME_SOURCE_WIFI);
 
     wifi_config_t wifiConfig = {};
     strncpy((char *)wifiConfig.sta.ssid, wifiNetworks[netIdx].ssid, WIFI_SSID_MAX - 1);
@@ -2608,6 +2701,7 @@ static bool syncTimeOverWifi() {
 
 static void disconnectWiFi() {
     wifiConnected = false;
+    expireRepeaterName(REPEATER_NAME_SOURCE_WIFI);
     ntpTimeAvailable = false;
     ntfyPowerSaveAttempted = false;
     if (!NTFY_ENABLED) {
@@ -3029,6 +3123,7 @@ static bool saveConfig() {
     cJSON_AddStringToObject(root, "PAGER_NAME", PAGER_NAME);
     cJSON_AddStringToObject(root, "CALLSIGN", CALLSIGN);
     cJSON_AddNumberToObject(root, "XTIME_ADDRESS", XTIME_ADDRESS);
+    cJSON_AddNumberToObject(root, "REPEATER_NAME_SYNC_RIC", REPEATER_NAME_SYNC_RIC);
     cJSON_AddNumberToObject(root, "TIMEZONE_OFFSET_H", TIMEZONE_OFFSET_H);
     cJSON_AddNumberToObject(root, "TIME_SOURCE", TIME_SOURCE);
     cJSON_AddBoolToObject(root, "TIME_RIC_FALLBACK", TIME_RIC_FALLBACK);
@@ -3105,6 +3200,7 @@ static bool saveConfig() {
     } else {
         ESP_LOGE(TAG_SPIFFS, "saveConfig: failed");
     }
+    markNetworkStatusPending();
     return saved;
 }
 
@@ -3114,6 +3210,7 @@ static void serialSendConfig() {
     cJSON_AddStringToObject(root, "PAGER_NAME", PAGER_NAME);
     cJSON_AddStringToObject(root, "CALLSIGN", CALLSIGN);
     cJSON_AddNumberToObject(root, "XTIME_ADDRESS", XTIME_ADDRESS);
+    cJSON_AddNumberToObject(root, "REPEATER_NAME_SYNC_RIC", REPEATER_NAME_SYNC_RIC);
     cJSON_AddNumberToObject(root, "TIMEZONE_OFFSET_H", TIMEZONE_OFFSET_H);
     cJSON_AddNumberToObject(root, "TIME_SOURCE", TIME_SOURCE);
     cJSON_AddBoolToObject(root, "TIME_RIC_FALLBACK", TIME_RIC_FALLBACK);
@@ -3382,6 +3479,12 @@ static void serialHandleCommand(const char *cmd) {
             serialWrite("ERR:Invalid JSON\n", sizeof("ERR:Invalid JSON\n") - 1);
             return;
         }
+        int repeaterSyncRic;
+        if (!parseRepeaterSyncRicConfig(root, &repeaterSyncRic)) {
+            cJSON_Delete(root);
+            serialWrite("ERR:Invalid repeater sync RIC\n", sizeof("ERR:Invalid repeater sync RIC\n") - 1);
+            return;
+        }
         cJSON *pagerName = cJSON_GetObjectItem(root, "PAGER_NAME");
         if (pagerName != NULL && cJSON_IsString(pagerName)) {
             strncpy(PAGER_NAME, pagerName->valuestring, sizeof(PAGER_NAME) - 1);
@@ -3396,6 +3499,7 @@ static void serialHandleCommand(const char *cmd) {
         if (xt != NULL && cJSON_IsNumber(xt)) {
             XTIME_ADDRESS = xt->valueint;
         }
+        applyRepeaterSyncRic(repeaterSyncRic);
         cJSON *timezone = cJSON_GetObjectItem(root, "TIMEZONE_OFFSET_H");
         if (timezone != NULL && cJSON_IsNumber(timezone)) {
             TIMEZONE_OFFSET_H = sanitizeTimezoneOffset(timezone->valuedouble);
@@ -3613,6 +3717,12 @@ static void serialHandleCommand(const char *cmd) {
             return;
         }
 
+        int repeaterSyncRic;
+        if (!parseRepeaterSyncRicConfig(root, &repeaterSyncRic)) {
+            cJSON_Delete(root);
+            serialWrite("ERR:Invalid repeater sync RIC\n", sizeof("ERR:Invalid repeater sync RIC\n") - 1);
+            return;
+        }
         cJSON *pagerName = cJSON_GetObjectItem(root, "PAGER_NAME");
         if (pagerName != NULL && cJSON_IsString(pagerName)) {
             strncpy(PAGER_NAME, pagerName->valuestring, sizeof(PAGER_NAME) - 1);
@@ -3628,6 +3738,7 @@ static void serialHandleCommand(const char *cmd) {
         if (xt != NULL && cJSON_IsNumber(xt)) {
             XTIME_ADDRESS = xt->valueint;
         }
+        applyRepeaterSyncRic(repeaterSyncRic);
         cJSON *timezone = cJSON_GetObjectItem(root, "TIMEZONE_OFFSET_H");
         if (timezone != NULL && cJSON_IsNumber(timezone)) {
             TIMEZONE_OFFSET_H = sanitizeTimezoneOffset(timezone->valuedouble);

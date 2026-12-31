@@ -174,12 +174,14 @@ python tests/host/run_tests.py
 ```
 
 The Python code uses the standard library. Workflow tests also invoke the
-Bash and `sed` executables, so both must be on `PATH`. On Windows, use Git Bash
-or WSL; Windows test execution is not verified by repository automation.
+Bash and `sed` executables, so both must be on `PATH`. A host C++ compiler or
+Zig is required for the compiled repeater-name behavior test. On Windows, use
+Git Bash or WSL; Windows test execution is not verified by repository automation.
 
 The tests check packaging rules, factory data privacy, workflow syntax, WebUI
-controls, the known RX start sequence, and documentation consistency. They do
-not test radio registers, over-air reception, or on-pager behavior.
+controls, repeater-name sanitization and expiry, the known RX start sequence,
+and documentation consistency. They do not test radio registers, over-air
+reception, RSSI/WiFi expiry, or on-pager behavior.
 
 Test the code-generated UI documentation separately with a host C++ compiler:
 

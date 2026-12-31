@@ -23,6 +23,7 @@ constexpr long kExampleTimestamp = 1735689600;  // 2025-01-01 00:00:00 UTC
 // and their loop bounds come from the included firmware implementation.
 constexpr int kRootMessagesIndex = 0;
 constexpr int kRootSettingsIndex = 1;
+constexpr int kRootNetworkIndex = 2;
 constexpr int kRootAboutIndex = MENU_COUNT - 2;
 constexpr int kSettingsRicsIndex = 0;
 constexpr int kSettingsEraseIndex = SETTINGS_COUNT - 4;
@@ -149,6 +150,7 @@ std::string stateName(UIState state) {
     case UI_STATE_SET_RICS: return "SET_RICS";
     case UI_STATE_CONFIRM_ERASE: return "CONFIRM_ERASE";
     case UI_STATE_CONFIRM_FACTORY: return "CONFIRM_FACTORY";
+    case UI_STATE_NETWORK: return "NETWORK";
     case UI_STATE_ABOUT: return "ABOUT";
     case UI_STATE_POPUP_MESSAGE: return "POPUP_MESSAGE";
     }
@@ -254,6 +256,11 @@ public:
         ui_.getRedrawFlag();
     }
 
+    void advanceMilliseconds(int64_t milliseconds) {
+        host_esp_timer_advance_ms(milliseconds);
+        ui_.getRedrawFlag();
+    }
+
     void showPopup(const char *message, int index) {
         ui_.showMessagePopup(message, index);
     }
@@ -280,6 +287,8 @@ public:
 
 private:
     void applyFixture(bool empty) {
+        ui_.setNetworkStatus(callsign_, empty ? "Waffle" : "Pager",
+                             empty ? "" : "Example Repeater Network", 8);
         if (empty) {
             ui_.setMessageCount(0);
             ui_.setUnreadCount(0);
@@ -386,6 +395,11 @@ void captureStartupAndIdle(CaptureWriter &writer) {
         Scenario scenario(writer);
         scenario.capture("idle_example", "Idle > Example unread message", "IDLE");
     }
+    {
+        Scenario scenario(writer);
+        for (int i = 0; i < 8; ++i) scenario.advanceMilliseconds(300);
+        scenario.capture("idle_status_scrolled", "Idle > Scrolled identity ticker", "IDLE");
+    }
 }
 
 void captureRootAndAbout(CaptureWriter &writer) {
@@ -396,6 +410,14 @@ void captureRootAndAbout(CaptureWriter &writer) {
         scenario.capture(captureId("root_", i, MENU_ITEMS[i]), rootPath(i),
                          "MENU", &menu);
         if (i + 1 < MENU_COUNT) scenario.press(UI_BTN_DOWN);
+    }
+    {
+        Scenario network(writer);
+        selectRoot(network, kRootNetworkIndex);
+        network.press(UI_BTN_OK);
+        network.capture("network_initial", rootPath(kRootNetworkIndex) + " > Initial", "NETWORK");
+        for (int i = 0; i < 5; ++i) network.advanceMilliseconds(200);
+        network.capture("network_scrolled", rootPath(kRootNetworkIndex) + " > Scrolled", "NETWORK");
     }
     {
         Scenario about(writer);

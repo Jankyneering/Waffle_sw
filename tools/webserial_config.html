@@ -536,6 +536,19 @@
                     </div>
                 </details>
 
+                <details class="card collapsible-card" id="repeaterSettingsCard">
+                    <summary>📡 Repeater name sync</summary>
+                    <div>
+                        <label for="repeaterNameSyncRic">Repeater name sync RIC address</label>
+                        <input type="number" id="repeaterNameSyncRic" value="8" min="0" max="2097151" step="1">
+                    </div>
+                    <div style="color:#666;font-size:0.8em;margin-top:8px;">
+                        Messages on this RIC update the runtime repeater name only. They are not stored and do not trigger notifications or wake the display.
+                        RF-learned names expire when the RSSI bars decay; WiFi-learned names expire on WiFi disconnect or AP loss.
+                        The idle title scrolls through callsign, pager name, and repeater name. The pager's Network menu shows current status.
+                    </div>
+                </details>
+
                 <!-- WiFi / DAPNET / ntfy -->
                 <details class="card collapsible-card" id="wifiHandoverCard">
                     <summary>📡 WiFi / DAPNET / ntfy</summary>
@@ -2371,6 +2384,7 @@
             $('pagerName').value = config.PAGER_NAME || config.CALLSIGN || 'Waffle';
             $('callsign').value = config.CALLSIGN || '';
             $('xtimeAddress').value = config.XTIME_ADDRESS || 208;
+            $('repeaterNameSyncRic').value = config.REPEATER_NAME_SYNC_RIC ?? 8;
             $('timeSource').value = config.TIME_SOURCE === 1 ? '1' : '0';
             $('timeRicFallback').checked = config.TIME_RIC_FALLBACK === true;
             $('frequency').value = config.FREQUENCY ?? 439.98750;
@@ -3607,6 +3621,11 @@
                 if (!Number.isFinite(frequencyOffset) || frequencyOffset < -1 || frequencyOffset > 1) {
                     throw new Error('Offset must be between -1 and +1 MHz');
                 }
+                const repeaterNameSyncRicRaw = $('repeaterNameSyncRic').value.trim();
+                const repeaterNameSyncRic = Number(repeaterNameSyncRicRaw);
+                if (repeaterNameSyncRicRaw === '' || !Number.isInteger(repeaterNameSyncRic) || repeaterNameSyncRic < 0 || repeaterNameSyncRic > POCSAG_MAX_RIC) {
+                    throw new Error(`Repeater name sync RIC must be between 0 and ${POCSAG_MAX_RIC}`);
+                }
                 const backlightSleepTime = Number($('backlightSleepTime').value);
                 const displaySleepTime = Number($('displaySleepTime').value);
                 if (!Number.isInteger(backlightSleepTime) || backlightSleepTime < 10 || backlightSleepTime > 120) {
@@ -3644,6 +3663,7 @@
                     PAGER_NAME: $('pagerName').value,
                     CALLSIGN: $('callsign').value,
                     XTIME_ADDRESS: parseInt($('xtimeAddress').value) || 208,
+                    REPEATER_NAME_SYNC_RIC: repeaterNameSyncRic,
                     TIMEZONE_OFFSET_H: timezoneOffset,
                     TIME_SOURCE: Number($('timeSource').value) === 1 ? 1 : 0,
                     TIME_RIC_FALLBACK: $('timeRicFallback').checked,

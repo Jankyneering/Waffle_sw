@@ -24,6 +24,12 @@
 #define MESSAGE_VISIBLE_LINES 3
 #define MESSAGE_SCROLL_INTERVAL_MS 3000
 #define LAST_MESSAGE_SCROLL_INTERVAL_MS 200
+#define IDLE_STATUS_COLS 7
+#define IDLE_STATUS_CLIP_WIDTH (IDLE_STATUS_COLS * 6)
+#define IDLE_STATUS_SCROLL_INTERVAL_MS 300
+#define NETWORK_NAME_COLS 21
+#define NETWORK_NAME_SCROLL_INTERVAL_MS 200
+#define TICKER_WRAP_SPACING 3
 
 // Settings menu items
 static const char *SETTINGS_ITEMS[] = {
@@ -405,6 +411,90 @@ void UIHandler::setWifiRSSI(int rssi) {
     _redrawFlag++;
 }
 
+static void copyStatusText(char *output, size_t outputSize, const char *input) {
+    if (outputSize == 0) return;
+    if (input == nullptr) {
+        output[0] = 0;
+        return;
+    }
+    size_t length = 0;
+    while (input[length] != 0 && length < outputSize - 1) {
+        unsigned char c = static_cast<unsigned char>(input[length]);
+        output[length] = (c < 0x20) ? ' ' : (c > 0x7e ? '?' : static_cast<char>(c));
+        length++;
+    }
+    while (length > 0 && output[length - 1] == ' ') length--;
+    output[length] = 0;
+}
+
+static void buildTicker(char *output, size_t outputSize, const char *base,
+                        int columns, int *cycleLength) {
+    size_t length = strlen(base);
+    if (length > static_cast<size_t>(columns)) {
+        // Three spaces separate the end and the next copy during the wrap.
+        snprintf(output, outputSize, "%s   %s", base, base);
+        *cycleLength = static_cast<int>(length) + TICKER_WRAP_SPACING;
+    } else {
+        snprintf(output, outputSize, "%s", base);
+        *cycleLength = 0;
+    }
+}
+
+void UIHandler::setNetworkStatus(const char *callsign, const char *pagerName,
+                                 const char *repeaterName, int syncRic) {
+    char callsignText[UI_CALLSIGN_MAX];
+    char pagerText[UI_CALLSIGN_MAX];
+    char repeaterText[UI_CALLSIGN_MAX];
+    copyStatusText(callsignText, sizeof(callsignText), callsign);
+    copyStatusText(pagerText, sizeof(pagerText), pagerName);
+    copyStatusText(repeaterText, sizeof(repeaterText), repeaterName);
+
+    // At most 31 bytes per component, two hyphens, and a NUL.
+    char idleBase[96] = {};
+    strcpy(idleBase, callsignText);
+    if (pagerText[0] != 0) {
+        if (idleBase[0] != 0) strcat(idleBase, "-");
+        strcat(idleBase, pagerText);
+    }
+    if (repeaterText[0] != 0) {
+        if (idleBase[0] != 0) strcat(idleBase, "-");
+        strcat(idleBase, repeaterText);
+    }
+
+    char networkBase[38];
+    if (repeaterText[0] == 0) {
+        strcpy(networkBase, "Name: Unknown");
+    } else {
+        snprintf(networkBase, sizeof(networkBase), "Name: %s", repeaterText);
+    }
+
+    char idle[UI_IDLE_STATUS_MAX];
+    char network[UI_NETWORK_NAME_MAX];
+    int idleCycleLength;
+    int networkCycleLength;
+    buildTicker(idle, sizeof(idle), idleBase, IDLE_STATUS_COLS, &idleCycleLength);
+    buildTicker(network, sizeof(network), networkBase, NETWORK_NAME_COLS, &networkCycleLength);
+
+    DisplayLock lock(_displayMutex);
+    if (strcmp(_idleStatus, idle) == 0 && strcmp(_networkName, network) == 0 &&
+        _repeaterSyncRic == syncRic) {
+        return;
+    }
+    strncpy(_idleStatus, idle, sizeof(_idleStatus) - 1);
+    _idleStatus[sizeof(_idleStatus) - 1] = 0;
+    strncpy(_networkName, network, sizeof(_networkName) - 1);
+    _networkName[sizeof(_networkName) - 1] = 0;
+    _idleStatusCycleLength = idleCycleLength;
+    _networkNameCycleLength = networkCycleLength;
+    _repeaterSyncRic = syncRic;
+    _idleStatusScrollOffset = 0;
+    _networkNameScrollOffset = 0;
+    int64_t nowMs = esp_timer_get_time() / 1000;
+    _idleStatusLastScrollMs = nowMs;
+    _networkNameLastScrollMs = nowMs;
+    _redrawFlag++;
+}
+
 const char *UIHandler::getEditedCallsign() {
     return _editCallsign;
 }
@@ -500,7 +590,13 @@ void UIHandler::createMenuBar(u8g2_t *u8g2, const char *title) {
         u8g2_DrawStr(u8g2, 50, 10, timeString);
     }
     u8g2_SetFont(u8g2, u8g2_font_6x13_mf);
-    u8g2_DrawStr(u8g2, 0, 10, title);
+    if (_state == UI_STATE_IDLE) {
+        u8g2_SetClipWindow(u8g2, 0, 0, IDLE_STATUS_CLIP_WIDTH - 1, 14);
+        u8g2_DrawStr(u8g2, -_idleStatusScrollOffset * 6, 10, _idleStatus);
+        u8g2_SetMaxClipWindow(u8g2);
+    } else {
+        u8g2_DrawStr(u8g2, 0, 10, title);
+    }
 }
 
 // ============================================================
@@ -522,6 +618,7 @@ void UIHandler::drawState() {
     case UI_STATE_SET_RICS:        drawSetRics(); break;
     case UI_STATE_CONFIRM_ERASE:   drawConfirmErase(); break;
     case UI_STATE_CONFIRM_FACTORY: drawConfirmFactory(); break;
+    case UI_STATE_NETWORK:         drawNetwork(); break;
     case UI_STATE_ABOUT:           drawAbout(); break;
     case UI_STATE_POPUP_MESSAGE:   drawPopupMessage(); break;
     }
@@ -550,6 +647,7 @@ bool UIHandler::handleButton(UIButton btn) {
     case UI_STATE_SET_RICS:        btnSetRics(btn); break;
     case UI_STATE_CONFIRM_ERASE:   btnConfirmErase(btn); break;
     case UI_STATE_CONFIRM_FACTORY: btnConfirmFactory(btn); break;
+    case UI_STATE_NETWORK:         btnNetwork(btn); break;
     case UI_STATE_ABOUT:           btnAbout(btn); break;
     case UI_STATE_POPUP_MESSAGE:   btnPopupMessage(btn); break;
     default: handled = false; break;
@@ -599,10 +697,11 @@ void UIHandler::btnIdle(UIButton btn) {
 static const char *MENU_ITEMS[] = {
     "Messages",
     "Settings",
+    "Network",
     "About",
     "Back",
 };
-#define MENU_COUNT 4
+#define MENU_COUNT 5
 
 void UIHandler::drawMenu() {
     createMenuBar(&u8g2, "Menu");
@@ -655,11 +754,14 @@ void UIHandler::btnMenu(UIButton btn) {
             _settingsSelected = 0;
             _settingsScrollOffset = 0;
             break;
-        case 2: // About
+        case 2: // Network
+            _state = UI_STATE_NETWORK;
+            break;
+        case 3: // About
             _aboutReturnState = UI_STATE_MENU;
             _state = UI_STATE_ABOUT;
             break;
-        case 3: // Back
+        case 4: // Back
             _state = UI_STATE_IDLE;
             break;
         }
@@ -1425,6 +1527,51 @@ void UIHandler::btnConfirmFactory(UIButton btn) {
 }
 
 // ============================================================
+// NETWORK state
+// ============================================================
+
+void UIHandler::drawNetwork() {
+    createMenuBar(&u8g2, "Network");
+    u8g2_SetFont(&u8g2, u8g2_font_6x13_mf);
+
+    char line[64];
+    if (!_wifiEnabled) {
+        strcpy(line, "WiFi: Off");
+    } else if (_wifiRSSI != -180) {
+        snprintf(line, sizeof(line), "WiFi: %d dBm", _wifiRSSI);
+    } else {
+        const char *state = "Idle";
+        switch (_wifiState) {
+        case 1: state = "Scanning"; break;
+        case 2: state = "Connecting"; break;
+        case 3: state = "Fetching"; break;
+        case 4: state = "Error"; break;
+        case 5: state = "Ntfy"; break;
+        default: break;
+        }
+        snprintf(line, sizeof(line), "WiFi: %s", state);
+    }
+    u8g2_DrawStr(&u8g2, 0, 26, line);
+
+    if (_rssi == -180 || _rssi == -1) {
+        snprintf(line, sizeof(line), "RF:--- RIC:%d", _repeaterSyncRic);
+    } else {
+        snprintf(line, sizeof(line), "RF:%d RIC:%d", _rssi, _repeaterSyncRic);
+    }
+    u8g2_DrawStr(&u8g2, 0, 40, line);
+
+    u8g2_SetClipWindow(&u8g2, 0, 42, 127, 63);
+    u8g2_DrawStr(&u8g2, -_networkNameScrollOffset * 6, 54, _networkName);
+    u8g2_SetMaxClipWindow(&u8g2);
+}
+
+void UIHandler::btnNetwork(UIButton btn) {
+    if (btn == UI_BTN_UP || btn == UI_BTN_OK || btn == UI_BTN_DOWN) {
+        _state = UI_STATE_MENU;
+    }
+}
+
+// ============================================================
 // ABOUT state
 // ============================================================
 
@@ -1493,11 +1640,11 @@ void UIHandler::btnPopupMessage(UIButton btn) {
 // ============================================================
 
 int UIHandler::getRedrawFlag() {
+    int64_t nowMs = esp_timer_get_time() / 1000;
     if (_state == UI_STATE_POPUP_MESSAGE) {
         int maxScroll = _popupTotalLines > MESSAGE_VISIBLE_LINES
                             ? _popupTotalLines - MESSAGE_VISIBLE_LINES
                             : 0;
-        int64_t nowMs = esp_timer_get_time() / 1000;
         if (maxScroll > 0 && nowMs - _popupLastScrollMs >= MESSAGE_SCROLL_INTERVAL_MS) {
             _popupScrollOffset = _popupScrollOffset >= maxScroll ? 0 : _popupScrollOffset + 1;
             _popupLastScrollMs = nowMs;
@@ -1507,23 +1654,36 @@ int UIHandler::getRedrawFlag() {
         int maxScroll = _msgDetailTotalLines > MESSAGE_VISIBLE_LINES
                             ? _msgDetailTotalLines - MESSAGE_VISIBLE_LINES
                             : 0;
-        int64_t nowMs = esp_timer_get_time() / 1000;
         if (!_msgDetailBackSelected && maxScroll > 0 &&
             nowMs - _msgDetailLastScrollMs >= MESSAGE_SCROLL_INTERVAL_MS) {
             _msgDetailScroll = _msgDetailScroll >= maxScroll ? 0 : _msgDetailScroll + 1;
             _msgDetailLastScrollMs = nowMs;
             _redrawFlag++;
         }
-    } else if (_state == UI_STATE_IDLE && _hasLastMessage) {
-        int messageLength = (int)strlen(_lastMessagePreview);
-        int64_t nowMs = esp_timer_get_time() / 1000;
-        if (messageLength > MESSAGE_TEXT_COLS &&
-            nowMs - _lastMessageLastScrollMs >= LAST_MESSAGE_SCROLL_INTERVAL_MS) {
-            _lastMessageScrollOffset++;
-            if (_lastMessageScrollOffset >= messageLength) _lastMessageScrollOffset = 0;
-            _lastMessageLastScrollMs = nowMs;
+    }
+
+    if (_state == UI_STATE_IDLE) {
+        if (_idleStatusCycleLength > 0 &&
+            nowMs - _idleStatusLastScrollMs >= IDLE_STATUS_SCROLL_INTERVAL_MS) {
+            _idleStatusScrollOffset = (_idleStatusScrollOffset + 1) % _idleStatusCycleLength;
+            _idleStatusLastScrollMs = nowMs;
             _redrawFlag++;
         }
+        if (_hasLastMessage) {
+            int messageLength = (int)strlen(_lastMessagePreview);
+            if (messageLength > MESSAGE_TEXT_COLS &&
+                nowMs - _lastMessageLastScrollMs >= LAST_MESSAGE_SCROLL_INTERVAL_MS) {
+                _lastMessageScrollOffset++;
+                if (_lastMessageScrollOffset >= messageLength) _lastMessageScrollOffset = 0;
+                _lastMessageLastScrollMs = nowMs;
+                _redrawFlag++;
+            }
+        }
+    } else if (_state == UI_STATE_NETWORK && _networkNameCycleLength > 0 &&
+               nowMs - _networkNameLastScrollMs >= NETWORK_NAME_SCROLL_INTERVAL_MS) {
+        _networkNameScrollOffset = (_networkNameScrollOffset + 1) % _networkNameCycleLength;
+        _networkNameLastScrollMs = nowMs;
+        _redrawFlag++;
     }
     int ret = _redrawFlag;
     _redrawFlag = 0;

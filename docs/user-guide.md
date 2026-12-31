@@ -35,7 +35,8 @@ on that screen.
 
 The idle screen shows:
 
-- The callsign in the top bar.
+- A 7-character top-left ticker with `<CALLSIGN>-<PAGER NAME>-<REPEATER NAME>`.
+  The repeater component is omitted until a name is learned.
 - `N unread` or `No new messages`.
 - The last message preview when one is available.
 - WiFi state, an unread envelope, and RSSI bars when those inputs are present.
@@ -43,6 +44,11 @@ The idle screen shows:
   set by a time RIC, WiFi/NTP, or `SET_TIME`.
 
 ![Idle screen with example unread message](ui/idle_example.png)
+
+The identity ticker advances one character every 300 ms when the combined text
+is longer than 7 characters. Clipping keeps it out of the clock and status icons.
+
+![Scrolled idle identity ticker](ui/idle_status_scrolled.png)
 
 The default idle timeout is 30 seconds. Firmware activity and automatic
 scrolling also affect when the pager returns to idle.
@@ -65,6 +71,10 @@ For valid RF RSSI values, the bars use these ranges:
 | `-174 dBm < RSSI ≤ -150 dBm` | 1 |
 | `RSSI ≤ -174 dBm` | 0 |
 
+After 600 seconds without an RF RSSI update, the bars clear and an RF-learned
+repeater name is forgotten at the same time. This does not clear a WiFi-learned
+name. A WiFi-learned name is instead forgotten on WiFi disconnect or AP loss.
+
 ## Splash and blank screens
 
 The release splash contains the Waffle logo, `Waffle`, `POCSAG`, the callsign,
@@ -77,7 +87,7 @@ control power; they are not additional menu screens.
 
 ## Root menu
 
-The root menu contains **Messages**, **Settings**, **About**, and **Back**.
+The root menu contains **Messages**, **Settings**, **Network**, **About**, and **Back**.
 
 ![Root menu with Messages selected](ui/root_00_messages.png)
 
@@ -86,6 +96,17 @@ and the RIC and message counts. **UP**, **OK**, or **DOWN** leaves About and
 returns to the previous menu context.
 
 ![About screen](ui/about_from_root.png)
+
+### Network status
+
+**Network** shows the current WiFi state or WiFi RSSI, live RF RSSI, the
+repeater-name sync RIC, and the learned name. It shows `Name: Unknown` when no
+name is available. Long names scroll in a 21-character window every 200 ms.
+**UP**, **OK**, or **DOWN** returns to the root menu.
+
+![Network status with example repeater name](ui/network_initial.png)
+
+![Scrolled Network repeater name](ui/network_scrolled.png)
 
 ## Messages
 
@@ -120,7 +141,8 @@ The timestamp uses local time. A nonpositive timestamp produces `Time unknown`.
 
 Unpaused detail and popup scrolling advances every 3000 ms and wraps to the
 top. The idle preview advances one byte every 200 ms when it is longer than 21
-bytes.
+bytes. The idle identity ticker advances every 300 ms, and the Network name
+ticker advances every 200 ms. These tickers advance independently.
 
 ### Message options
 
@@ -185,6 +207,21 @@ enters that state.
 Use the [WebUI user guide](https://github.com/Jankyneering/Waffle-WebUI/blob/main/docs/user-guide.md)
 to edit the callsign and to configure the time RIC, WiFi/NTP, fallback, and UTC
 offset.
+
+### Repeater name sync
+
+Use the WebUI's **Repeater name sync** card to set the sync RIC. The default is
+`8`; valid values are `0`–`2097151`. Apply the change with **Write to Device**.
+Older backups without this field default to `8`.
+
+A sync message updates only the runtime name. It is not stored and does not
+trigger a notification or display wakeup. Payloads are trimmed to 31 bytes of
+printable ASCII; empty payloads are ignored. Changing the RIC clears the old
+name. Keep this RIC distinct from the time RIC and normal message RICs.
+
+The name appears in the idle identity ticker and the **Network** screen. It is
+not saved in SPIFFS. RF-learned names expire with RF RSSI decay; WiFi-learned
+names expire on WiFi disconnect or AP loss.
 
 ### RIC list
 
