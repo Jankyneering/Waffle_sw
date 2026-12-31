@@ -141,6 +141,7 @@ The checked-in `config.json` contains these defaults:
 | `PAGER_NAME` | `"Waffle"` | Name used in full-backup metadata and filenames |
 | `CALLSIGN` | `"N0CALL"` | Callsign shown on the display |
 | `XTIME_ADDRESS` | `208` | Time RIC address |
+| `REPEATER_NAME_SYNC_RIC` | `8` | Repeater-name sync RIC address, 0–2097151 |
 | `TIMEZONE_OFFSET_H` | `0` | Fixed UTC offset in hours; fractions are rounded to the nearest minute |
 | `TIME_SOURCE` | `0` | `0` = time RIC; `1` = WiFi/NTP |
 | `TIME_RIC_FALLBACK` | `false` | Permit time-RIC updates during WiFi/NTP outages |
@@ -196,6 +197,35 @@ boundary. Use short ASCII comments when you edit configuration directly.
 
 Ringtone IDs 0–4 are 2000 Hz pulse patterns. ID 5 is a triple frequency sweep.
 IDs 6–15 select the shared custom melodies.
+
+### Repeater name sync
+
+`REPEATER_NAME_SYNC_RIC` selects the RIC that carries repeater-name status. Its
+default is `8`; valid values are `0`–`2097151`. There is no disable sentinel.
+Changing the RIC clears the current learned name.
+
+A sync payload is trimmed and limited to 31 bytes. Printable ASCII is preserved,
+control bytes become spaces, and other bytes become `?`. Empty or control-only
+payloads are ignored. Sync messages are consumed before the normal `ADDRESSES`
+loop: they do not create stored messages, notifications, or display wakeups.
+Use a distinct RIC for time sync, repeater-name sync, and normal messages. If the
+time and repeater RICs collide, both special handlers run and the message is then
+consumed as status traffic.
+
+Direct radio and `SIM_MSG` input marks the name as RF-learned. DAPNET and ntfy
+push input marks it as WiFi-learned; a DAPNET sync RIC does not require an
+enabled normal `ADDRESSES` slot. The name is runtime state and is not written to
+SPIFFS.
+
+- An RF-learned name is forgotten when the existing 600-second RF RSSI decay
+  clears the RSSI bars. WiFi-learned names are not cleared by RF decay.
+- A WiFi-learned name is forgotten on the station-disconnected event, when a
+  reconnect starts, and on explicit WiFi disconnect. RF-learned names are not
+  cleared by these WiFi transitions.
+
+The idle title scrolls through `<CALLSIGN>-<PAGER NAME>-<REPEATER NAME>` when a
+name is available. The root **Network** screen shows WiFi status, RF RSSI, the
+sync RIC, and the current name or `Name: Unknown`.
 
 ## Custom ringtones
 
@@ -347,7 +377,7 @@ not confirm destructive commands automatically. Use the commands carefully.
 | `BTN_UP` | Inject an Up button event. |
 | `BTN_OK` | Inject an OK button event. |
 | `BTN_DOWN` | Inject a Down button event. |
-| `SIM_MSG <ric> <rssi> <text>` | Inject a fake message through the normal incoming-message path. This does not transmit RF. Use a RIC in 0–2097151 and text of at most 255 bytes. The RIC must match a configured slot; storage requires an enabled slot. A matched but disabled slot can return `OK:Simulated` without storage. |
+| `SIM_MSG <ric> <rssi> <text>` | Inject a fake message through the normal incoming-message path. This does not transmit RF. Use a RIC in 0–2097151 and text of at most 255 bytes. The RIC must match a configured slot or the repeater sync RIC; storage requires an enabled normal slot. A matched but disabled slot can return `OK:Simulated` without storage. Repeater sync input returns `OK:Simulated` without storage, notification, or display wakeup. |
 
 ### Time commands
 
@@ -373,12 +403,17 @@ not confirm destructive commands automatically. Use the commands carefully.
 | `RINGTONES_END` | Save and activate the staged melody library. An active upload is required. |
 
 `CONFIG_BEGIN` and `CONFIG_SET` support `PAGER_NAME`, `CALLSIGN`,
-`XTIME_ADDRESS`, `TIMEZONE_OFFSET_H`, `TIME_SOURCE`, `TIME_RIC_FALLBACK`,
+`XTIME_ADDRESS`, `REPEATER_NAME_SYNC_RIC`, `TIMEZONE_OFFSET_H`, `TIME_SOURCE`, `TIME_RIC_FALLBACK`,
 `FREQUENCY`, `OFFSET`, `MSG_NEWEST_FIRST`, `DEBUG_VERBOSE`,
 `BACKLIGHT_SLEEP_TIME`, `DISPLAY_SLEEP_TIME`, and `LOGGERS`. `CONFIG_SET` also
 accepts up to 32 `ADDRESSES` entries. If that array is present, unused slots are
 cleared. If it is absent, existing RICs remain. `CONFIG_BEGIN` clears all RICs
 instead of consuming an `ADDRESSES` array.
+
+`REPEATER_NAME_SYNC_RIC` must be an integer from `0` through `2097151`. An
+invalid serial value returns `ERR:Invalid repeater sync RIC` before the other
+header fields are applied. A missing field preserves the current value. The
+WebUI uses `8` when an older backup does not contain the field.
 
 `CONFIG_SET` is not a full `CONFIG_GET` restore. It does not apply WiFi, DAPNET,
 ntfy, WiFi-network, or custom-ringtone fields. It also does not refresh the RIC

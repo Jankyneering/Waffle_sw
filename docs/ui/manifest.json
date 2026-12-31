@@ -22,11 +22,11 @@
     "code_revision": "host-render",
     "detail_timestamp": "2025-01-01T00:00:00Z",
     "reset_reason": "Power on (stubbed)",
-    "dynamic_values": "All callsign, message, RIC, RSSI, unread-count and Wi-Fi values are invented examples defined in tools/ui_docs/capture.cpp.",
-    "wall_clock": "Disabled with setXTIME(false); esp_timer is fixed."
+    "dynamic_values": "All callsign, pager-name, repeater-name, message, RIC, RSSI, unread-count and Wi-Fi values are invented examples defined in tools/ui_docs/capture.cpp.",
+    "wall_clock": "Disabled with setXTIME(false); host time advances only for explicit ticker captures."
   },
   "coverage": {
-    "capture_count": 55,
+    "capture_count": 59,
     "captured_states": [
       "ABOUT",
       "BLANK",
@@ -39,6 +39,7 @@
       "MESSAGES",
       "MESSAGE_DETAIL",
       "MESSAGE_OPTIONS",
+      "NETWORK",
       "POPUP_MESSAGE",
       "SETTINGS",
       "SET_RICS",
@@ -54,15 +55,16 @@
   "limitations": [
     "These are code-generated host renders, not hardware photos; no hardware verification was performed.",
     "PNGs show the logical U8G2_R0 framebuffer. ST7567 flip mode, contrast, SPI/GPIO electrical behavior and panel timing are not emulated.",
-    "Fixed esp_timer time suppresses automatic ticker/detail/popup scrolling. Manual detail scrolling is captured; time-dependent popup and idle ticker phases are not exhaustive.",
+    "Host time is fixed except for explicit ticker-phase advances. Manual detail scrolling and selected idle/Network ticker phases are captured; other animation phases are not exhaustive.",
     "Idle wall-clock time is hidden for determinism; the example detail timestamp is rendered in UTC."
   ],
   "firmware_menus": {
     "root": {
-      "count": 4,
+      "count": 5,
       "items": [
         "Messages",
         "Settings",
+        "Network",
         "About",
         "Back"
       ]
@@ -93,17 +95,17 @@
     }
   },
   "sources": {
-    "tools/ui_docs/capture.cpp": "a2e6b49af709a6e0756ddc30193d7a65bd06dd648918851eaac5edef31f2aa41",
+    "tools/ui_docs/capture.cpp": "716d76aa83e10e80a4164027cd0d3488570949b5ba5ee27961ebab34beeda871",
     "tools/ui_docs/include/driver/gpio.h": "0a88d2c7998f877ac3e53cac300ca0bf45298135bf01186da88f12f162967aa1",
     "tools/ui_docs/include/driver/spi_master.h": "ff88f02379bfd873c0645f657e065d3233e34a73e8c12a5c189ded4e520f291f",
     "tools/ui_docs/include/esp_log.h": "77e27ff21a5a583318db6dd52b19ad72c9f45ff4810aa8827014075cda2ac663",
-    "tools/ui_docs/include/esp_timer.h": "718239085b995f59a6944e28099d5229711c5618510d2374873b6157762161bb",
+    "tools/ui_docs/include/esp_timer.h": "96f07748a8732dccec4a7c156093c53e3700cbe26e9a99a114d149a6d8bfe596",
     "tools/ui_docs/include/freertos/FreeRTOS.h": "17749a93e26a227fcf1dd0138b6ea3e27857df31faa776147a19caa3efeeec72",
     "tools/ui_docs/include/freertos/semphr.h": "4460a1f61e824670799683b679288690668999efb985e55e664f8e3ab4a5d1cb",
     "tools/ui_docs/include/freertos/task.h": "a13bcb030a287befe52b2a87f26aaf66790e62e915319cd1a9755eb56c08c926",
     "tools/ui_docs/include/sdkconfig.h": "798dd487c1fae90bf495c5b8997c16b0cacf0f5b2b0e6778f47e1573e3d2a6bb",
     "tools/ui_docs/include/u8g2_esp32_hal.h": "613b28a9a61cba720f9f2ac98a64eabad4298527ce07680fd38883629d1d3f69",
-    "tools/ui_docs/render.py": "dd89f9fbb7f46f5d31332f69b3847857702b155cf3ee631b9a7add63c2fba842",
+    "tools/ui_docs/render.py": "6b83cda5d8ecf949f002714788cd057d663410693fb32684543c42468aa5ea6d",
     "waffle_platformio/components/u8g2/csrc/u8g2_bitmap.c": "04a85f7ccc9e646a6bafe781c16cc22633d5d2bcd0bf13b18973d72afd56da5d",
     "waffle_platformio/components/u8g2/csrc/u8g2_box.c": "d329109913b00cfc42038cec55c07b0d8faf50e5995808fa0e0c132a5afd37c5",
     "waffle_platformio/components/u8g2/csrc/u8g2_buffer.c": "9ca065a47345bb6bba3f7a81cad60ad7a15c3f2ca926137ad20f1e0ef1df4609",
@@ -128,8 +130,8 @@
     "waffle_platformio/components/u8g2/csrc/u8x8_string.c": "e1ff04b175b2ed08102d7a077f93e4d9d1d565c2df64185b22ec6705ca31529f",
     "waffle_platformio/components/u8g2/csrc/u8x8_u16toa.c": "5a6877ecb5b0665a48f952588e5bdd173407cf4dac399bcfa75ba64dad412b42",
     "waffle_platformio/components/u8g2/csrc/u8x8_u8toa.c": "444a0c6465a875eea039c330b4d85ca3fa582c95023697d4dcd6ea47af190489",
-    "waffle_platformio/lib/UIHandler/UIHandler.cpp": "329a2cb4c3b5796622e7a7d4a955e97925b669baccb891d37010f7a10096bd74",
-    "waffle_platformio/lib/UIHandler/UIHandler.h": "7ac256087b9bbdc410e82724ad1e852ade0bded50bfa4756a981e36ad5830fc8",
+    "waffle_platformio/lib/UIHandler/UIHandler.cpp": "8923e975a642cfd527c7df4a30d1da89b92d69397883130e8d0eac9425efc019",
+    "waffle_platformio/lib/UIHandler/UIHandler.h": "6d7a90f15f8440d1b025f7cb9997e5492e1ba11a331fa54784f5922091c6515e",
     "waffle_platformio/lib/UIHandler/graphics.h": "18cc0caf6bfd8f9003106b3da57c8e38af1a3f7d646b23445e376286a30266bc",
     "waffle_platformio/platformio.ini": "cf8d30605f36efda079ddae0a990b29980830a5d425b8b0b247f39c662377ac5",
     "waffle_platformio/src/config.h": "e467da25844909465ece7791d02edeaf616c2946d8c9129e103a64ead7112a5b"
@@ -224,6 +226,28 @@
       }
     },
     {
+      "id": "idle_status_scrolled",
+      "state": "IDLE",
+      "menu_path": "Idle > Scrolled identity ticker",
+      "fixture": "example",
+      "navigation_buttons": [],
+      "image": "idle_status_scrolled.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "6c9b7a6f30c232616aa136496445e5ff11abe122fcd734445957cd06015965cb"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "9ba08cf7c38beb054a8722ea48aebf2598570797797ef77b7d4edcc09bdec023"
+      }
+    },
+    {
       "id": "root_00_messages",
       "state": "MENU",
       "menu_path": "Idle > Menu > Messages",
@@ -237,14 +261,14 @@
         "height": 64,
         "size": 1024,
         "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
-        "sha256": "fddcd315dcc2cb1b6b0bf41541e14ea013ef08daa93cdbf834d680abd52d9be8"
+        "sha256": "df36378f437ec1c78e4e8ba97cafc994715e72e552e2319357e3939db63efdae"
       },
       "png": {
         "width": 512,
         "height": 256,
         "scale": 4,
         "color": "8-bit grayscale",
-        "sha256": "86758f08e6f16055f9a644a382f94a63eb46e081d2cf651525e8319a6d9f214e"
+        "sha256": "c0233012be29aae299b5b0986e9af8bb89302fdbaaf255a7e9a1a85aeae08991"
       },
       "capture_group": "root",
       "menu_index": 0,
@@ -265,50 +289,80 @@
         "height": 64,
         "size": 1024,
         "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
-        "sha256": "2296f8828ec8914bcbfac6a81799729d8561922dde77947cbb5c29f019f0a50f"
+        "sha256": "5ec9e2f042c898e33e486451155ef1d8df7273e7df4a1daf17960908eb3c76c8"
       },
       "png": {
         "width": 512,
         "height": 256,
         "scale": 4,
         "color": "8-bit grayscale",
-        "sha256": "3a85a6aabacf31742cb0e206c6779a9af86d3c4c0730cbf67a69b676d40b6a11"
+        "sha256": "9e7cb28ddb233576ec7d8d05bf96a62b57ac6520b22cbc1da969f014695a5fe1"
       },
       "capture_group": "root",
       "menu_index": 1,
       "menu_label": "Settings"
     },
     {
-      "id": "root_02_about",
+      "id": "root_02_network",
       "state": "MENU",
-      "menu_path": "Idle > Menu > About",
+      "menu_path": "Idle > Menu > Network",
       "fixture": "example",
       "navigation_buttons": [
         "OK",
         "DOWN",
         "DOWN"
       ],
-      "image": "root_02_about.png",
+      "image": "root_02_network.png",
       "framebuffer": {
         "width": 128,
         "height": 64,
         "size": 1024,
         "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
-        "sha256": "8f1b26c55633fae6e52aeab8ec543c02f4ea038f9bdb2d99da657b3c8bb7b698"
+        "sha256": "fc31fa1a54f5adfea552063b07215f856e337e18d7aa3be0d434affa019bdcac"
       },
       "png": {
         "width": 512,
         "height": 256,
         "scale": 4,
         "color": "8-bit grayscale",
-        "sha256": "03f147e6d6738747d2dead68a8d741f4ca1182ea2aeb74f503e999a9ca9a5f8b"
+        "sha256": "db44b8aa29f8598382563a71ebf5853bbd6f7a0f2b1946247cdf79fcc303f636"
       },
       "capture_group": "root",
       "menu_index": 2,
+      "menu_label": "Network"
+    },
+    {
+      "id": "root_03_about",
+      "state": "MENU",
+      "menu_path": "Idle > Menu > About",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "DOWN",
+        "DOWN"
+      ],
+      "image": "root_03_about.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "857d9f15718923cb5944ca14d6ab45b52372ca86cbbfdd1cdda212ca1d3a6efa"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "d5ea177c75cd02787bd6dd5d4bd1d62a4e1d593ae7f3601335ece12995bfba17"
+      },
+      "capture_group": "root",
+      "menu_index": 3,
       "menu_label": "About"
     },
     {
-      "id": "root_03_back",
+      "id": "root_04_back",
       "state": "MENU",
       "menu_path": "Idle > Menu > Back",
       "fixture": "example",
@@ -316,26 +370,81 @@
         "OK",
         "DOWN",
         "DOWN",
+        "DOWN",
         "DOWN"
       ],
-      "image": "root_03_back.png",
+      "image": "root_04_back.png",
       "framebuffer": {
         "width": 128,
         "height": 64,
         "size": 1024,
         "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
-        "sha256": "407f9e2fd41f09103d79a444493678515f5082c22146e7efa9cc01f026f0daa6"
+        "sha256": "d8a79212a94dc3f566eb11ce774e5377a465b7df59400612cc6cc9f6e9e30db5"
       },
       "png": {
         "width": 512,
         "height": 256,
         "scale": 4,
         "color": "8-bit grayscale",
-        "sha256": "cd8cb95297411b412240657dedfa8582393944bfbeee8bc1c3f5191993125ff6"
+        "sha256": "207881a0db8b2b12e94333090b7ac4f35ceb4827cb0eb1f399764136e9b26b81"
       },
       "capture_group": "root",
-      "menu_index": 3,
+      "menu_index": 4,
       "menu_label": "Back"
+    },
+    {
+      "id": "network_initial",
+      "state": "NETWORK",
+      "menu_path": "Idle > Menu > Network > Initial",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "DOWN",
+        "OK"
+      ],
+      "image": "network_initial.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "27f6f1532f450389c442fda0b22df0084b49752f4edf82a9a36692c3e7ca1619"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "03d8382e4870edb12692ba5528033c7bf21ea90be1c023331a0f637be85ebb32"
+      }
+    },
+    {
+      "id": "network_scrolled",
+      "state": "NETWORK",
+      "menu_path": "Idle > Menu > Network > Scrolled",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "DOWN",
+        "OK"
+      ],
+      "image": "network_scrolled.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "393ac626d7ec0669ce35e5b75dce293dc4b24e87210bc67748a5f19e04b034aa"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "afa7e53c799c1240edec6ffdfb04682c715496dd446597d9782d96341ae62575"
+      }
     },
     {
       "id": "about_from_root",
@@ -344,6 +453,7 @@
       "fixture": "example",
       "navigation_buttons": [
         "OK",
+        "DOWN",
         "DOWN",
         "DOWN",
         "OK"
@@ -1787,16 +1897,20 @@
   ],
   "generated_files": {
     "index": "index.md",
-    "index_sha256": "9b1ed36399401e772109a967a9cb30f709b981ad7fb5a88e85daffb8136c4c0f",
+    "index_sha256": "d4734a0c067daadd0daa6906c20fdc5c925df00546cbcc86809a87067b9d97c8",
     "images": [
       "splash.png",
       "blank.png",
       "idle_empty.png",
       "idle_example.png",
+      "idle_status_scrolled.png",
       "root_00_messages.png",
       "root_01_settings.png",
-      "root_02_about.png",
-      "root_03_back.png",
+      "root_02_network.png",
+      "root_03_about.png",
+      "root_04_back.png",
+      "network_initial.png",
+      "network_scrolled.png",
       "about_from_root.png",
       "about_from_settings.png",
       "messages_empty.png",

@@ -15,16 +15,16 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools/ui_docs -p 'test
 
 - Logical framebuffer: **128×64**; PNGs are **512×256** (nearest-neighbor, 4×).
 - Firmware configuration: `ST7567`, `RELEASE`, `S3MINI`; full-buffer `u8g2_Setup_st7567_enh_dg128064i_f`.
-- Callsign `EXAMPLE`, revision `host-render`, reset reason `Power on`; all messages, RICs, RSSI values and counts are invented examples.
-- Detail timestamp is fixed at `2025-01-01T00:00:00Z`; idle wall-clock time and automatic ticker scrolling are disabled for deterministic output.
+- Callsign `EXAMPLE`, revision `host-render`, reset reason `Power on`; all names, messages, RICs, RSSI values and counts are invented examples.
+- Detail timestamp is fixed at `2025-01-01T00:00:00Z`; idle wall-clock time is hidden and ticker phases use explicit host-timer advances.
 
 ## Coverage and limitations
 
-Captured **55 screens** in states: `ABOUT`, `BLANK`, `CONFIRM_DELETE`, `CONFIRM_ERASE`, `CONFIRM_FACTORY`, `IDLE`, `MARK_READ`, `MENU`, `MESSAGES`, `MESSAGE_DETAIL`, `MESSAGE_OPTIONS`, `POPUP_MESSAGE`, `SETTINGS`, `SET_RICS`, `SPLASH`.
+Captured **59 screens** in states: `ABOUT`, `BLANK`, `CONFIRM_DELETE`, `CONFIRM_ERASE`, `CONFIRM_FACTORY`, `IDLE`, `MARK_READ`, `MENU`, `MESSAGES`, `MESSAGE_DETAIL`, `MESSAGE_OPTIONS`, `NETWORK`, `POPUP_MESSAGE`, `SETTINGS`, `SET_RICS`, `SPLASH`.
 
 - `SET_CALLSIGN` is not captured: its draw/handler functions exist, but no current public handler transition reaches it; the source marks callsign editing as web-UI-only.
 - The PNG is the logical `U8G2_R0` framebuffer. Hardware flip mode, contrast, SPI/GPIO and panel timing are stubbed, so these are not electrical or physical panel simulations.
-- Fixed time suppresses automatic scrolling. Manual message-detail scrolling is included; idle ticker and popup auto-scroll phases are not exhaustive.
+- Host time advances only for explicit captures. Manual detail scrolling and selected idle/Network ticker phases are included; other auto-scroll phases are not exhaustive.
 
 ## Screen inventory
 
@@ -34,10 +34,14 @@ Captured **55 screens** in states: `ABOUT`, `BLANK`, `CONFIRM_DELETE`, `CONFIRM_
 | `blank` | `BLANK` | Display > Blank | [blank.png](blank.png) |
 | `idle_empty` | `IDLE` | Idle > No messages | [idle_empty.png](idle_empty.png) |
 | `idle_example` | `IDLE` | Idle > Example unread message | [idle_example.png](idle_example.png) |
+| `idle_status_scrolled` | `IDLE` | Idle > Scrolled identity ticker | [idle_status_scrolled.png](idle_status_scrolled.png) |
 | `root_00_messages` | `MENU` | Idle > Menu > Messages | [root_00_messages.png](root_00_messages.png) |
 | `root_01_settings` | `MENU` | Idle > Menu > Settings | [root_01_settings.png](root_01_settings.png) |
-| `root_02_about` | `MENU` | Idle > Menu > About | [root_02_about.png](root_02_about.png) |
-| `root_03_back` | `MENU` | Idle > Menu > Back | [root_03_back.png](root_03_back.png) |
+| `root_02_network` | `MENU` | Idle > Menu > Network | [root_02_network.png](root_02_network.png) |
+| `root_03_about` | `MENU` | Idle > Menu > About | [root_03_about.png](root_03_about.png) |
+| `root_04_back` | `MENU` | Idle > Menu > Back | [root_04_back.png](root_04_back.png) |
+| `network_initial` | `NETWORK` | Idle > Menu > Network > Initial | [network_initial.png](network_initial.png) |
+| `network_scrolled` | `NETWORK` | Idle > Menu > Network > Scrolled | [network_scrolled.png](network_scrolled.png) |
 | `about_from_root` | `ABOUT` | Idle > Menu > About | [about_from_root.png](about_from_root.png) |
 | `about_from_settings` | `ABOUT` | Idle > Menu > Settings > About | [about_from_settings.png](about_from_settings.png) |
 | `messages_empty` | `MESSAGES` | Idle > Menu > Messages > Empty | [messages_empty.png](messages_empty.png) |

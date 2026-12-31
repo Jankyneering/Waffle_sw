@@ -81,6 +81,21 @@ class ReleaseToolTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "unknown keys"):
                     manifest.validate_factory_defaults(data_dir)
 
+    def test_factory_validator_requires_repeater_name_sync_default(self):
+        for value in (7, -1, 2097152, "8", None):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as temporary:
+                data_dir = Path(temporary) / "data"
+                shutil.copytree(manifest.DATA_DIR, data_dir)
+                config_path = data_dir / "config.json"
+                config = json.loads(config_path.read_text())
+                if value is None:
+                    del config["REPEATER_NAME_SYNC_RIC"]
+                else:
+                    config["REPEATER_NAME_SYNC_RIC"] = value
+                config_path.write_text(json.dumps(config))
+                with self.assertRaisesRegex(ValueError, "REPEATER_NAME_SYNC_RIC"):
+                    manifest.validate_factory_defaults(data_dir)
+
     def test_every_channel_invokes_factory_validation_before_packaging(self):
         versions = {
             "alpha": "alpha-feature-20261229-184024",
@@ -259,6 +274,20 @@ class WebUiTests(unittest.TestCase):
         self.assertIn("Firmware logger switches are saved with <strong>Write to Device</strong>", self.html)
         self.assertIn("LOGGERS: {", self.html)
 
+    def test_repeater_name_sync_control_and_upload(self):
+        self.assertEqual(self.html.count('id="repeaterNameSyncRic"'), 1)
+        self.assertIn('id="repeaterNameSyncRic" value="8" min="0" max="2097151"', self.html)
+        self.assertIn("config.REPEATER_NAME_SYNC_RIC ?? 8", self.html)
+        self.assertIn("const repeaterNameSyncRicRaw = $('repeaterNameSyncRic').value.trim()", self.html)
+        self.assertIn("const repeaterNameSyncRic = Number(repeaterNameSyncRicRaw)", self.html)
+        self.assertIn("repeaterNameSyncRicRaw === ''", self.html)
+        self.assertIn("!Number.isInteger(repeaterNameSyncRic)", self.html)
+        header = self.html.split("await send('CONFIG_BEGIN ' + JSON.stringify({", 1)[1].split("}), 'OK:BEGIN');", 1)[0]
+        self.assertIn("REPEATER_NAME_SYNC_RIC: repeaterNameSyncRic", header)
+        self.assertIn("They are not stored and do not trigger notifications or wake the display.", self.html)
+        self.assertIn("RF-learned names expire when the RSSI bars decay", self.html)
+        self.assertIn("WiFi-learned names expire on WiFi disconnect or AP loss.", self.html)
+
     def test_tx_controls_are_absent(self):
         for identifier in (
             "POCSAG_TX",
@@ -313,6 +342,46 @@ class SourceTreeTests(unittest.TestCase):
             "#if defined(S3MINI) && defined(CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG)",
             main,
         )
+
+    def test_repeater_name_sync_firmware_and_ui_wiring(self):
+        main = (ROOT / "waffle_platformio" / "src" / "main.cpp").read_text()
+        ui = (ROOT / "waffle_platformio" / "lib" / "UIHandler" / "UIHandler.cpp").read_text()
+        ui_header = (ROOT / "waffle_platformio" / "lib" / "UIHandler" / "UIHandler.h").read_text()
+        factory = json.loads((ROOT / "waffle_platformio" / "data" / "config.json").read_text())
+        self.assertEqual(factory["REPEATER_NAME_SYNC_RIC"], 8)
+        self.assertIn("int REPEATER_NAME_SYNC_RIC = 8;", main)
+        self.assertEqual(
+            main.count('cJSON_AddNumberToObject(root, "REPEATER_NAME_SYNC_RIC", REPEATER_NAME_SYNC_RIC);'),
+            2,
+        )
+        self.assertEqual(main.count("applyRepeaterSyncRic(repeaterSyncRic);"), 3)
+        self.assertEqual(main.count("publishNetworkStatus();"), 2)
+        self.assertEqual(main.count("expireRepeaterName(REPEATER_NAME_SOURCE_RF);"), 1)
+        self.assertEqual(main.count("expireRepeaterName(REPEATER_NAME_SOURCE_WIFI);"), 3)
+
+        process = main[main.index("static bool processIncomingMessageLocked"):]
+        process = process[:process.index("static bool processIncomingMessage(")]
+        special = process.index("if (address == REPEATER_NAME_SYNC_RIC)")
+        self.assertLess(special, process.index("for (int i = 0; i < MAX_RICS; i++)", special))
+        self.assertIn("Status only: do not store, notify, or wake the display.", process)
+        self.assertIn("repeaterNameUpdate(&repeaterNameState, incomingMessage, source)", process)
+
+        self.assertIn("UI_STATE_NETWORK", ui_header)
+        self.assertIn("void setNetworkStatus(", ui_header)
+        self.assertIn('"Settings",\n    "Network",\n    "About"', ui)
+        self.assertIn("#define IDLE_STATUS_COLS 7", ui)
+        self.assertIn("u8g2_SetClipWindow", ui)
+        self.assertIn("void UIHandler::drawNetwork()", ui)
+        self.assertIn("_idleStatusScrollOffset + 1) % _idleStatusCycleLength", ui)
+        self.assertIn("_networkNameScrollOffset + 1) % _networkNameCycleLength", ui)
+
+    def test_repeater_sync_push_input_and_ric_zero(self):
+        main = (ROOT / "waffle_platformio" / "src" / "main.cpp").read_text()
+        self.assertIn("bool matched = ricAddr == REPEATER_NAME_SYNC_RIC;", main)
+        self.assertIn("for (int k = 0; !matched && k < MAX_RICS; k++)", main)
+        self.assertIn("if (end == q || value < 0 || value > POCSAG_MAX_RIC) continue;", main)
+        self.assertIn("if (value < 0 || value > POCSAG_MAX_RIC || item->valuedouble != (double)value) return false;", main)
+        self.assertIn("return out->ric >= 0 ? NTFY_PARSE_OK : NTFY_PARSE_NO_RIC;", main)
 
     def test_tx_firmware_feature_is_absent(self):
         paths = [

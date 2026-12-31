@@ -338,10 +338,11 @@ def build_manifest(captures, firmware_menus):
             "detail_timestamp": "2025-01-01T00:00:00Z",
             "reset_reason": "Power on (stubbed)",
             "dynamic_values": (
-                "All callsign, message, RIC, RSSI, unread-count and Wi-Fi "
-                "values are invented examples defined in tools/ui_docs/capture.cpp."
+                "All callsign, pager-name, repeater-name, message, RIC, RSSI, "
+                "unread-count and Wi-Fi values are invented examples defined in "
+                "tools/ui_docs/capture.cpp."
             ),
-            "wall_clock": "Disabled with setXTIME(false); esp_timer is fixed.",
+            "wall_clock": "Disabled with setXTIME(false); host time advances only for explicit ticker captures.",
         },
         "coverage": {
             "capture_count": len(captures),
@@ -360,7 +361,7 @@ def build_manifest(captures, firmware_menus):
         "limitations": [
             "These are code-generated host renders, not hardware photos; no hardware verification was performed.",
             "PNGs show the logical U8G2_R0 framebuffer. ST7567 flip mode, contrast, SPI/GPIO electrical behavior and panel timing are not emulated.",
-            "Fixed esp_timer time suppresses automatic ticker/detail/popup scrolling. Manual detail scrolling is captured; time-dependent popup and idle ticker phases are not exhaustive.",
+            "Host time is fixed except for explicit ticker-phase advances. Manual detail scrolling and selected idle/Network ticker phases are captured; other animation phases are not exhaustive.",
             "Idle wall-clock time is hidden for determinism; the example detail timestamp is rendered in UTC.",
         ],
         "firmware_menus": firmware_menus,
@@ -394,8 +395,8 @@ def build_index(manifest):
         "",
         f"- Logical framebuffer: **{WIDTH}×{HEIGHT}**; PNGs are **{WIDTH * PNG_SCALE}×{HEIGHT * PNG_SCALE}** (nearest-neighbor, {PNG_SCALE}×).",
         "- Firmware configuration: `ST7567`, `RELEASE`, `S3MINI`; full-buffer `u8g2_Setup_st7567_enh_dg128064i_f`.",
-        "- Callsign `EXAMPLE`, revision `host-render`, reset reason `Power on`; all messages, RICs, RSSI values and counts are invented examples.",
-        "- Detail timestamp is fixed at `2025-01-01T00:00:00Z`; idle wall-clock time and automatic ticker scrolling are disabled for deterministic output.",
+        "- Callsign `EXAMPLE`, revision `host-render`, reset reason `Power on`; all names, messages, RICs, RSSI values and counts are invented examples.",
+        "- Detail timestamp is fixed at `2025-01-01T00:00:00Z`; idle wall-clock time is hidden and ticker phases use explicit host-timer advances.",
         "",
         "## Coverage and limitations",
         "",
@@ -405,7 +406,7 @@ def build_index(manifest):
         "",
         "- `SET_CALLSIGN` is not captured: its draw/handler functions exist, but no current public handler transition reaches it; the source marks callsign editing as web-UI-only.",
         "- The PNG is the logical `U8G2_R0` framebuffer. Hardware flip mode, contrast, SPI/GPIO and panel timing are stubbed, so these are not electrical or physical panel simulations.",
-        "- Fixed time suppresses automatic scrolling. Manual message-detail scrolling is included; idle ticker and popup auto-scroll phases are not exhaustive.",
+        "- Host time advances only for explicit captures. Manual detail scrolling and selected idle/Network ticker phases are included; other auto-scroll phases are not exhaustive.",
         "",
         "## Screen inventory",
         "",

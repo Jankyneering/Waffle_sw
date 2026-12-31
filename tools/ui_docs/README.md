@@ -69,8 +69,9 @@ consistency, and compiler overrides.
 
 ## Coverage and limitations
 
-Captures include splash, blank, and idle variants. They also include every
-root, settings, and message-options selection. Other captures cover empty and
+Captures include splash, blank, and idle variants, including a scrolled identity
+ticker. They also include every root, settings, and message-options selection.
+Other captures cover the Network screen and its scrolled repeater name, empty and
 scrolled message/RIC lists, message detail and manual scrolling, confirmations,
 popup-driven mark-read choices, RICs, and About paths.
 
@@ -78,7 +79,8 @@ popup-driven mark-read choices, RICs, and About paths.
 enters it. Its source says callsign editing is web-UI-only.
 
 PNGs show the logical `U8G2_R0` framebuffer. ST7567 flip mode, contrast,
-SPI/GPIO electrical behavior, and panel timing are not emulated. Time is fixed
-to make output reproducible. Idle wall-clock/ticker motion and automatic
-detail/popup scrolling are suppressed, so time-dependent animation phases are
-not exhaustive. Manual detail scrolling is captured.
+SPI/GPIO electrical behavior, and panel timing are not emulated. Host time is
+fixed except for explicit ticker-phase advances, which keeps output
+reproducible. Idle wall-clock time is hidden. Manual detail scrolling and
+selected idle/Network ticker phases are captured; other animation phases are
+not exhaustive.
