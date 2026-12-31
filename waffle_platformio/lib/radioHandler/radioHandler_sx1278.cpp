@@ -439,12 +439,43 @@ int radioHandler::startRx() {
     return 0;
 }
 
+int radioHandler::stopRx() {
+    if (_spi == nullptr || _spiMutex == nullptr ||
+        _irqSemaphore == nullptr || _msgQueue == nullptr) {
+        return -1;
+    }
+
+    _rxActive = false;
+
+    writeReg(SX1278_REG_OPMODE, SX1278_OPMODE_FSK_LF | SX1278_MODE_SLEEP);
+
+    // Clear pending hardware and task-context IRQ state.
+    readReg(SX1278_REG_IRQFLAGS1);
+    readReg(SX1278_REG_IRQFLAGS2);
+    while (xSemaphoreTake(_irqSemaphore, 0) == pdTRUE) {
+    }
+
+    // Discard partial decode and messages queued before the stop.
+    _currentAddress = 0;
+    memset(_msgBuffer, 0, sizeof(_msgBuffer));
+    _msgLen = 0;
+    _msgActive = false;
+    _msgPriority = 0;
+    _bitBuffer = 0;
+    _bitCount = 0;
+    xQueueReset(_msgQueue);
+
+    return 0;
+}
+
 // ============================================================
 // IRQ handler (ISR context - minimal work only)
 // ============================================================
 
 void IRAM_ATTR radioHandler::dio0IsrHandler(void *arg) {
     radioHandler *self = (radioHandler *)arg;
+    if (!self->_rxActive) return;
+
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
     xSemaphoreGiveFromISR(self->_irqSemaphore, &xHigherPriorityTaskWoken);
     if (xHigherPriorityTaskWoken) {
@@ -662,11 +693,15 @@ void radioHandler::processRadio() {
 // ============================================================
 
 int radioHandler::available() {
+    if (!_rxActive || _msgQueue == nullptr) return 0;
+
     processRadio();
     return (int)uxQueueMessagesWaiting(_msgQueue);
 }
 
 int radioHandler::readMessage(uint8_t *buffer, size_t maxLen, int *addr) {
+    if (!_rxActive || _msgQueue == nullptr) return -1;
+
     processRadio();
 
     pocsagMessage_t msg;

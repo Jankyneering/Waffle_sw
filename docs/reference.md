@@ -153,7 +153,9 @@ The checked-in `config.json` contains these defaults:
 | `OFFSET` | `0.00350` | Device-specific frequency correction in MHz |
 | `LOGGERS` | All `true` | Independent SYSTEM, MAIN, UI, LED, RADIO, WIFI, and SPIFFS loggers |
 | `ADDRESSES` | 32 blank slots | RIC configuration entries |
-| `WIFI_ENABLED` | `false` | Enable WiFi handover or ntfy operation |
+| `WIFI_RF_MODE` | `"rf_only"` | WiFi/RF mode: `auto`, `wifi_rf`, `wifi_only`, or `rf_only` |
+| `WIFI_RF_HANDOFF_TIMEOUT_SEC` | `600` | Auto no-RF timeout in seconds; integer 30–86400 |
+| `WIFI_ENABLED` | `false` | Legacy mode projection and migration fallback; see below |
 | `WIFI_CHECK_INTERVAL_MIN` | `5` | Periodic WiFi check interval in minutes |
 | `DAPNET_USER` | Empty | DAPNET username |
 | `DAPNET_PASS` | Empty | DAPNET password |
@@ -174,6 +176,46 @@ Current DAPNET requests use Basic Auth with the hardcoded
 `http://hampager.de/api/calls` endpoint. Credentials are sent over plaintext
 HTTP. Use DAPNET only on a trusted network. HTTPS guidance for credentials
 applies to the configurable ntfy endpoint, not this DAPNET endpoint.
+
+### WiFi/RF handoff modes
+
+`WIFI_RF_MODE` accepts these case-sensitive strings:
+
+| Mode | RF receiver | Runtime WiFi request |
+|------|-------------|----------------------|
+| `auto` | Always enabled | Off during the no-RF timeout; on at the timeout; off again after valid RF activity |
+| `wifi_rf` | Enabled | Enabled |
+| `wifi_only` | Asleep | Enabled |
+| `rf_only` | Enabled | Disabled |
+
+`WIFI_RF_HANDOFF_TIMEOUT_SEC` defaults to 600 seconds. It must be an integer
+from 30 through 86400 seconds, inclusive.
+
+Auto keeps RF receiving and starts a full no-RF timer at boot or when the mode
+is applied. It enables runtime WiFi at the exact timeout. Any valid decoded RF
+POCSAG message disables runtime WiFi and resets the full timer. Carrier noise,
+RSSI updates alone, and `SIM_MSG` do not count as RF activity. Auto runtime
+transitions change runtime requests only; they do not write flash or change the
+persisted mode or timeout.
+
+There are no WiFi-priority or RF-priority variants. The firmware does not
+perform cross-transport arbitration or deduplication between RF and WiFi messages.
+
+`WIFI_ENABLED` remains as a legacy projection of the configured mode: `true`
+for `auto`, `wifi_rf`, and `wifi_only`, and `false` for `rf_only`. It is not the
+live Auto runtime state. Use the `enabled` field in `WIFI_STATUS` for the
+current runtime WiFi request.
+
+When loading a configuration without `WIFI_RF_MODE`, legacy `WIFI_ENABLED=false`
+migrates to `rf_only`, and `true` migrates to `wifi_rf`. During a `WIFI_BEGIN`
+upload, a supplied new mode wins over legacy `enabled`. Older firmware ignores
+the new keys. Because it cannot sleep RF, Auto and WiFi-only configurations
+degrade to legacy WiFi+RF on that firmware.
+
+DAPNET, ntfy, and NTP operate only while runtime WiFi is enabled. Blocking scan,
+connect, HTTP, or NTP operations can delay the physical disconnect after the
+runtime request turns off. Push messages that arrive after runtime WiFi is
+disabled are ignored.
 
 ### RIC entries
 
@@ -368,7 +410,7 @@ not confirm destructive commands automatically. Use the commands carefully.
 | `PING` | Return `PONG`. |
 | `VERSION` | Return `VERSION:<CODE_REV>`. |
 | `STATUS` | Return uptime, RSSI, the raw `gotXTIME` pending flag as `xtime`, and free heap. This is not the separate `clockValid` flag. |
-| `WIFI_STATUS` | Return the enabled flag, WiFi state, and last DAPNET fetch time. |
+| `WIFI_STATUS` | Return `WIFI_STATUS:enabled=<enabled> state=<state> last_fetch=<timestamp> mode=<mode> timeout=<seconds> rf=<rf>`. This retains the original prefix and first three fields, then appends mode, timeout, and RF request. `enabled` is the runtime WiFi request. |
 | `NTFY_STATUS` | Return enabled, connected, state, last-poll, last-error, and message-count fields. Credentials and the message cursor are not included. |
 | `SPIFFS_LS` | List `/spiffs` names and available sizes between `FILES_BEGIN` and `FILES_END`. |
 | `SPLASH` | Hold the splash until a button event. A ready display also returns `OK:Splash shown` and `EVT:SCREEN`. |
@@ -395,9 +437,9 @@ not confirm destructive commands automatically. Use the commands carefully.
 | `CONFIG_BEGIN <header-json>` | Immediately apply supported general header fields and clear all 32 RIC slots in RAM. |
 | `RIC_SET <index> <entry-json>` | Set one RIC slot. Index is 0–31; the entry uses the RIC fields documented above. |
 | `CONFIG_END` | Save the current general and RIC configuration, then refresh message and RIC summaries. |
-| `WIFI_BEGIN <header-json>` | Immediately apply WiFi, DAPNET, ntfy, and time header fields, then clear all 32 network slots in RAM. |
+| `WIFI_BEGIN <header-json>` | Stage handoff mode/timeout, immediately apply other WiFi, DAPNET, ntfy, and time header fields, then clear all 32 network slots in RAM. |
 | `WIFI_SET <index> <network-json>` | Set one network. Index is 0–31. The object has `ssid` and `pass` strings of at most 31 and 63 bytes. |
-| `WIFI_END` | Save the current configuration and signal a WiFi reconfiguration. |
+| `WIFI_END` | Apply staged handoff settings, save the current configuration, and signal a WiFi reconfiguration. |
 | `RINGTONES_BEGIN` | Clear the staged library and start an active-checked custom-ringtone upload. |
 | `RINGTONE_SET <6-15> <entry-json>` | Stage one custom melody during the active upload. The entry uses the format documented above. |
 | `RINGTONES_END` | Save and activate the staged melody library. An active upload is required. |
@@ -419,17 +461,26 @@ WebUI uses `8` when an older backup does not contain the field.
 ntfy, WiFi-network, or custom-ringtone fields. It also does not refresh the RIC
 summaries.
 
-`WIFI_BEGIN` uses the lowercase header keys `enabled`, `interval`, `user`,
-`pass`, `ntfyEnabled`, `ntfyUrl`, `ntfyUser`, `ntfyPass`, `ntfyTopic`,
-`ntfyPollInterval`, and `timezone`. It also accepts `TIME_SOURCE` and
-`TIME_RIC_FALLBACK`. The interval is clamped to at least 1 minute, the ntfy poll
-interval to 5–3600 seconds, and the timezone to -12–+14 hours with minute
-rounding.
+`WIFI_BEGIN` uses the lowercase header keys `mode`, `handoffTimeoutSec`,
+`enabled`, `interval`, `user`, `pass`, `ntfyEnabled`, `ntfyUrl`, `ntfyUser`,
+`ntfyPass`, `ntfyTopic`, `ntfyPollInterval`, and `timezone`. It also accepts
+`TIME_SOURCE` and `TIME_RIC_FALLBACK`. The interval is clamped to at least 1
+minute, the ntfy poll interval to 5–3600 seconds, and the timezone to -12–+14
+hours with minute rounding.
+
+`mode` accepts `auto`, `wifi_rf`, `wifi_only`, or `rf_only`.
+`handoffTimeoutSec` must be an integer from 30 through 86400. A missing timeout
+preserves the current timeout. If `mode` is missing, legacy `enabled=true` maps
+to `wifi_rf` and `false` maps to `rf_only`; a supplied `mode` wins over
+`enabled`. An invalid mode returns `ERR:Invalid WiFi RF mode`, and an invalid
+timeout returns `ERR:Invalid WiFi RF handoff timeout`, before the other header
+fields are applied. `WIFI_END` applies and saves the staged handoff settings.
 
 Configuration and WiFi staging is not enforced or atomic. `RIC_SET`,
 `CONFIG_END`, `WIFI_SET`, and `WIFI_END` work without a preceding `BEGIN`.
-Each `END` saves current global state. Each `BEGIN` changes RAM immediately.
-Only ringtone upload and message restore enforce an active flag.
+Each `END` saves current global state. Each `BEGIN` changes its non-handoff RAM
+fields immediately; staged handoff settings apply at `WIFI_END`. Only ringtone
+upload and message restore enforce an active flag.
 
 Use a JSON object with the required fields. Some configuration handlers accept
 other JSON roots or missing fields and can return `OK` without applying the

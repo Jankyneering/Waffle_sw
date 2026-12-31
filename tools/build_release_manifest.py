@@ -95,7 +95,7 @@ def validate_factory_defaults(data_dir=DATA_DIR):
         "NTFY_ENABLED", "NTFY_PASS", "NTFY_POLL_INTERVAL_SEC", "NTFY_TOPIC", "NTFY_URL",
         "NTFY_USER", "OFFSET", "PAGER_NAME", "REPEATER_NAME_SYNC_RIC", "TIMEZONE_OFFSET_H",
         "TIME_RIC_FALLBACK", "TIME_SOURCE", "WIFI_CHECK_INTERVAL_MIN", "WIFI_ENABLED",
-        "WIFI_NETWORKS", "XTIME_ADDRESS",
+        "WIFI_RF_HANDOFF_TIMEOUT_SEC", "WIFI_RF_MODE", "WIFI_NETWORKS", "XTIME_ADDRESS",
     }
     ric_keys = {"a", "en", "no", "vi", "bu", "fl", "pr", "rt", "vb", "c"}
 
@@ -119,6 +119,9 @@ def validate_factory_defaults(data_dir=DATA_DIR):
     require(config.get("CALLSIGN") in ("", "N0CALL"), "CALLSIGN must be blank or N0CALL")
     require(config.get("XTIME_ADDRESS") in (-1, 208), "XTIME_ADDRESS must be blank or 208")
     require(config.get("REPEATER_NAME_SYNC_RIC") == 8, "REPEATER_NAME_SYNC_RIC must be 8")
+    require(config.get("WIFI_RF_MODE") == "rf_only", "WIFI_RF_MODE must be rf_only")
+    require(config.get("WIFI_RF_HANDOFF_TIMEOUT_SEC") == 600,
+            "WIFI_RF_HANDOFF_TIMEOUT_SEC must be 600")
     for key in ("FREQUENCY", "OFFSET"):
         value = config.get(key)
         require(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value),

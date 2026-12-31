@@ -554,15 +554,27 @@
                     <summary>📡 WiFi / DAPNET / ntfy</summary>
                     <div class="row" style="align-items:center;">
                         <div>
-                            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
-                                <input type="checkbox" id="wifiEnabled"> Enable WiFi handover
-                            </label>
+                            <label for="wifiRfMode">RF / WiFi mode</label>
+                            <select id="wifiRfMode">
+                                <option value="auto">Auto (RF + delayed WiFi)</option>
+                                <option value="wifi_rf">WiFi + RF</option>
+                                <option value="wifi_only">WiFi only (RF asleep)</option>
+                                <option value="rf_only" selected>RF only (WiFi off)</option>
+                            </select>
                         </div>
                         <div>
-                            <label>Check interval (min)</label>
+                            <label for="wifiRfHandoffTimeoutSec">Auto handoff timeout (seconds)</label>
+                            <input type="number" id="wifiRfHandoffTimeoutSec" value="600" min="30" max="86400" step="1" style="width:100px;">
+                        </div>
+                        <div>
+                            <label for="wifiInterval">Check interval (min)</label>
                             <input type="number" id="wifiInterval" value="5" min="1" max="1440" style="width:80px;">
                         </div>
                     </div>
+                    <div id="wifiRfModeHelp" style="color:#aaa;font-size:0.8em;margin-top:8px;">
+                        RF only: RF reception stays on and WiFi stays off.
+                    </div>
+                    <div id="wifiRfFirmwareWarning" style="color:#ffb000;font-size:0.8em;margin-top:8px;display:none;"></div>
                     <div class="row" style="margin-top:8px;">
                         <div>
                             <label>DAPNET Username (callsign)</label>
@@ -2375,6 +2387,50 @@
                 : 'Time RIC mode: only the configured time RIC updates the clock automatically; WiFi NTP is ignored.';
         }
 
+        const WIFI_RF_MODES = ['auto', 'wifi_rf', 'wifi_only', 'rf_only'];
+
+        function updateHandoffHelp() {
+            const mode = $('wifiRfMode').value;
+            const descriptions = {
+                auto: 'Auto: RF stays on. WiFi starts after the timeout with no valid decoded RF POCSAG message. A valid RF message stops WiFi and restarts the full timeout. The timer starts at boot or when the mode is applied.',
+                wifi_rf: 'WiFi + RF: WiFi and RF reception are both enabled.',
+                wifi_only: 'WiFi only: WiFi is enabled and the RF receiver is asleep. DAPNET, ntfy, and NTP require WiFi.',
+                rf_only: 'RF only: RF reception stays on and WiFi stays off.'
+            };
+            $('wifiRfHandoffTimeoutSec').disabled = mode !== 'auto';
+            $('wifiRfModeHelp').textContent = descriptions[mode] || descriptions.rf_only;
+        }
+
+        function setHandoffFirmwareWarning(visible) {
+            const warning = $('wifiRfFirmwareWarning');
+            warning.style.display = visible ? 'block' : 'none';
+            warning.textContent = visible
+                ? 'The connected firmware did not return WIFI_RF_MODE. It may not support Auto or WiFi only; those selections degrade to WiFi + RF on older firmware.'
+                : '';
+        }
+
+        function applyHandoffConfigToForm(config) {
+            $('wifiRfMode').value = WIFI_RF_MODES.includes(config.WIFI_RF_MODE)
+                ? config.WIFI_RF_MODE
+                : (config.WIFI_ENABLED === true ? 'wifi_rf' : 'rf_only');
+            $('wifiRfHandoffTimeoutSec').value = config.WIFI_RF_HANDOFF_TIMEOUT_SEC ?? 600;
+            updateHandoffHelp();
+        }
+
+        function handoffUploadSettings() {
+            const mode = $('wifiRfMode').value;
+            if (!WIFI_RF_MODES.includes(mode)) {
+                throw new Error('Select a valid RF / WiFi mode');
+            }
+            const timeoutRaw = String($('wifiRfHandoffTimeoutSec').value).trim();
+            const handoffTimeoutSec = Number(timeoutRaw);
+            if (timeoutRaw === '' || !Number.isInteger(handoffTimeoutSec) ||
+                handoffTimeoutSec < 30 || handoffTimeoutSec > 86400) {
+                throw new Error('Auto handoff timeout must be a whole number between 30 and 86400 seconds');
+            }
+            return { mode, handoffTimeoutSec, enabled: mode !== 'rf_only' };
+        }
+
         function applyConfigToForm(config) {
             if (!config || typeof config !== 'object' || Array.isArray(config)) {
                 throw new Error('Configuration backup must contain a JSON object');
@@ -2403,7 +2459,7 @@
             $('logUi').checked = loggers.UI !== false;
             $('logLed').checked = loggers.LED !== false;
             setAddressesToTable(ringtoneData.addresses);
-            $('wifiEnabled').checked = !!config.WIFI_ENABLED;
+            applyHandoffConfigToForm(config);
             $('wifiInterval').value = config.WIFI_CHECK_INTERVAL_MIN || 5;
             $('timezoneOffset').value = config.TIMEZONE_OFFSET_H ?? 0;
             if (typeof updateTimeSourceHelp === 'function') updateTimeSourceHelp();
@@ -2487,6 +2543,7 @@
                 try {
                     const config = JSON.parse(line.substring(7));
                     applyConfigToForm(config);
+                    setHandoffFirmwareWarning(config.WIFI_RF_MODE === undefined);
                     log('Config received from device');
                     showStatus('Configuration loaded', false);
                     if (configExportResolve) {
@@ -3654,6 +3711,7 @@
                         throw new Error('ntfy poll interval must be between 5 and 3600 seconds');
                     }
                 }
+                const handoffUpload = handoffUploadSettings();
 
                 // Step 1: CONFIG_BEGIN with header
                 bar.style.width = '0%';
@@ -3704,7 +3762,9 @@
                 bar.style.width = pct + '%';
                 text.textContent = 'Writing WiFi settings...';
                 await send('WIFI_BEGIN ' + JSON.stringify({
-                    enabled: $('wifiEnabled').checked,
+                    mode: handoffUpload.mode,
+                    handoffTimeoutSec: handoffUpload.handoffTimeoutSec,
+                    enabled: handoffUpload.enabled,
                     interval: parseInt($('wifiInterval').value) || 5,
                     timezone: timezoneOffset,
                     user: $('dapnetUser').value,
@@ -4181,6 +4241,7 @@
         $('btnSetTime').addEventListener('click', setTimeFromWebUI);
         $('timeSource').addEventListener('change', updateTimeSourceHelp);
         $('timeRicFallback').addEventListener('change', updateTimeSourceHelp);
+        $('wifiRfMode').addEventListener('change', updateHandoffHelp);
         $('btnSaveConfig').addEventListener('click', saveConfigToFile);
         $('btnSaveFullBackup').addEventListener('click', saveFullBackup);
         $('btnRestoreConfig').addEventListener('click', restoreConfigFromFile);
@@ -4260,6 +4321,7 @@
         }
 
         updateTimeSourceHelp();
+        updateHandoffHelp();
         buildAddressTable();
         buildNotificationEditor();
         buildWiFiTable();

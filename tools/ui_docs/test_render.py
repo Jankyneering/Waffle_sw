@@ -149,6 +149,10 @@ class GeneratedUiDocsTests(unittest.TestCase):
             "rics_empty",
             "about_from_root",
             "about_from_settings",
+            "settings_mode_auto",
+            "settings_mode_wifi_rf",
+            "settings_mode_wifi_only",
+            "settings_mode_rf_only",
         }
         required_ids.update(f"messages_0{i}" for i in range(6))
         required_ids.update(f"rics_0{i}" for i in range(6))

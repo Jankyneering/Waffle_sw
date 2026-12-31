@@ -20,7 +20,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools/ui_docs -p 'test
 
 ## Coverage and limitations
 
-Captured **59 screens** in states: `ABOUT`, `BLANK`, `CONFIRM_DELETE`, `CONFIRM_ERASE`, `CONFIRM_FACTORY`, `IDLE`, `MARK_READ`, `MENU`, `MESSAGES`, `MESSAGE_DETAIL`, `MESSAGE_OPTIONS`, `NETWORK`, `POPUP_MESSAGE`, `SETTINGS`, `SET_RICS`, `SPLASH`.
+Captured **63 screens** in states: `ABOUT`, `BLANK`, `CONFIRM_DELETE`, `CONFIRM_ERASE`, `CONFIRM_FACTORY`, `IDLE`, `MARK_READ`, `MENU`, `MESSAGES`, `MESSAGE_DETAIL`, `MESSAGE_OPTIONS`, `NETWORK`, `POPUP_MESSAGE`, `SETTINGS`, `SET_RICS`, `SPLASH`.
 
 - `SET_CALLSIGN` is not captured: its draw/handler functions exist, but no current public handler transition reaches it; the source marks callsign editing as web-UI-only.
 - The PNG is the logical `U8G2_R0` framebuffer. Hardware flip mode, contrast, SPI/GPIO and panel timing are stubbed, so these are not electrical or physical panel simulations.
@@ -78,6 +78,10 @@ Captured **59 screens** in states: `ABOUT`, `BLANK`, `CONFIRM_DELETE`, `CONFIRM_
 | `settings_03_debug_log_changed` | `SETTINGS` | Idle > Menu > Settings > Debug log > Changed | [settings_03_debug_log_changed.png](settings_03_debug_log_changed.png) |
 | `settings_04_backlight_changed` | `SETTINGS` | Idle > Menu > Settings > Backlight > Changed | [settings_04_backlight_changed.png](settings_04_backlight_changed.png) |
 | `settings_05_lcd_sleep_changed` | `SETTINGS` | Idle > Menu > Settings > LCD sleep > Changed | [settings_05_lcd_sleep_changed.png](settings_05_lcd_sleep_changed.png) |
+| `settings_mode_auto` | `SETTINGS` | Idle > Menu > Settings > WiFi > Auto | [settings_mode_auto.png](settings_mode_auto.png) |
+| `settings_mode_wifi_rf` | `SETTINGS` | Idle > Menu > Settings > WiFi > WiFi+RF | [settings_mode_wifi_rf.png](settings_mode_wifi_rf.png) |
+| `settings_mode_wifi_only` | `SETTINGS` | Idle > Menu > Settings > WiFi > WiFi only | [settings_mode_wifi_only.png](settings_mode_wifi_only.png) |
+| `settings_mode_rf_only` | `SETTINGS` | Idle > Menu > Settings > WiFi > RF only | [settings_mode_rf_only.png](settings_mode_rf_only.png) |
 | `confirm_erase_no` | `CONFIRM_ERASE` | Idle > Menu > Settings > Erase messages > No | [confirm_erase_no.png](confirm_erase_no.png) |
 | `confirm_erase_yes` | `CONFIRM_ERASE` | Idle > Menu > Settings > Erase messages > Yes | [confirm_erase_yes.png](confirm_erase_yes.png) |
 | `confirm_factory_no` | `CONFIRM_FACTORY` | Idle > Menu > Settings > Factory reset > No | [confirm_factory_no.png](confirm_factory_no.png) |

@@ -240,6 +240,7 @@ public:
         ui_.setRSSI(-92);
         ui_.setWifiState(0);
         ui_.setWifiEnabled(false);
+        ui_.setWifiRfMode(UI_WIFI_RF_MODE_RF_ONLY);
         ui_.setWifiRSSI(-180);
         applyFixture(empty);
     }
@@ -519,6 +520,19 @@ void captureSettings(CaptureWriter &writer) {
         scenario.press(UI_BTN_OK);
         scenario.capture(captureId("settings_", i, SETTINGS_ITEMS[i]) + "_changed",
                          settingsPath(i) + " > Changed", "SETTINGS");
+    }
+    {
+        Scenario scenario(writer);
+        selectSettings(scenario, 1);
+        const char *modeIds[] = {
+            "settings_mode_auto", "settings_mode_wifi_rf",
+            "settings_mode_wifi_only", "settings_mode_rf_only"
+        };
+        const char *modeLabels[] = {"Auto", "WiFi+RF", "WiFi only", "RF only"};
+        for (int i = 0; i < UI_WIFI_RF_MODE_COUNT; ++i) {
+            scenario.press(UI_BTN_OK);
+            scenario.capture(modeIds[i], settingsPath(1) + " > " + modeLabels[i], "SETTINGS");
+        }
     }
     {
         Scenario scenario(writer);

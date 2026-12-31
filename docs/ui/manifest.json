@@ -26,7 +26,7 @@
     "wall_clock": "Disabled with setXTIME(false); host time advances only for explicit ticker captures."
   },
   "coverage": {
-    "capture_count": 59,
+    "capture_count": 63,
     "captured_states": [
       "ABOUT",
       "BLANK",
@@ -95,7 +95,7 @@
     }
   },
   "sources": {
-    "tools/ui_docs/capture.cpp": "716d76aa83e10e80a4164027cd0d3488570949b5ba5ee27961ebab34beeda871",
+    "tools/ui_docs/capture.cpp": "94dd6fbcfd97f7c617913f98e11012223627ef5bccf786333460cb89d020992e",
     "tools/ui_docs/include/driver/gpio.h": "0a88d2c7998f877ac3e53cac300ca0bf45298135bf01186da88f12f162967aa1",
     "tools/ui_docs/include/driver/spi_master.h": "ff88f02379bfd873c0645f657e065d3233e34a73e8c12a5c189ded4e520f291f",
     "tools/ui_docs/include/esp_log.h": "77e27ff21a5a583318db6dd52b19ad72c9f45ff4810aa8827014075cda2ac663",
@@ -130,8 +130,8 @@
     "waffle_platformio/components/u8g2/csrc/u8x8_string.c": "e1ff04b175b2ed08102d7a077f93e4d9d1d565c2df64185b22ec6705ca31529f",
     "waffle_platformio/components/u8g2/csrc/u8x8_u16toa.c": "5a6877ecb5b0665a48f952588e5bdd173407cf4dac399bcfa75ba64dad412b42",
     "waffle_platformio/components/u8g2/csrc/u8x8_u8toa.c": "444a0c6465a875eea039c330b4d85ca3fa582c95023697d4dcd6ea47af190489",
-    "waffle_platformio/lib/UIHandler/UIHandler.cpp": "8923e975a642cfd527c7df4a30d1da89b92d69397883130e8d0eac9425efc019",
-    "waffle_platformio/lib/UIHandler/UIHandler.h": "6d7a90f15f8440d1b025f7cb9997e5492e1ba11a331fa54784f5922091c6515e",
+    "waffle_platformio/lib/UIHandler/UIHandler.cpp": "2d0847605fa93ad2292199aeb65350b06b177435d572a1438c46eca03ea1a283",
+    "waffle_platformio/lib/UIHandler/UIHandler.h": "cc01da3752a55c558f82c4584d7e4f521cf345949819e8e970a96582ed24e61c",
     "waffle_platformio/lib/UIHandler/graphics.h": "18cc0caf6bfd8f9003106b3da57c8e38af1a3f7d646b23445e376286a30266bc",
     "waffle_platformio/platformio.ini": "cf8d30605f36efda079ddae0a990b29980830a5d425b8b0b247f39c662377ac5",
     "waffle_platformio/src/config.h": "e467da25844909465ece7791d02edeaf616c2946d8c9129e103a64ead7112a5b"
@@ -1085,14 +1085,14 @@
         "height": 64,
         "size": 1024,
         "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
-        "sha256": "1bed9d8ce6068076138154be02a5bdbd94d5d450bc11bb9219a5cd17c21895d7"
+        "sha256": "1eb93319587c9b0c47db87c6899be77fa053c3b48470f423e862b6e3517bca11"
       },
       "png": {
         "width": 512,
         "height": 256,
         "scale": 4,
         "color": "8-bit grayscale",
-        "sha256": "23e12e33b8dff8e64cd399337b720fad8ade4d30f68725a0a5e799e085377336"
+        "sha256": "699d8f80ee64ab10f9a31742335be1f1249a29cd4ef64c64164941b40cb87c7c"
       },
       "capture_group": "settings",
       "menu_index": 0,
@@ -1115,14 +1115,14 @@
         "height": 64,
         "size": 1024,
         "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
-        "sha256": "25658e8a5c5b42d6c11409248a0d3920d0227435dc5b5352b5197e0cec07d1a1"
+        "sha256": "a4fd20d8c1ea360bee7fa58d8a7fe808dd8460753ded19041e166b14a38f8254"
       },
       "png": {
         "width": 512,
         "height": 256,
         "scale": 4,
         "color": "8-bit grayscale",
-        "sha256": "b3ae1279727d0312113c94033fe7c6e46ce8a0577b9978befdc199f5301c9221"
+        "sha256": "e9a76a212d6be39a6fa0b25102a65cf866e4506a5068e457fa938b005ecba9c8"
       },
       "capture_group": "settings",
       "menu_index": 1,
@@ -1146,14 +1146,14 @@
         "height": 64,
         "size": 1024,
         "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
-        "sha256": "73d3fc386bf4d81eaf5025c731b43ec2697cabc794dba63d42304ddf8269e9fd"
+        "sha256": "16b689c138d09884e638360eeee05f1a1564ecc141024ae0ca6c6d3a1676fff0"
       },
       "png": {
         "width": 512,
         "height": 256,
         "scale": 4,
         "color": "8-bit grayscale",
-        "sha256": "1a97619c42e801994ae2bdecec7167c680bb7ce2b45a1a93f5fd089479a8e618"
+        "sha256": "2d518c27aa5298f7ebb7e8fd5d301e30b0aff1647f6e1ee7552a17429c950305"
       },
       "capture_group": "settings",
       "menu_index": 2,
@@ -1178,14 +1178,14 @@
         "height": 64,
         "size": 1024,
         "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
-        "sha256": "fd77c78c13b04ad7e525630335eacf66937be11d8d3d9091f048f94dcd4aa778"
+        "sha256": "010eb5383114e8d6038dfdad59562560fa65406a71d67ed2f55faf5311f5e200"
       },
       "png": {
         "width": 512,
         "height": 256,
         "scale": 4,
         "color": "8-bit grayscale",
-        "sha256": "704f5b7d2c85c87026ce8bf9f8b520d1f2130fd88b3490724fabf600e49f4f9d"
+        "sha256": "2ef28b432854d13bd920cbc279581e90ef13e79b375d91e906afde1ed6c664be"
       },
       "capture_group": "settings",
       "menu_index": 3,
@@ -1422,14 +1422,14 @@
         "height": 64,
         "size": 1024,
         "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
-        "sha256": "00a61f6b2916d778dd5edffad60db387a24307c3ccd18ff060598bc197f49b01"
+        "sha256": "786dd63d89ec806788ae945d8dc956a30f74a53cf3ce4d83cf3b4a26adb28a4a"
       },
       "png": {
         "width": 512,
         "height": 256,
         "scale": 4,
         "color": "8-bit grayscale",
-        "sha256": "08e180af134b5285dd14dac98e6c6c72d4c77e9ca7cc3f08943d2a0fd1470195"
+        "sha256": "6c9dbf8b1d26c4b3abefbe0cc3b045a0cd5b0a3f7fbd1d386e8b7ee385ebf255"
       }
     },
     {
@@ -1451,14 +1451,14 @@
         "height": 64,
         "size": 1024,
         "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
-        "sha256": "02973eb0232ffbc3e9fcae57f24626fc111e934fb3ba9c655536bd37cc8f0ba9"
+        "sha256": "319e370bafdbb00294b15f26964403b79d4a1a945100d416f48115e52e7639fc"
       },
       "png": {
         "width": 512,
         "height": 256,
         "scale": 4,
         "color": "8-bit grayscale",
-        "sha256": "4f9a9072a28be2721db901b7389f74bbaddd5ba315c5357d7a92b010f4d38dbf"
+        "sha256": "7b73e34406224936c38698d54f822d3a78bfb4c0b652d58fcb3da57fc3049b62"
       }
     },
     {
@@ -1481,14 +1481,14 @@
         "height": 64,
         "size": 1024,
         "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
-        "sha256": "6902a929551607d7952ccb2f7d4819ab2c438b333699454deb5faca7261d71b6"
+        "sha256": "8286fbd94be7209c04ca5d4fb1a23d31ca7ab90a32445636e9f7c0ad5797b30c"
       },
       "png": {
         "width": 512,
         "height": 256,
         "scale": 4,
         "color": "8-bit grayscale",
-        "sha256": "20693e2fe0fcb82af23f7473235c2a4327701802b7067b3999bbdde986df3320"
+        "sha256": "00dc0d79912b46a4bfa3462b981827bb48f4044eb84a3bbf94e2348ec4cf741b"
       }
     },
     {
@@ -1552,6 +1552,124 @@
         "scale": 4,
         "color": "8-bit grayscale",
         "sha256": "4fea18b7be1e9d7a0743a50f09bd70c170aee0f40178b65886edc3063a7f0e14"
+      }
+    },
+    {
+      "id": "settings_mode_auto",
+      "state": "SETTINGS",
+      "menu_path": "Idle > Menu > Settings > WiFi > Auto",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "DOWN",
+        "OK"
+      ],
+      "image": "settings_mode_auto.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "786dd63d89ec806788ae945d8dc956a30f74a53cf3ce4d83cf3b4a26adb28a4a"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "6c9dbf8b1d26c4b3abefbe0cc3b045a0cd5b0a3f7fbd1d386e8b7ee385ebf255"
+      }
+    },
+    {
+      "id": "settings_mode_wifi_rf",
+      "state": "SETTINGS",
+      "menu_path": "Idle > Menu > Settings > WiFi > WiFi+RF",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "DOWN",
+        "OK",
+        "OK"
+      ],
+      "image": "settings_mode_wifi_rf.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "a66b55dc1b97465474e72f08ec12fc5a789631f6163da55cd3f65528cba5e02d"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "042cca4d15da1473b10a71bd6db5d73f014b82d61767ebbc8545434bb90be4f9"
+      }
+    },
+    {
+      "id": "settings_mode_wifi_only",
+      "state": "SETTINGS",
+      "menu_path": "Idle > Menu > Settings > WiFi > WiFi only",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "DOWN",
+        "OK",
+        "OK",
+        "OK"
+      ],
+      "image": "settings_mode_wifi_only.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "5b963c571d25374607959fae078bc6a5c87e6c446b43df8b401d40fd44a89a00"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "1a66291cb6e3a16a3275eceb03accf5b5b604ced6382e59ab6e2bce4d7aa133c"
+      }
+    },
+    {
+      "id": "settings_mode_rf_only",
+      "state": "SETTINGS",
+      "menu_path": "Idle > Menu > Settings > WiFi > RF only",
+      "fixture": "example",
+      "navigation_buttons": [
+        "OK",
+        "DOWN",
+        "OK",
+        "DOWN",
+        "OK",
+        "OK",
+        "OK",
+        "OK"
+      ],
+      "image": "settings_mode_rf_only.png",
+      "framebuffer": {
+        "width": 128,
+        "height": 64,
+        "size": 1024,
+        "layout": "u8g2 full buffer; row-major tiles; vertical top LSB",
+        "sha256": "a4fd20d8c1ea360bee7fa58d8a7fe808dd8460753ded19041e166b14a38f8254"
+      },
+      "png": {
+        "width": 512,
+        "height": 256,
+        "scale": 4,
+        "color": "8-bit grayscale",
+        "sha256": "e9a76a212d6be39a6fa0b25102a65cf866e4506a5068e457fa938b005ecba9c8"
       }
     },
     {
@@ -1897,7 +2015,7 @@
   ],
   "generated_files": {
     "index": "index.md",
-    "index_sha256": "d4734a0c067daadd0daa6906c20fdc5c925df00546cbcc86809a87067b9d97c8",
+    "index_sha256": "2d6a051b97c85a150c44ec8802a5a4cb5bfd736d6ad6b8d567446010b9e8898f",
     "images": [
       "splash.png",
       "blank.png",
@@ -1947,6 +2065,10 @@
       "settings_03_debug_log_changed.png",
       "settings_04_backlight_changed.png",
       "settings_05_lcd_sleep_changed.png",
+      "settings_mode_auto.png",
+      "settings_mode_wifi_rf.png",
+      "settings_mode_wifi_only.png",
+      "settings_mode_rf_only.png",
       "confirm_erase_no.png",
       "confirm_erase_yes.png",
       "confirm_factory_no.png",

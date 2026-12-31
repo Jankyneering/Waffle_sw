@@ -46,6 +46,15 @@ typedef enum {
     UI_BTN_DOWN,
 } UIButton;
 
+// Configured transport mode. Values intentionally match RadioHandoffMode.
+typedef enum {
+    UI_WIFI_RF_MODE_AUTO = 0,
+    UI_WIFI_RF_MODE_WIFI_RF,
+    UI_WIFI_RF_MODE_WIFI_ONLY,
+    UI_WIFI_RF_MODE_RF_ONLY,
+    UI_WIFI_RF_MODE_COUNT,
+} UIWifiRfMode;
+
 // Pending actions from UI (returned by getPendingAction)
 #define UI_ACTION_NONE         0
 #define UI_ACTION_MARK_READ    1
@@ -55,7 +64,7 @@ typedef enum {
 #define UI_ACTION_FACTORY_RESET 5
 #define UI_ACTION_CALLSIGN_CHANGED 6
 #define UI_ACTION_RIC_TOGGLED  7
-#define UI_ACTION_WIFI_TOGGLED 8
+#define UI_ACTION_WIFI_RF_MODE_CHANGED 8
 #define UI_ACTION_MSG_ORDER_TOGGLED 9
 #define UI_ACTION_DEBUG_VERBOSE_CHANGED 10
 #define UI_ACTION_BACKLIGHT_TIME_CHANGED 11
@@ -134,6 +143,8 @@ public:
     void setWifiState(int state);  // 0=off, 1=scanning, 2=connecting, 3=fetching, 4=error, 5=ntfy
     void setWifiEnabled(bool enabled);
     bool getWifiEnabled();
+    void setWifiRfMode(UIWifiRfMode mode);
+    UIWifiRfMode getWifiRfMode();
     void setWifiRSSI(int rssi);
 
     // Identity and repeater status for the idle ticker and Network screen.
@@ -244,7 +255,8 @@ private:
 
     // WiFi state
     int _wifiState = 0;       // 0=off, 1=scanning, 2=connecting, 3=fetching, 4=error, 5=ntfy
-    bool _wifiEnabled = false;
+    bool _wifiEnabled = false;  // Live runtime request for the status icon
+    UIWifiRfMode _wifiRfMode = UI_WIFI_RF_MODE_RF_ONLY;
 
     // Identity and repeater-name tickers. Long text is duplicated with three
     // spaces between copies so the clipped viewport wraps without a blank frame.

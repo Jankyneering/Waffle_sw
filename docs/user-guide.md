@@ -181,7 +181,7 @@ The settings list contains ten entries. Dynamic values appear in the row text.
 | Entry | Display and OK behavior |
 |-------|-------------------------|
 | `RICs` | Opens the RIC list |
-| `WiFi` | Shows `WiFi: On` or `WiFi: Off`; OK toggles it |
+| `WiFi` | Shows `Mode: Auto`, `Mode: WiFi+RF`, `Mode: WiFi only`, or `Mode: RF only`; OK cycles through the four modes, then saves |
 | `Message order` | Shows `Order: Newest` or `Order: Oldest`; OK toggles it |
 | `Debug log` | Cycles `Debug: Off`, `Debug: RIC`, and `Debug: Message` |
 | `Backlight` | Shows seconds; OK steps through 10–120 and wraps to 10 |
@@ -197,6 +197,30 @@ The settings list contains ten entries. Dynamic values appear in the row text.
 
 Value changes remain in Settings and request the corresponding firmware
 action.
+
+### WiFi and RF handoff
+
+Use the WebUI's **RF / WiFi mode** selector to choose **Auto**, **WiFi + RF**,
+**WiFi only**, or **RF only**. Auto keeps RF receiving and starts a full no-RF
+timer at boot or when the mode is applied. WiFi turns on at the exact timeout.
+Any valid decoded RF POCSAG message turns runtime WiFi off and restarts the
+full timer. Carrier noise, RSSI alone, and the message simulator do not count
+as RF activity. The default timeout is 600 seconds; valid values are whole
+numbers from 30 through 86400 seconds.
+
+**WiFi + RF** enables both transports. **WiFi only** enables WiFi and sleeps RF.
+**RF only** enables RF and disables WiFi. Auto runtime transitions do not write
+flash. DAPNET, ntfy, and NTP operate only while runtime WiFi is enabled;
+blocking network operations can delay the physical disconnect, and late push
+messages are ignored after runtime WiFi is disabled.
+
+The physical **Settings → WiFi** row is a four-mode selector. OK cycles through
+**Auto → WiFi+RF → WiFi only → RF only** and saves the selected mode. The row
+shows the configured mode; the WiFi status icon shows the live runtime request,
+so the icon can change while the Auto row remains selected. See the
+[firmware reference](reference.md#wifirf-handoff-modes) for the legacy
+`WIFI_ENABLED` projection, migration, older-firmware behavior, and serial status
+fields.
 
 ### Callsign and time settings
 

@@ -46,6 +46,16 @@ static const char *SETTINGS_ITEMS[] = {
 };
 #define SETTINGS_COUNT 10
 
+static const char *wifiRfModeLabel(UIWifiRfMode mode) {
+    switch (mode) {
+        case UI_WIFI_RF_MODE_AUTO:     return "Auto";
+        case UI_WIFI_RF_MODE_WIFI_RF:  return "WiFi+RF";
+        case UI_WIFI_RF_MODE_WIFI_ONLY: return "WiFi only";
+        case UI_WIFI_RF_MODE_RF_ONLY:
+        default:                       return "RF only";
+    }
+}
+
 // Message options menu items
 static const char *MSG_OPTIONS[] = {
     "Mark as read",
@@ -403,6 +413,29 @@ void UIHandler::setWifiEnabled(bool enabled) {
 
 bool UIHandler::getWifiEnabled() {
     return _wifiEnabled;
+}
+
+void UIHandler::setWifiRfMode(UIWifiRfMode mode) {
+    DisplayLock lock(_displayMutex);
+    switch (mode) {
+        case UI_WIFI_RF_MODE_AUTO:
+        case UI_WIFI_RF_MODE_WIFI_RF:
+        case UI_WIFI_RF_MODE_WIFI_ONLY:
+        case UI_WIFI_RF_MODE_RF_ONLY:
+            break;
+        default:
+            mode = UI_WIFI_RF_MODE_RF_ONLY;
+            break;
+    }
+    if (_wifiRfMode != mode) {
+        _wifiRfMode = mode;
+        _redrawFlag++;
+    }
+}
+
+UIWifiRfMode UIHandler::getWifiRfMode() {
+    DisplayLock lock(_displayMutex);
+    return _wifiRfMode;
 }
 
 void UIHandler::setWifiRSSI(int rssi) {
@@ -1218,10 +1251,10 @@ void UIHandler::drawSettings() {
         int idx = _settingsScrollOffset + i;
         int y = 28 + i * LINE_HEIGHT;
 
-        // Build display string (WiFi shows on/off state)
+        // Build display string (the mode row shows the configured transport mode)
         char itemBuf[32];
         if (idx == 1) {
-            snprintf(itemBuf, sizeof(itemBuf), "WiFi: %s", _wifiEnabled ? "On" : "Off");
+            snprintf(itemBuf, sizeof(itemBuf), "Mode: %s", wifiRfModeLabel(_wifiRfMode));
         } else if (idx == 2) {
             snprintf(itemBuf, sizeof(itemBuf), "Order: %s", _msgNewestFirst ? "Newest" : "Oldest");
         } else if (idx == 3) {
@@ -1273,9 +1306,10 @@ void UIHandler::btnSettings(UIButton btn) {
             _ricSelected = 0;
             _ricScrollOffset = 0;
             break;
-        case 1: // WiFi toggle
-            _wifiEnabled = !_wifiEnabled;
-            _pendingAction = UI_ACTION_WIFI_TOGGLED;
+        case 1: // Cycle Auto -> WiFi+RF -> WiFi only -> RF only
+            _wifiRfMode = static_cast<UIWifiRfMode>(
+                (_wifiRfMode + 1) % UI_WIFI_RF_MODE_COUNT);
+            _pendingAction = UI_ACTION_WIFI_RF_MODE_CHANGED;
             break;
         case 2:
             setMsgNewestFirst(!_msgNewestFirst);

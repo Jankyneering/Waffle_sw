@@ -40,6 +40,7 @@
 #include "radioHandler.h"
 #include "messageStore.h"
 #include "repeaterName.h"
+#include "radioHandoff.h"
 
 #include "config.h"
 
@@ -195,7 +196,12 @@ typedef struct {
     char password[WIFI_PASS_MAX];
 } WiFiNetwork;
 
-bool WIFI_ENABLED = false;
+volatile bool WIFI_ENABLED = false;  // Runtime WiFi request; Auto changes this without saving flash
+static RadioHandoffState handoffState = {
+    RADIO_HANDOFF_RF_ONLY, RADIO_HANDOFF_DEFAULT_TIMEOUT_SEC, 0
+};
+static portMUX_TYPE handoffMux = portMUX_INITIALIZER_UNLOCKED;
+static volatile bool rfRequested = true;
 int WIFI_CHECK_INTERVAL_MIN = 5;  // minutes between DAPNET fetch attempts
 char DAPNET_USER[DAPNET_USER_MAX] = "";
 char DAPNET_PASS[DAPNET_PASS_MAX] = "";
@@ -231,16 +237,14 @@ static const int WIFI_CONNECTED_BIT = BIT0;
 static const int WIFI_FAIL_BIT = BIT1;
 static const int WIFI_CONFIG_BIT = BIT2;
 
+static RadioHandoffMode pendingHandoffMode = RADIO_HANDOFF_RF_ONLY;
+static uint32_t pendingHandoffTimeoutSec = RADIO_HANDOFF_DEFAULT_TIMEOUT_SEC;
+static bool pendingHandoffValid = false;
+
 #define DAPNET_API_URL "http://hampager.de/api/calls"
 #define DAPNET_LAST_FILE "/spiffs/dapnet_last.txt"
 #define NTFY_LAST_FILE "/spiffs/ntfy_last.txt"
 #define WIFI_NTP_SERVER "pool.ntp.org"
-
-static const UBaseType_t UITaskPriority    = 2;
-static const UBaseType_t RadioTaskPriority = 3;
-static const UBaseType_t LedTaskPriority   = 1;
-static const UBaseType_t SerialTaskPriority = 1;
-static const UBaseType_t WifiTaskPriority  = 1;
 
 static const char *TAG_MAIN   = "[MAIN      ]";
 static const char *TAG_UI     = "[UI_Handler]";
@@ -248,6 +252,92 @@ static const char *TAG_LED    = "[LED       ]";
 static const char *TAG_RADIO  = "[RADIO     ]";
 static const char *TAG_WIFI   = "[WIFI      ]";
 static const char *TAG_SPIFFS = "[SPIFFS    ]";
+
+extern UIHandler uiHandler;
+static_assert(static_cast<int>(UI_WIFI_RF_MODE_AUTO) == static_cast<int>(RADIO_HANDOFF_AUTO), "UI/radio Auto mode mismatch");
+static_assert(static_cast<int>(UI_WIFI_RF_MODE_WIFI_RF) == static_cast<int>(RADIO_HANDOFF_WIFI_RF), "UI/radio WiFi+RF mode mismatch");
+static_assert(static_cast<int>(UI_WIFI_RF_MODE_WIFI_ONLY) == static_cast<int>(RADIO_HANDOFF_WIFI_ONLY), "UI/radio WiFi-only mode mismatch");
+static_assert(static_cast<int>(UI_WIFI_RF_MODE_RF_ONLY) == static_cast<int>(RADIO_HANDOFF_RF_ONLY), "UI/radio RF-only mode mismatch");
+
+static uint32_t handoffNowMs() {
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+static RadioHandoffState getHandoffState() {
+    RadioHandoffState snapshot;
+    portENTER_CRITICAL(&handoffMux);
+    snapshot = handoffState;
+    portEXIT_CRITICAL(&handoffMux);
+    return snapshot;
+}
+
+static bool parseHandoffTimeout(cJSON *item, uint32_t *timeoutSec) {
+    if (item == NULL || !cJSON_IsNumber(item) || timeoutSec == NULL) return false;
+    double value = item->valuedouble;
+    if (!isfinite(value) || floor(value) != value ||
+        value < RADIO_HANDOFF_MIN_TIMEOUT_SEC || value > RADIO_HANDOFF_MAX_TIMEOUT_SEC) {
+        return false;
+    }
+    *timeoutSec = (uint32_t)value;
+    return true;
+}
+
+static void applyHandoffMode(RadioHandoffMode mode, uint32_t timeoutSec) {
+    RadioHandoffMode appliedMode;
+    bool wifiRequested;
+    bool rfEnabled;
+    uint32_t appliedTimeout;
+    uint32_t nowMs = handoffNowMs();
+    portENTER_CRITICAL(&handoffMux);
+    radioHandoffInit(&handoffState, mode, timeoutSec, nowMs);
+    appliedMode = handoffState.mode;
+    appliedTimeout = handoffState.timeoutSec;
+    rfRequested = radioHandoffRfRequested(appliedMode);
+    rfEnabled = rfRequested;
+    WIFI_ENABLED = radioHandoffWifiRequested(&handoffState, nowMs);
+    wifiRequested = WIFI_ENABLED;
+    portEXIT_CRITICAL(&handoffMux);
+
+    uiHandler.setWifiRfMode(static_cast<UIWifiRfMode>(appliedMode));
+    if (wifiEventGroup != NULL) {
+        xEventGroupSetBits(wifiEventGroup, WIFI_CONFIG_BIT);
+    }
+    ESP_LOGI(TAG_WIFI, "Handoff mode=%s timeout=%lu rf=%d wifi=%d",
+             radioHandoffModeName(appliedMode), (unsigned long)appliedTimeout,
+             rfEnabled, wifiRequested);
+}
+
+static void updateHandoffRuntime(bool rfMessageReceived) {
+    bool changed = false;
+    bool wifiRequested;
+    RadioHandoffMode mode;
+    uint32_t nowMs = handoffNowMs();
+    portENTER_CRITICAL(&handoffMux);
+    if (rfMessageReceived) {
+        radioHandoffNoteRfActivity(&handoffState, nowMs);
+    }
+    mode = handoffState.mode;
+    wifiRequested = radioHandoffWifiRequested(&handoffState, nowMs);
+    if (WIFI_ENABLED != wifiRequested) {
+        WIFI_ENABLED = wifiRequested;
+        changed = true;
+    }
+    portEXIT_CRITICAL(&handoffMux);
+
+    if (changed) {
+        if (wifiEventGroup != NULL) {
+            xEventGroupSetBits(wifiEventGroup, WIFI_CONFIG_BIT);
+        }
+        ESP_LOGI(TAG_WIFI, "Auto handoff mode=%s wifi=%d",
+                 radioHandoffModeName(mode), wifiRequested);
+    }
+}
+
+static const UBaseType_t UITaskPriority    = 2;
+static const UBaseType_t RadioTaskPriority = 3;
+static const UBaseType_t LedTaskPriority   = 1;
+static const UBaseType_t SerialTaskPriority = 1;
+static const UBaseType_t WifiTaskPriority  = 1;
 
 typedef enum {
     LOGGER_MAIN = 0,
@@ -933,7 +1023,7 @@ void readConfig() {
     }
 
     // WiFi defaults
-    WIFI_ENABLED = false;
+    applyHandoffMode(RADIO_HANDOFF_RF_ONLY, RADIO_HANDOFF_DEFAULT_TIMEOUT_SEC);
     WIFI_CHECK_INTERVAL_MIN = 5;
     TIMEZONE_OFFSET_H = 0;
     TIME_SOURCE = TIME_SOURCE_RIC;
@@ -1065,9 +1155,41 @@ void readConfig() {
     }
 
     // === WiFi / DAPNET / ntfy settings ===
+    RadioHandoffState handoffDefaults = getHandoffState();
+    RadioHandoffMode configuredMode = handoffDefaults.mode;
+    uint32_t configuredTimeoutSec = handoffDefaults.timeoutSec;
+    bool legacyWifiSet = false;
+    bool legacyWifiEnabled = false;
     cJSON *wifiEnabled = cJSON_GetObjectItem(root, "WIFI_ENABLED");
     if (wifiEnabled != NULL && cJSON_IsBool(wifiEnabled)) {
-        WIFI_ENABLED = cJSON_IsTrue(wifiEnabled);
+        legacyWifiSet = true;
+        legacyWifiEnabled = cJSON_IsTrue(wifiEnabled);
+    }
+
+    RadioHandoffMode parsedMode;
+    cJSON *modeItem = cJSON_GetObjectItem(root, "WIFI_RF_MODE");
+    bool modeValid = modeItem != NULL && cJSON_IsString(modeItem) &&
+                     radioHandoffParseMode(modeItem->valuestring, &parsedMode);
+    if (modeValid) {
+        configuredMode = parsedMode;
+    } else {
+        if (modeItem != NULL) {
+            ESP_LOGW(TAG_SPIFFS, "Invalid WIFI_RF_MODE; using legacy/default mode");
+        }
+        if (legacyWifiSet) {
+            configuredMode = legacyWifiEnabled ? RADIO_HANDOFF_WIFI_RF : RADIO_HANDOFF_RF_ONLY;
+        }
+    }
+
+    cJSON *handoffTimeout = cJSON_GetObjectItem(root, "WIFI_RF_HANDOFF_TIMEOUT_SEC");
+    if (handoffTimeout != NULL) {
+        if (parseHandoffTimeout(handoffTimeout, &configuredTimeoutSec)) {
+            ESP_LOGI(TAG_SPIFFS, "WIFI_RF_HANDOFF_TIMEOUT_SEC: %lu",
+                     (unsigned long)configuredTimeoutSec);
+        } else {
+            configuredTimeoutSec = RADIO_HANDOFF_DEFAULT_TIMEOUT_SEC;
+            ESP_LOGW(TAG_SPIFFS, "Invalid WIFI_RF_HANDOFF_TIMEOUT_SEC; using default");
+        }
     }
 
     cJSON *wifiInterval = cJSON_GetObjectItem(root, "WIFI_CHECK_INTERVAL_MIN");
@@ -1145,6 +1267,7 @@ void readConfig() {
     }
 
     cJSON_Delete(root);
+    applyHandoffMode(configuredMode, configuredTimeoutSec);
 }
 
 void dumpMessages() {
@@ -1509,10 +1632,13 @@ static void handleUIActions() {
         break;
     }
 
-    case UI_ACTION_WIFI_TOGGLED: {
-        WIFI_ENABLED = uiHandler.getWifiEnabled();
+    case UI_ACTION_WIFI_RF_MODE_CHANGED: {
+        RadioHandoffState current = getHandoffState();
+        RadioHandoffMode requested = static_cast<RadioHandoffMode>(uiHandler.getWifiRfMode());
+        applyHandoffMode(requested, current.timeoutSec);
         uiHandler.setWifiEnabled(WIFI_ENABLED);
-        ESP_LOGI(TAG_MAIN, "WiFi toggled: enabled=%d", WIFI_ENABLED);
+        ESP_LOGI(TAG_MAIN, "Pager mode selector applied mode=%s",
+                 radioHandoffModeName(requested));
         saveConfig();
         break;
     }
@@ -1761,6 +1887,12 @@ void vUITask(void *pvParameters) {
 // Process an incoming message — shared by radio, WiFi, bridge HTTP and SIM_MSG.
 // Returns true if the address matched a configured RIC or a special sync RIC.
 static bool processIncomingMessageLocked(int addr, int rssi, const char *incomingMessage, time_t timestamp, bool fromPush) {
+    if (fromPush && !WIFI_ENABLED) {
+        if (DEBUG_VERBOSE == RADIO_VERBOSE_MESSAGE) {
+            ESP_LOGI(TAG_RADIO, "Ignoring push message while WiFi transport is disabled");
+        }
+        return false;
+    }
     address = addr;
     if (rssi != -1) {
         RSSI = rssi;
@@ -2284,7 +2416,7 @@ static char ntfyRequestUrl[NTFY_URL_MAX + NTFY_TOPIC_MAX * 3 + NTFY_ID_MAX * 3 +
 static int fetchNtfyMessages() {
     ntfyLastError = 0;
     resetNtfyStateForConfig();
-    if (!NTFY_ENABLED || !wifiConnected) return -1;
+    if (!NTFY_ENABLED || !WIFI_ENABLED || !wifiConnected) return -1;
     if ((strncmp(NTFY_URL, "http://", 7) != 0 && strncmp(NTFY_URL, "https://", 8) != 0) ||
         NTFY_TOPIC[0] == 0) {
         ESP_LOGE(TAG_WIFI, "ntfy URL and topic are required");
@@ -2403,6 +2535,7 @@ static void configureNtfyPowerSave() {
 // Fetch DAPNET messages via HTTP API and process new ones.
 // Returns number of new messages processed, or -1 on error.
 static int fetchDapnetMessages() {
+    if (!WIFI_ENABLED || !wifiConnected) return -1;
     if (strlen(DAPNET_USER) == 0 || strlen(DAPNET_PASS) == 0) {
         ESP_LOGW(TAG_WIFI, "DAPNET credentials not set");
         return -1;
@@ -2623,6 +2756,8 @@ static int scanForKnownNetworks() {
 
 // Connect to a known network by index. Returns true on success.
 static bool connectToNetwork(int netIdx) {
+    if (!WIFI_ENABLED) return false;
+
     wifiState = WIFI_STATE_CONNECTING;
     wifiConnected = false;
     expireRepeaterName(REPEATER_NAME_SOURCE_WIFI);
@@ -2651,10 +2786,10 @@ static bool connectToNetwork(int netIdx) {
 
     // Wait for connection (max 15 seconds)
     EventBits_t bits = xEventGroupWaitBits(wifiEventGroup,
-        WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
+        WIFI_CONNECTED_BIT | WIFI_FAIL_BIT | WIFI_CONFIG_BIT,
         pdFALSE, pdFALSE, pdMS_TO_TICKS(15000));
 
-    if (bits & WIFI_CONNECTED_BIT) {
+    if ((bits & WIFI_CONNECTED_BIT) && WIFI_ENABLED) {
         ESP_LOGI(TAG_WIFI, "Connected to %s", wifiNetworks[netIdx].ssid);
         return true;
     }
@@ -2665,6 +2800,7 @@ static bool connectToNetwork(int netIdx) {
 }
 
 static bool syncTimeOverWifi() {
+    if (!WIFI_ENABLED || !wifiConnected) return false;
     if (TIME_SOURCE != TIME_SOURCE_WIFI) {
         ESP_LOGD(TAG_WIFI, "NTP sync skipped; time RIC source selected");
         return false;
@@ -2879,26 +3015,63 @@ void vRadioTask(void *pvParameters) {
     applyLogLevels();
     sxradio.setVerboseMode(DEBUG_VERBOSE);
 
-    if (sxradio.startRx() != 0) {
-        ESP_LOGE(TAG_RADIO, "Radio startRx failed! Radio task halting.");
-        if (wdtSubscribed) esp_task_wdt_delete(NULL);
-        vTaskDelete(NULL);
-        return;
+    bool rxActive = false;
+    if (rfRequested) {
+        if (sxradio.startRx() != 0) {
+            ESP_LOGE(TAG_RADIO, "Radio startRx failed! Radio task halting.");
+            if (wdtSubscribed) esp_task_wdt_delete(NULL);
+            vTaskDelete(NULL);
+            return;
+        }
+        rxActive = true;
+        ESP_LOGI(TAG_RADIO, "Radio receiving...");
+    } else {
+        if (sxradio.stopRx() != 0) {
+            ESP_LOGE(TAG_RADIO, "Radio stopRx failed during initialization");
+        }
+        ESP_LOGI(TAG_RADIO, "Radio asleep for WiFi-only mode");
     }
-
-    ESP_LOGI(TAG_RADIO, "Radio receiving...");
 
     for (;;) {
         esp_task_wdt_reset();
 
-        int avail = sxradio.available();
-        if (avail > 0) {
-            int addr = 0;
-            int len  = sxradio.readMessage((uint8_t *)message, sizeof(message) - 1, &addr);
-            if (len > 0) {
-                message[len] = 0;
-                processIncomingMessage(addr, sxradio.getRSSI(), message);
+        bool requested = rfRequested;
+        if (requested != rxActive) {
+            if (requested) {
+                if (sxradio.startRx() == 0) {
+                    rxActive = true;
+                    ESP_LOGI(TAG_RADIO, "Radio RX restored");
+                } else {
+                    ESP_LOGE(TAG_RADIO, "Radio startRx failed; will retry");
+                    vTaskDelay(pdMS_TO_TICKS(1000));
+                }
+            } else {
+                if (sxradio.stopRx() == 0) {
+                    rxActive = false;
+                    ESP_LOGI(TAG_RADIO, "Radio asleep for WiFi-only mode");
+                } else {
+                    ESP_LOGE(TAG_RADIO, "Radio stopRx failed; will retry");
+                    vTaskDelay(pdMS_TO_TICKS(1000));
+                }
             }
+        }
+
+        bool rfMessageReceived = false;
+        if (rxActive) {
+            int avail = sxradio.available();
+            if (avail > 0) {
+                int addr = 0;
+                int len = sxradio.readMessage((uint8_t *)message, sizeof(message) - 1, &addr);
+                if (len > 0) {
+                    message[len] = 0;
+                    rfMessageReceived = true;
+                    updateHandoffRuntime(true);
+                    processIncomingMessage(addr, sxradio.getRSSI(), message);
+                }
+            }
+        }
+        if (!rfMessageReceived) {
+            updateHandoffRuntime(false);
         }
 
         vTaskDelay(pdMS_TO_TICKS(20));
@@ -3151,7 +3324,10 @@ static bool saveConfig() {
     cJSON_AddItemToObject(root, "ADDRESSES", addrs);
 
     // WiFi / DAPNET / ntfy settings
-    cJSON_AddBoolToObject(root, "WIFI_ENABLED", WIFI_ENABLED);
+    RadioHandoffState handoffConfig = getHandoffState();
+    cJSON_AddStringToObject(root, "WIFI_RF_MODE", radioHandoffModeName(handoffConfig.mode));
+    cJSON_AddNumberToObject(root, "WIFI_RF_HANDOFF_TIMEOUT_SEC", handoffConfig.timeoutSec);
+    cJSON_AddBoolToObject(root, "WIFI_ENABLED", handoffConfig.mode != RADIO_HANDOFF_RF_ONLY);
     cJSON_AddNumberToObject(root, "WIFI_CHECK_INTERVAL_MIN", WIFI_CHECK_INTERVAL_MIN);
     cJSON_AddStringToObject(root, "DAPNET_USER", DAPNET_USER);
     cJSON_AddStringToObject(root, "DAPNET_PASS", DAPNET_PASS);
@@ -3239,7 +3415,10 @@ static void serialSendConfig() {
     cJSON_AddItemToObject(root, "ADDRESSES", addrs);
 
     // WiFi / DAPNET / ntfy settings
-    cJSON_AddBoolToObject(root, "WIFI_ENABLED", WIFI_ENABLED);
+    RadioHandoffState handoffConfig = getHandoffState();
+    cJSON_AddStringToObject(root, "WIFI_RF_MODE", radioHandoffModeName(handoffConfig.mode));
+    cJSON_AddNumberToObject(root, "WIFI_RF_HANDOFF_TIMEOUT_SEC", handoffConfig.timeoutSec);
+    cJSON_AddBoolToObject(root, "WIFI_ENABLED", handoffConfig.mode != RADIO_HANDOFF_RF_ONLY);
     cJSON_AddNumberToObject(root, "WIFI_CHECK_INTERVAL_MIN", WIFI_CHECK_INTERVAL_MIN);
     cJSON_AddStringToObject(root, "DAPNET_USER", DAPNET_USER);
     cJSON_AddStringToObject(root, "DAPNET_PASS", DAPNET_PASS);
@@ -3580,14 +3759,42 @@ static void serialHandleCommand(const char *cmd) {
         serialWrite("OK:Config saved\n", 16);
     } else if (strncmp(cmd, "WIFI_BEGIN ", 11) == 0) {
         // Start WiFi config upload with DAPNET and ntfy settings
+        pendingHandoffValid = false;
         const char *json = cmd + 11;
         cJSON *root = cJSON_Parse(json);
         if (root == NULL) {
             serialWrite("ERR:Invalid JSON\n", sizeof("ERR:Invalid JSON\n") - 1);
             return;
         }
+        RadioHandoffState currentHandoff = getHandoffState();
+        RadioHandoffMode requestedMode = currentHandoff.mode;
+        uint32_t requestedTimeoutSec = currentHandoff.timeoutSec;
+        cJSON *modeItem = cJSON_GetObjectItem(root, "mode");
+        bool hasMode = modeItem != NULL;
+        if (hasMode) {
+            RadioHandoffMode parsedMode;
+            if (!cJSON_IsString(modeItem) ||
+                !radioHandoffParseMode(modeItem->valuestring, &parsedMode)) {
+                cJSON_Delete(root);
+                serialWrite("ERR:Invalid WiFi RF mode\n", sizeof("ERR:Invalid WiFi RF mode\n") - 1);
+                return;
+            }
+            requestedMode = parsedMode;
+        }
+        cJSON *timeoutItem = cJSON_GetObjectItem(root, "handoffTimeoutSec");
+        if (timeoutItem != NULL && !parseHandoffTimeout(timeoutItem, &requestedTimeoutSec)) {
+            cJSON_Delete(root);
+            serialWrite("ERR:Invalid WiFi RF handoff timeout\n",
+                        sizeof("ERR:Invalid WiFi RF handoff timeout\n") - 1);
+            return;
+        }
         cJSON *en = cJSON_GetObjectItem(root, "enabled");
-        if (en != NULL) WIFI_ENABLED = cJSON_IsTrue(en);
+        if (!hasMode && en != NULL) {
+            requestedMode = cJSON_IsTrue(en) ? RADIO_HANDOFF_WIFI_RF : RADIO_HANDOFF_RF_ONLY;
+        }
+        pendingHandoffMode = requestedMode;
+        pendingHandoffTimeoutSec = requestedTimeoutSec;
+        pendingHandoffValid = true;
         cJSON *interval = cJSON_GetObjectItem(root, "interval");
         if (interval != NULL && cJSON_IsNumber(interval)) {
             WIFI_CHECK_INTERVAL_MIN = interval->valueint;
@@ -3674,7 +3881,11 @@ static void serialHandleCommand(const char *cmd) {
         cJSON_Delete(root);
         serialWrite("OK:WIFI\n", 8);
     } else if (strncmp(cmd, "WIFI_END", 8) == 0) {
-        // Finalize WiFi config upload
+        // Finalize WiFi config upload and apply the complete handoff settings
+        if (pendingHandoffValid) {
+            applyHandoffMode(pendingHandoffMode, pendingHandoffTimeoutSec);
+            pendingHandoffValid = false;
+        }
         if (!saveConfig()) {
             serialWrite("ERR:Config save failed\n", sizeof("ERR:Config save failed\n") - 1);
             return;
@@ -3685,7 +3896,8 @@ static void serialHandleCommand(const char *cmd) {
         serialWrite("OK:WiFi saved\n", 14);
     } else if (strncmp(cmd, "WIFI_STATUS", 11) == 0) {
         // Report current WiFi state
-        char statusBuf[128];
+        char statusBuf[256];
+        RadioHandoffState handoff = getHandoffState();
         const char *stateStr = "OFF";
         switch (wifiState) {
             case WIFI_STATE_SCANNING:   stateStr = "SCANNING"; break;
@@ -3696,8 +3908,9 @@ static void serialHandleCommand(const char *cmd) {
             default:                    stateStr = "OFF"; break;
         }
         int len = snprintf(statusBuf, sizeof(statusBuf),
-            "WIFI_STATUS:enabled=%d state=%s last_fetch=%ld\n",
-            WIFI_ENABLED, stateStr, (long)lastDapnetFetch);
+            "WIFI_STATUS:enabled=%d state=%s last_fetch=%ld mode=%s timeout=%lu rf=%d\n",
+            WIFI_ENABLED, stateStr, (long)lastDapnetFetch,
+            radioHandoffModeName(handoff.mode), (unsigned long)handoff.timeoutSec, rfRequested);
         serialWrite(statusBuf, len);
     } else if (strncmp(cmd, "NTFY_STATUS", 11) == 0) {
         const char *stateStr = wifiState == WIFI_STATE_NTFY ? "NTFY" :
