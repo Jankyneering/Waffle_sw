@@ -258,6 +258,17 @@
         .msg-rssi { color: #888; font-size: 0.8em; }
         .msg-text { color: #e0e0e0; margin-top: 2px; white-space: pre-wrap; }
         .msg-time { color: #666; font-size: 0.75em; }
+        .msg-entry-header { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+        .msg-select-label { display: inline-flex; align-items: center; margin: 0; }
+        .msg-select-label input { width: auto; margin: 0; }
+        .msg-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+        .msg-actions button, .message-bulk-controls button { font-size: 0.85em; padding: 5px 9px; }
+        .msg-unsaved { color: #888; font-size: 0.75em; }
+        .message-bulk-controls { margin: 8px 0; }
+        #messageSelectionStatus, #messageActionStatus { color: #aaa; font-size: 0.8em; }
+        #messageActionStatus.error { color: #ff8080; }
+        #messageActionStatus.success { color: #7ee2a8; }
+        .message-device-help { color: #888; font-size: 0.8em; line-height: 1.45; }
         .logging-controls {
             display: grid;
             grid-template-columns: minmax(190px, 0.8fr) 2fr;
@@ -431,7 +442,19 @@
                     <div class="screen-controls" style="margin-top:0;margin-bottom:8px">
                         <button id="btnPollMessages">Refresh Messages</button>
                         <span style="color:#666;font-size:0.8em;margin-left:8px">⚡ Auto-updates on new message (push)</span>
-                        <button id="btnClearFeed" class="danger" style="margin-left:auto">Clear Feed</button>
+                        <button id="btnClearFeed" class="danger" style="margin-left:auto" title="Clear only this browser view; do not delete device messages">Clear Feed</button>
+                    </div>
+                    <div class="screen-controls message-bulk-controls" aria-label="Stored message bulk actions">
+                        <button id="btnSelectAllMessages" type="button">Select all</button>
+                        <button id="btnClearMessageSelection" type="button">Clear selection</button>
+                        <button id="btnBulkMarkRead" type="button">Mark read</button>
+                        <button id="btnBulkMarkUnread" type="button">Mark unread</button>
+                        <button id="btnBulkDeleteMessages" type="button" class="danger">Delete selected</button>
+                        <span id="messageSelectionStatus" role="status">0 selected</span>
+                    </div>
+                    <div id="messageActionStatus" role="status" aria-live="polite"></div>
+                    <div class="message-device-help">
+                        Checkboxes and Mark read/unread/Delete actions apply only to stored rows with a valid zero-based MSG_GET index. Live events without that index have no device actions. Delete actions require confirmation; bulk deletes run from highest to lowest index. Clear Feed above only clears this browser view and never deletes device messages.
                     </div>
                     <div id="messageFeed">
                         <span style="color:#666">No messages yet.</span>
@@ -479,6 +502,18 @@
                             <input type="number" id="displaySleepTime" value="0" min="0" max="300" step="10" style="width:100px;">
                         </div>
                     </div>
+                    <div style="margin-top:8px;">
+                        <label for="scrollSpeed">Automatic text scrolling speed</label>
+                        <select id="scrollSpeed">
+                            <option value="0">Slow</option>
+                            <option value="1">Normal</option>
+                            <option value="2" selected>Fast (current default)</option>
+                            <option value="3">Fastest</option>
+                        </select>
+                    </div>
+                    <label style="font-size:0.8em;color:#666;">
+                        Scrolling speed applies to automatic text tickers and message auto-scroll. Fast preserves the previous default. Button-driven menu movement is unchanged.
+                    </label>
                     <label style="font-size:0.8em;color:#666;">
                         Backlight timeout: 10–120 seconds. LCD sleep: 10–300 seconds, or 0 to never sleep.
                         Buttons and enabled non-XTIME RIC messages wake the display; ticker and status redraws do not.
@@ -999,8 +1034,20 @@
         let screenHexLines = [];
         let screenCaptureRequests = [];
         let activeScreenCaptureRequest = null;
-        let messagePollActive = false;
         let messageNewestFirst = true;
+        let messageMutationActive = false;
+        let messageMutationPending = null;
+        let messageMutationCancelEpoch = null;
+        let messageViewEpoch = 0;
+        let lastValidatedMessageGeneration = null;
+        let lastValidatedMessageRows = [];
+        let messageIndicesStale = true;
+        let messageActionLimitation = 'Connect and refresh Messages before using device actions';
+        let activeMessageRequest = null;
+        let messageRequestCounter = 0;
+        let messageStreamDrain = null;
+        let messageDrainWaiters = [];
+        let messageTransportFenced = false;
         let filesPollActive = false;
         let seenMessages = new Set();
         let disconnecting = false;
@@ -1024,11 +1071,8 @@
         let configExportTimer = null;
         let pongResolve = null;
         let pongTimer = null;
+        // Alias used by the existing serial-operation guards.
         let messageExportActive = false;
-        let messageExportLines = [];
-        let messageExportResolve = null;
-        let messageExportReject = null;
-        let messageExportTimer = null;
         let messageRestorePending = null;
         let configUploadPending = null;
         let configUploadActive = false;
@@ -1038,6 +1082,12 @@
         const $ = id => document.getElementById(id);
         const SCREEN_W = 128;
         const SCREEN_H = 64;
+        const STORED_MESSAGE_LIMIT = 256;
+        // 256 maximum-size rows need about 15 seconds at 115200 baud (10 bits/byte).
+        const MSG_GET_TOTAL_TIMEOUT_MS = 30000;
+        const MSG_GET_INACTIVITY_TIMEOUT_MS = 2500;
+        const MSG_GET_DRAIN_TIMEOUT_MS = 30000;
+        const MESSAGE_MUTATION_ACK_TIMEOUT_MS = 5000;
         const GITHUB_REPOSITORY = 'Jankyneering/Waffle_sw';
         const UPDATE_ENVIRONMENT = 'lolin-s3-mini-sx1278-debug';
         const UPDATE_ENVIRONMENTS = Object.freeze([UPDATE_ENVIRONMENT, 'lolin-s3-mini-sx1278-release']);
@@ -1190,8 +1240,8 @@
         }
 
         function sendScreenCapture(automatic = false) {
-            if (configUploadActive) {
-                if (!automatic) showStatus('Wait for the configuration upload to finish before capturing the screen', true);
+            if (configUploadActive || messageMutationActive || activeMessageRequest || messageStreamDrain) {
+                if (!automatic) showStatus('Wait for the current configuration or stored-message operation to finish before capturing the screen', true);
                 return Promise.resolve(false);
             }
             const request = { automatic, hide: automatic && automaticScreenCaptureLogsHidden() };
@@ -1253,6 +1303,7 @@
             $('btnDisconnect').disabled = !connected || flashInProgress;
             $('btnOpenUpdate').disabled = flashInProgress;
             $('configPanel').classList.toggle('hidden', !connected && !updateMode);
+            updateMessageActionControls();
         }
 
         // === Screen Canvas Rendering ===
@@ -1299,25 +1350,121 @@
         }
 
         // === Message Feed ===
-        function addMessageToFeed(ric, text, rssi, comment, isRead, timestamp = 0) {
+        function invalidateStoredIndices(reason, advanceEpoch = true) {
+            if (advanceEpoch) messageViewEpoch += 1;
+            lastValidatedMessageRows = [];
+            messageIndicesStale = true;
+            messageActionLimitation = reason;
+            if (advanceEpoch && messageMutationActive) {
+                // An already-written command may settle, but a queued writer must not
+                // emit it after this epoch change.
+                messageMutationCancelEpoch = messageViewEpoch;
+            }
+            updateMessageActionControls();
+        }
+
+        function invalidateStoredIndicesForLiveEvent() {
+            const mutationActive = messageMutationActive;
+            invalidateStoredIndices(
+                'Live message received; stored indices may have changed. Refresh Messages before using selection or device actions.'
+            );
+            setMessageActionStatus(
+                mutationActive
+                    ? 'Live message received; finishing the pending command, then stopping and refreshing…'
+                    : 'Live message received; stored indices may have changed. Refresh Messages before using selection or device actions.',
+                'error'
+            );
+            if (activeMessageRequest) {
+                failMessageRequest(activeMessageRequest, new Error('A live message arrived during MSG_GET'), true);
+            }
+        }
+
+        function markMessageMutationPending() {
+            // Keep the validated token and epoch for this command's writer fence, but
+            // make the visible rows non-actionable until a fresh stream validates them.
+            messageIndicesStale = true;
+            messageActionLimitation = 'Message mutation is awaiting a validated MSG_GET refresh';
+            updateMessageActionControls();
+        }
+
+        function messageActionsBlockReason() {
+            if (messageTransportFenced) {
+                return 'A late MSG_GET stream did not finish draining; disconnect and reconnect before using device actions';
+            }
+            if (messageIndicesStale) return messageActionLimitation;
+            if (lastValidatedMessageGeneration === null) {
+                return 'This firmware supplied a legacy MSG_GET stream without a generation; stored messages are read-only. Upgrade firmware for device actions';
+            }
+            return null;
+        }
+
+        function updateMessageActionControls() {
+            const operationActive = messageMutationActive || configUploadActive || fullBackupInProgress ||
+                messageExportActive || !!messageRestorePending || !!configUploadPending || !!configExportResolve;
+            const unavailable = !port || connecting || disconnecting || rebooting || flashInProgress;
+            const controlsDisabled = operationActive || unavailable;
+            const actionBlockReason = messageActionsBlockReason();
+            const storedActionsDisabled = controlsDisabled || !!actionBlockReason;
+            const checkboxes = Array.from(document.querySelectorAll('#messageFeed .msg-select'));
+            const selectedCount = checkboxes.filter(checkbox => checkbox.checked).length;
+
+            for (const checkbox of checkboxes) checkbox.disabled = storedActionsDisabled;
+            for (const button of document.querySelectorAll('#messageFeed .msg-read-toggle, #messageFeed .msg-delete')) {
+                button.disabled = storedActionsDisabled;
+            }
+            $('btnSelectAllMessages').disabled = storedActionsDisabled || checkboxes.length === 0;
+            $('btnClearMessageSelection').disabled = storedActionsDisabled || selectedCount === 0;
+            for (const id of ['btnBulkMarkRead', 'btnBulkMarkUnread', 'btnBulkDeleteMessages']) {
+                $(id).disabled = storedActionsDisabled || selectedCount === 0;
+            }
+            for (const id of [
+                'btnPollMessages', 'btnGetMessages', 'btnSaveFullBackup',
+                'btnSaveConfig', 'btnRestoreConfig', 'btnSetConfig', 'btnClearFeed'
+            ]) {
+                $(id).disabled = controlsDisabled;
+            }
+            $('btnClearMessages').disabled = storedActionsDisabled;
+            $('messageSelectionStatus').textContent = `${selectedCount} selected`;
+            updateFlashOperationControls();
+        }
+
+        function addMessageToFeed(ric, text, rssi, comment, isRead, timestamp = 0, storedIndex = null) {
             const feed = $('messageFeed');
             const placeholder = feed.querySelector(':scope > span');
             if (placeholder) feed.innerHTML = '';
 
+            const hasStoredIndex = Number.isInteger(storedIndex) && storedIndex >= 0;
             const key = ric + '|' + timestamp + '|' + text;
-            if (seenMessages.has(key)) return;
+            // Stored rows are positional: duplicate text must not hide a valid index.
+            if (!hasStoredIndex && seenMessages.has(key)) return;
             seenMessages.add(key);
 
             const entry = document.createElement('div');
             entry.className = 'msg-entry' + (isRead ? ' msg-read' : ' msg-unread');
+            if (hasStoredIndex) entry.dataset.storedIndex = String(storedIndex);
             const time = timestamp > 0 ? new Date(timestamp * 1000).toLocaleString() : 'Time unknown';
-            const commentHtml = comment ? ` <span class="msg-comment">[${escapeHtml(comment)}]</span>` : '';
+            const commentHtml = comment ? ` <span class="msg-comment">[${escapeHtml(String(comment))}]</span>` : '';
             const unreadDot = isRead ? '' : ' <span class="msg-unread-dot">●</span>';
+            const rssiHtml = rssi !== '?' && String(rssi) !== '-1'
+                ? ` RSSI ${escapeHtml(String(rssi))}dBm` : '';
+            let selectionHtml = '';
+            let actionsHtml = '<span class="msg-unsaved">Live event — no device actions</span>';
+            if (hasStoredIndex) {
+                selectionHtml = `<label class="msg-select-label" title="Select stored message ${storedIndex}"><input type="checkbox" class="msg-select" data-message-index="${storedIndex}" aria-label="Select stored message ${storedIndex}"></label>`;
+                actionsHtml = `
+                    <div class="msg-actions">
+                        <button type="button" class="msg-read-toggle" data-message-index="${storedIndex}" data-read-state="${isRead ? 0 : 1}">${isRead ? 'Mark as unread' : 'Mark as read'}</button>
+                        <button type="button" class="msg-delete danger" data-message-index="${storedIndex}">Delete</button>
+                    </div>`;
+            }
             entry.innerHTML = `
-                <span class="msg-ric">RIC ${ric}</span>${unreadDot}${commentHtml}
-                <span class="msg-rssi">${rssi !== '?' && String(rssi) !== '-1' ? ' RSSI ' + rssi + 'dBm' : ''}</span>
-                <span class="msg-time"> ${time}</span>
+                <div class="msg-entry-header">
+                    ${selectionHtml}<span class="msg-ric">RIC ${escapeHtml(String(ric))}</span>${unreadDot}${commentHtml}
+                    <span class="msg-rssi">${rssiHtml}</span>
+                    <span class="msg-time">${escapeHtml(time)}</span>
+                </div>
                 <div class="msg-text">${escapeHtml(text)}</div>
+                ${actionsHtml}
             `;
             if (messageNewestFirst) {
                 feed.prepend(entry);
@@ -1327,14 +1474,441 @@
         }
 
         function escapeHtml(str) {
-            return str.replace(/[&<>"']/g, c => ({
+            return String(str).replace(/[&<>"']/g, c => ({
                 '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
             }[c]));
         }
 
-        function clearFeed() {
+        function renderStoredMessageFeed(result) {
+            // The request parser has already validated the complete stream. Parse any
+            // directly supplied rows before replacing the view as a second line of defense.
+            const messages = result.messages || result.rows.map((row, index) => parseBackupMessageRow(row, index));
+            const canonicalRows = messages.map((message, index) => canonicalMessageRow(message, index));
             seenMessages.clear();
+            const feed = $('messageFeed');
+            feed.innerHTML = messages.length ? '' : '<span style="color:#666">No stored messages.</span>';
+            messages.forEach((message, index) => {
+                addMessageToFeed(
+                    message.address, message.text, message.rssi, '', message.read,
+                    message.timestamp, index
+                );
+            });
+            lastValidatedMessageRows = canonicalRows;
+            lastValidatedMessageGeneration = result.generation === undefined ? null : result.generation;
+            messageIndicesStale = result.legacy === true;
+            messageActionLimitation = result.legacy
+                ? 'Legacy MSG_GET stream has no generation; stored messages are read-only. Upgrade firmware for device actions'
+                : 'Refresh Messages before using device actions';
+            updateMessageActionControls();
+            return messages.length;
+        }
+
+        function clearFeed(announce = false) {
+            seenMessages.clear();
+            lastValidatedMessageGeneration = null;
+            invalidateStoredIndices('Feed cleared; refresh Messages before using device actions');
             $('messageFeed').innerHTML = '<span style="color:#666">Feed cleared. Waiting for messages...</span>';
+            if (announce) setMessageActionStatus('Browser feed cleared; device messages were not changed.');
+            updateMessageActionControls();
+        }
+
+        function selectedStoredMessageIndices() {
+            const indices = Array.from(document.querySelectorAll('#messageFeed .msg-select:checked')).map(checkbox => {
+                const index = Number(checkbox.dataset.messageIndex);
+                const entry = checkbox.closest('.msg-entry');
+                if (!Number.isInteger(index) || index < 0 || !entry ||
+                    entry.dataset.storedIndex !== String(index)) return null;
+                return index;
+            }).filter(index => index !== null);
+            return [...new Set(indices)].sort((a, b) => a - b);
+        }
+
+        function setMessageActionStatus(message, type = '') {
+            const status = $('messageActionStatus');
+            status.textContent = message;
+            status.className = type;
+        }
+
+        function serialOperationBlockReason() {
+            if (messageMutationActive || messageMutationPending) return 'A stored-message mutation is active';
+            if (messageExportActive || activeMessageRequest) return 'A validated MSG_GET export is active';
+            if (messageStreamDrain) return 'A late MSG_GET stream is still draining';
+            if (messageRestorePending) return 'A message restore is active';
+            if (configUploadActive || configUploadPending || configExportResolve) return 'A configuration serial operation is active';
+            if (fullBackupInProgress) return 'A full backup or restore is active';
+            if (pongResolve) return 'A serial ping is active';
+            if (connecting) return 'A serial connection is being established';
+            return null;
+        }
+
+        function settleMessageMutation(error, line = '') {
+            const pending = messageMutationPending;
+            if (!pending) return false;
+            const matches = line === pending.expected || line.startsWith(pending.expected + ' ');
+            if (!error && !matches) return false;
+            clearTimeout(pending.timer);
+            messageMutationPending = null;
+            if (error) {
+                messageIndicesStale = true;
+                messageActionLimitation = `Message mutation failed: ${error.message}; refresh Messages before retrying`;
+                updateMessageActionControls();
+                pending.reject(error);
+            } else {
+                pending.resolve(line);
+            }
+            return true;
+        }
+
+        function sendMessageMutationCommand(command, expected, generation, generationFenced) {
+            if (!messageMutationActive || messageMutationPending) {
+                return Promise.reject(new Error('Another stored-message operation is already pending'));
+            }
+            if (configUtf8Length(command) > SERIAL_CMD_MAX_BYTES) {
+                return Promise.reject(new Error(`Message command exceeds ${SERIAL_CMD_MAX_BYTES} UTF-8 bytes`));
+            }
+            return new Promise((resolve, reject) => {
+                const pending = {
+                    expected, resolve, reject, timer: null, command,
+                    generation, generationFenced, epoch: messageViewEpoch, writeError: ''
+                };
+                messageMutationPending = pending;
+                Promise.resolve().then(() => sendCommand(command, true, {
+                    allowDuringMessageMutation: true,
+                    messageMutation: pending
+                })).then(sent => {
+                    if (messageMutationPending !== pending) return; // ACK already settled it.
+                    if (sent === false) {
+                        settleMessageMutation(new Error(pending.writeError || `Could not send ${command}`));
+                        return;
+                    }
+                    // ACK timing starts after the serialized write, not while queued.
+                    pending.timer = setTimeout(() => {
+                        if (messageMutationPending === pending) {
+                            settleMessageMutation(new Error(`Timed out waiting for ${expected}`));
+                        }
+                    }, MESSAGE_MUTATION_ACK_TIMEOUT_MS);
+                }).catch(error => {
+                    if (messageMutationPending === pending) settleMessageMutation(error);
+                });
+            });
+        }
+
+        async function refreshStoredMessageList(allowDuringMessageMutation = false) {
+            try {
+                const result = await requestDeviceMessages(allowDuringMessageMutation);
+                if (result.epoch !== messageViewEpoch) {
+                    throw new Error('the stored-message view changed during MSG_GET; refresh again');
+                }
+                const count = renderStoredMessageFeed(result);
+                if (result.legacy) {
+                    setMessageActionStatus(
+                        `Read ${count} stored message(s) from a legacy stream; device actions are disabled because no generation was supplied.`,
+                        'error'
+                    );
+                }
+                return count;
+            } catch (error) {
+                if (error.code !== 'MSG_REQUEST_BUSY') {
+                    invalidateStoredIndices(`Stored-message refresh failed: ${error.message}; refresh Messages before using device actions`);
+                }
+                throw error;
+            }
+        }
+
+        async function refreshStoredMessagesFromDevice() {
+            if (messageMutationActive || messageMutationPending) {
+                showStatus('Wait for the current stored-message operation to finish', true);
+                return false;
+            }
+            try {
+                const count = await refreshStoredMessageList();
+                if (!messageIndicesStale) {
+                    setMessageActionStatus(
+                        `Refreshed ${count} stored message(s), generation ${lastValidatedMessageGeneration}.`,
+                        'success'
+                    );
+                    showStatus('Stored messages refreshed', false);
+                }
+                return true;
+            } catch (error) {
+                setMessageActionStatus(`Stored-message refresh failed: ${error.message}`, 'error');
+                showStatus(`Stored-message refresh failed: ${error.message}`, true);
+                return false;
+            }
+        }
+
+        function mutationCancellationError(actionLabel, completedCount, totalCount) {
+            return new Error(
+                `${actionLabel} cancelled after the store changed (${completedCount}/${totalCount} commands acknowledged)`
+            );
+        }
+
+        function parseBulkUint32Generation(generation) {
+            const token = String(generation ?? '');
+            const value = Number(token);
+            if (!/^\d+$/.test(token) || !Number.isSafeInteger(value) || value > 4294967295) {
+                throw new Error(
+                    `Bulk continuation requires a numeric uint32 generation (0..4294967295); received "${token || '(empty)'}"`
+                );
+            }
+            return value;
+        }
+
+        function nextBulkUint32Generation(acknowledgedGeneration) {
+            const current = parseBulkUint32Generation(acknowledgedGeneration);
+            return current === 4294967295 ? 0 : current + 1;
+        }
+
+        function snapshotBulkContinuationTargets(orderedIndices) {
+            // Opaque legacy tokens are safe for one fenced command, but cannot prove
+            // that a later bulk command belongs to the same store revision.
+            parseBulkUint32Generation(lastValidatedMessageGeneration);
+            return orderedIndices.map(index => {
+                const identity = lastValidatedMessageRows[index];
+                if (typeof identity !== 'string') {
+                    throw new Error(
+                        `Bulk operation aborted: selected stored message ${index} is missing from the latest validated MSG_GET result`
+                    );
+                }
+                return { index, identity };
+            });
+        }
+
+        function validateBulkContinuation(targets, position, acknowledgedGeneration) {
+            const expectedGeneration = nextBulkUint32Generation(acknowledgedGeneration);
+            const actualGeneration = parseBulkUint32Generation(lastValidatedMessageGeneration);
+            if (actualGeneration !== expectedGeneration) {
+                throw new Error(
+                    `Bulk continuation aborted: generation ${acknowledgedGeneration} advanced to ${lastValidatedMessageGeneration}; expected ${expectedGeneration}`
+                );
+            }
+            // Descending deletes remove only higher indices, and ascending read/unread
+            // operations never shift rows. Every remaining target must therefore still
+            // have its complete canonical identity at the index saved before starting.
+            for (const target of targets.slice(position + 1)) {
+                if (lastValidatedMessageRows[target.index] !== target.identity) {
+                    throw new Error(
+                        `Bulk continuation aborted: remaining stored message ${target.index} is missing or has changed identity`
+                    );
+                }
+            }
+        }
+
+        async function mutateStoredMessages(indices, operation) {
+            const isClear = operation === 'clear';
+            const uniqueIndices = [...new Set(indices)].sort((a, b) => a - b);
+            if (!['read', 'unread', 'delete', 'clear'].includes(operation) ||
+                (!isClear && (!uniqueIndices.length || uniqueIndices.some(index => !Number.isInteger(index) || index < 0)))) {
+                setMessageActionStatus('Select at least one valid stored message.', 'error');
+                return false;
+            }
+            const operationBlock = serialOperationBlockReason();
+            if (operationBlock) {
+                showStatus(operationBlock, true);
+                return false;
+            }
+            const actionBlock = messageActionsBlockReason();
+            if (!port || disconnecting || rebooting || flashInProgress || actionBlock) {
+                showStatus(actionBlock || 'Connect and refresh the stored-message list before changing device messages', true);
+                return false;
+            }
+            if (operation === 'delete') {
+                const prompt = uniqueIndices.length === 1
+                    ? `Delete stored message ${uniqueIndices[0]} from the pager?`
+                    : `Delete ${uniqueIndices.length} selected stored messages from the pager? This cannot be undone.`;
+                if (!confirm(prompt)) return false;
+            } else if (isClear && !confirm('Clear all stored messages on device?')) {
+                return false;
+            }
+
+            const actionLabel = isClear ? 'Clear messages' : operation === 'delete' ? 'Delete' : operation === 'read' ? 'Mark read' : 'Mark unread';
+            const orderedIndices = isClear ? [null] : [...uniqueIndices].sort((a, b) => operation === 'delete' ? b - a : a - b);
+            let bulkContinuationTargets = null;
+            if (orderedIndices.length > 1) {
+                // Confirmation can take arbitrarily long. Recheck freshness and snapshot
+                // full row identities only after it closes, immediately before starting.
+                const latestBlock = messageActionsBlockReason();
+                if (!port || disconnecting || rebooting || flashInProgress || latestBlock) {
+                    showStatus(latestBlock || 'Connect and refresh the stored-message list before changing device messages', true);
+                    return false;
+                }
+                try {
+                    bulkContinuationTargets = snapshotBulkContinuationTargets(orderedIndices);
+                } catch (error) {
+                    const status = `Device message operation failed: ${error.message}.`;
+                    setMessageActionStatus(status, 'error');
+                    showStatus(status, true);
+                    return false;
+                }
+            }
+
+            messageMutationActive = true;
+            messageMutationCancelEpoch = null;
+            let failure = null;
+            let completedCount = 0;
+            let refreshCompleted = false;
+            setMessageActionStatus(`${actionLabel} operation in progress…`);
+            updateMessageActionControls();
+            try {
+                try {
+                    for (let position = 0; position < orderedIndices.length; position++) {
+                        if (messageMutationCancelEpoch !== null) {
+                            failure = mutationCancellationError(actionLabel, completedCount, orderedIndices.length);
+                            break;
+                        }
+                        const currentBlock = messageActionsBlockReason();
+                        if (currentBlock) {
+                            failure = new Error(currentBlock);
+                            break;
+                        }
+                        const generation = lastValidatedMessageGeneration;
+                        const index = orderedIndices[position];
+                        let command;
+                        let expected;
+                        if (isClear) {
+                            command = `MSG_CLEAR ${generation}`;
+                            expected = 'OK:Messages cleared';
+                        } else if (operation === 'delete') {
+                            command = `MSG_DELETE ${index} ${generation}`;
+                            expected = 'OK:Message deleted';
+                        } else {
+                            const readState = operation === 'read' ? 1 : 0;
+                            command = `MSG_READ ${index} ${readState} ${generation}`;
+                            expected = 'OK:Message updated';
+                        }
+                        setMessageActionStatus(`${actionLabel}: stored message ${isClear ? 'all' : index}, generation ${generation}…`);
+                        markMessageMutationPending();
+                        await sendMessageMutationCommand(command, expected, generation, true);
+                        completedCount += 1;
+                        if (messageMutationCancelEpoch !== null) {
+                            failure = mutationCancellationError(actionLabel, completedCount, orderedIndices.length);
+                            break;
+                        }
+                        if (position + 1 < orderedIndices.length) {
+                            // A successful mutation may advance firmware generation. Validate
+                            // fresh rows and a new token before issuing the next bulk command.
+                            await refreshStoredMessageList(true);
+                            if (bulkContinuationTargets) {
+                                validateBulkContinuation(
+                                    bulkContinuationTargets, position, generation
+                                );
+                            }
+                        }
+                    }
+                } catch (error) {
+                    failure = new Error(`${actionLabel} stopped after ${completedCount}/${orderedIndices.length} acknowledged command(s): ${error.message}`);
+                }
+
+                // Always reconcile with one final validated stream, including after a
+                // stale-generation rejection, malformed response, or live-event cancellation.
+                try {
+                    await refreshStoredMessageList(true);
+                    refreshCompleted = true;
+                } catch (error) {
+                    const prefix = failure ? failure.message + '; ' : '';
+                    failure = new Error(`${prefix}stored-message refresh failed: ${error.message}. Verify the pager before retrying.`);
+                }
+                if (messageMutationCancelEpoch !== null && !failure) {
+                    failure = mutationCancellationError(actionLabel, completedCount, orderedIndices.length);
+                }
+
+                if (failure) {
+                    const reconciliation = refreshCompleted ? ' List refreshed from MSG_GET; review the partial result.' : '';
+                    const punctuation = failure.message.endsWith('.') ? '' : '.';
+                    const failureStatus = `Device message operation failed: ${failure.message}${punctuation}${reconciliation}`;
+                    setMessageActionStatus(failureStatus, 'error');
+                    showStatus(failureStatus, true);
+                    return false;
+                }
+                const success = isClear
+                    ? 'Clear messages completed; list refreshed.'
+                    : `${actionLabel} completed for ${uniqueIndices.length} stored message(s); list refreshed.`;
+                setMessageActionStatus(success, 'success');
+                showStatus(success, false);
+                return true;
+            } finally {
+                messageMutationActive = false;
+                messageMutationCancelEpoch = null;
+                updateMessageActionControls();
+            }
+        }
+
+        function parseCustomMessageMutation(command) {
+            const parts = command.split(/\s+/);
+            const kind = parts[0];
+            if (!['MSG_DELETE', 'MSG_READ', 'MSG_CLEAR'].includes(kind)) return null;
+            const validIndex = value => /^\d+$/.test(value || '') && Number.isSafeInteger(Number(value));
+            const validGeneration = value => /^\S+$/.test(value || '');
+            if (kind === 'MSG_CLEAR') {
+                if (parts.length > 2 || (parts.length === 2 && !validGeneration(parts[1]))) {
+                    throw new Error('Usage: MSG_CLEAR [generation]');
+                }
+                return { kind, generation: parts[1] || null, explicitGeneration: parts.length === 2, expected: 'OK:Messages cleared' };
+            }
+            if (kind === 'MSG_DELETE') {
+                if ((parts.length !== 2 && parts.length !== 3) || !validIndex(parts[1]) ||
+                    (parts.length === 3 && !validGeneration(parts[2]))) {
+                    throw new Error('Usage: MSG_DELETE <index> [generation]');
+                }
+                return { kind, generation: parts[2] || null, explicitGeneration: parts.length === 3, expected: 'OK:Message deleted' };
+            }
+            if ((parts.length !== 3 && parts.length !== 4) || !validIndex(parts[1]) ||
+                !['0', '1'].includes(parts[2]) || (parts.length === 4 && !validGeneration(parts[3]))) {
+                throw new Error('Usage: MSG_READ <index> <0|1> [generation]');
+            }
+            return { kind, generation: parts[3] || null, explicitGeneration: parts.length === 4, expected: 'OK:Message updated' };
+        }
+
+        async function runCustomMessageMutation(command, info) {
+            const operationBlock = serialOperationBlockReason();
+            if (operationBlock || !port || disconnecting || rebooting || flashInProgress) {
+                showStatus(operationBlock || 'Connect the device before sending message commands', true);
+                return false;
+            }
+            const freshGeneration = !messageIndicesStale ? lastValidatedMessageGeneration : null;
+            if (!info.explicitGeneration && freshGeneration === null) {
+                const reason = messageActionsBlockReason() || 'No validated store generation is available';
+                const status = `Custom message command requires a validated generation or an explicit generation: ${reason}`;
+                setMessageActionStatus(status, 'error');
+                showStatus(status, true);
+                return false;
+            }
+            const generationFenced = !info.explicitGeneration;
+            const generation = info.explicitGeneration ? info.generation : freshGeneration;
+            const outgoing = generationFenced ? `${command} ${generation}` : command;
+            invalidateStoredIndices('Custom message command sent; a validated MSG_GET refresh is required');
+            messageMutationActive = true;
+            messageMutationCancelEpoch = null;
+            let failure = null;
+            let refreshCompleted = false;
+            try {
+                try {
+                    await sendMessageMutationCommand(outgoing, info.expected, generation, generationFenced);
+                } catch (error) {
+                    failure = error;
+                }
+                try {
+                    await refreshStoredMessageList(true);
+                    refreshCompleted = true;
+                } catch (error) {
+                    failure = new Error(`${failure ? failure.message + '; ' : ''}refresh failed: ${error.message}`);
+                }
+                if (failure) {
+                    const status = `Custom message command failed: ${failure.message}${refreshCompleted ? ' List refreshed.' : ''}`;
+                    setMessageActionStatus(status, 'error');
+                    showStatus(status, true);
+                    return false;
+                }
+                const legacyNote = messageIndicesStale ? ' Generation-aware device actions remain disabled.' : '';
+                const status = `Custom message command completed and list refreshed.${legacyNote}`;
+                setMessageActionStatus(status, messageIndicesStale ? 'error' : 'success');
+                showStatus(status, !!messageIndicesStale);
+                return true;
+            } finally {
+                messageMutationActive = false;
+                messageMutationCancelEpoch = null;
+                updateMessageActionControls();
+            }
         }
 
         // === Push-based updates (no polling needed) ===
@@ -2208,6 +2782,7 @@
                 readDecoder = new TextDecoder();
                 rebooting = false;
                 $('rebootOverlay').classList.remove('active');
+                clearFeed();
                 updateConnBadge(true);
                 showStatus('Waiting for the pager to answer PING…', false);
                 log('Serial connection opened at 115200 baud');
@@ -2221,9 +2796,9 @@
                     return;
                 }
                 showStatus('Pager serial console ready', false);
-                sendCommand('VERSION');
-                sendCommand('CONFIG_GET');
-                sendCommand('MSG_GET');
+                await sendCommand('VERSION');
+                await sendCommand('CONFIG_GET');
+                await refreshStoredMessagesFromDevice();
                 sendScreenCapture(true);
                 setTimeout(() => sendScreenCapture(true), 2000);
                 setTimeout(() => sendScreenCapture(true), 5000);
@@ -2256,8 +2831,9 @@
             try {
                 settlePing(false);
                 settleConfigUploadCommand(new Error('Disconnected during config upload'));
-                settleMessageExport(new Error('Disconnected during message export'), null);
+                resetMessageProtocolState(new Error('Disconnected during message export'));
                 settleMessageRestore(new Error('Disconnected during message restore'), '');
+                settleMessageMutation(new Error('Disconnected during stored-message operation'));
 
                 rebooting = false;
                 $('rebootOverlay').classList.remove('active');
@@ -2332,8 +2908,9 @@
             // Loop exited — handle disconnection
             settlePing(false);
             settleConfigUploadCommand(new Error('Serial connection lost during config upload'));
-            settleMessageExport(new Error('Serial connection lost during message export'), null);
+            resetMessageProtocolState(new Error('Serial connection lost during message export'));
             settleMessageRestore(new Error('Serial connection lost during message restore'), '');
+            settleMessageMutation(new Error('Serial connection lost during stored-message operation'));
             if (!disconnecting && port) {
                 port = null;
                 updateConnBadge(false);
@@ -2450,6 +3027,7 @@
             $('debugVerbose').value = String([0, 1, 2].includes(config.DEBUG_VERBOSE) ? config.DEBUG_VERBOSE : 1);
             $('backlightSleepTime').value = config.BACKLIGHT_SLEEP_TIME ?? 10;
             $('displaySleepTime').value = config.DISPLAY_SLEEP_TIME ?? 0;
+            $('scrollSpeed').value = String([0, 1, 2, 3].includes(config.SCROLL_SPEED) ? config.SCROLL_SPEED : 2);
             const loggers = config.LOGGERS || {};
             $('logSystem').checked = loggers.SYSTEM !== false;
             $('logMain').checked = loggers.MAIN !== false;
@@ -2490,6 +3068,7 @@
                 // Device pushed a screen update — capture immediately
                 sendScreenCapture(true);
             } else if (line.startsWith('EVT:MSG2,') || line.startsWith('EVT:MSG3,')) {
+                invalidateStoredIndicesForLiveEvent();
                 const parts = line.substring(9).split(',');
                 if (parts.length >= 5) {
                     const ric = parts[0];
@@ -2509,6 +3088,7 @@
                 }
             } else if (line.startsWith('EVT:MSG,')) {
                 // Backward compat: EVT:MSG,<ric>,<rssi>,<comment>,<text>
+                invalidateStoredIndicesForLiveEvent();
                 const parts = line.substring(8).split(',');
                 const timestamp = Math.floor(Date.now() / 1000);
                 if (parts.length >= 4) {
@@ -2556,17 +3136,8 @@
                 } catch (e) {
                     log('Failed to parse config: ' + e.message);
                 }
-            } else if (line === 'MSGS_BEGIN') {
-                messagePollActive = true;
-                if (messageExportActive) {
-                    messageExportLines = [];
-                } else {
-                    seenMessages.clear();
-                    $('messageFeed').innerHTML = '';
-                }
-            } else if (line === 'MSGS_END') {
-                messagePollActive = false;
-                if (messageExportActive) settleMessageExport(null, messageExportLines);
+            } else if (handleMessageProtocolLine(line)) {
+                return;
             } else if (line === 'FILES_BEGIN') {
                 filesPollActive = true;
                 $('fileList').textContent = '';
@@ -2576,17 +3147,6 @@
                 // File listing line: "filename size bytes"
                 const current = $('fileList').textContent;
                 $('fileList').textContent = current + line + '\n';
-            } else if (messagePollActive && !line.startsWith('OK:') && !line.startsWith('ERR:')) {
-                if (messageExportActive) {
-                    messageExportLines.push(line);
-                } else {
-                    try {
-                        const message = parseBackupMessageRow(line, 0);
-                        addMessageToFeed(message.address, message.text, message.rssi, '', message.read, message.timestamp);
-                    } catch (e) {
-                        log('Ignored invalid stored message: ' + e.message);
-                    }
-                }
             } else if (line.startsWith('VERSION:')) {
                 if (versionRequestTimer) {
                     clearTimeout(versionRequestTimer);
@@ -2626,6 +3186,10 @@
                 }
                 if (settleConfigUploadCommand(null, line)) return;
                 if (settleMessageRestore(null, line)) return;
+                if (settleMessageMutation(null, line)) {
+                    log(line);
+                    return;
+                }
                 log(line);
                 // Don't show toast for expected button/config ACKs — only log them
                 if (!line.startsWith('OK:BTN_')) {
@@ -2638,6 +3202,10 @@
                 }
                 if (settleConfigUploadCommand(new Error(line.substring(4)), line)) return;
                 if (settleMessageRestore(new Error(line.substring(4)), line)) return;
+                if (settleMessageMutation(new Error(line.substring(4)), line)) {
+                    log(line);
+                    return;
+                }
                 if (line.includes('SET_TIME')) $('timeSetStatus').textContent = line.substring(4);
                 log(line);
                 showStatus(line.substring(4), true);
@@ -2660,25 +3228,80 @@
                    cmd === 'RINGTONES_BEGIN' || cmd.startsWith('RINGTONE_SET ') || cmd === 'RINGTONES_END';
         }
 
-        function sendCommand(cmd, logCommand = true) {
+        function messageMutationWriteBlockReason(pending) {
+            if (messageMutationPending !== pending) return 'Message mutation is no longer pending';
+            if (pending.epoch !== messageViewEpoch || messageMutationCancelEpoch !== null) {
+                return 'Stale message index: the store changed before the serialized write';
+            }
+            if (pending.generationFenced && lastValidatedMessageGeneration !== pending.generation) {
+                return `Stale message index: expected generation ${pending.generation} is no longer validated`;
+            }
+            return '';
+        }
+
+        function sendCommand(cmd, logCommand = true, options = {}) {
+            if (typeof options === 'boolean') options = { allowDuringMessageMutation: options };
             const targetPort = port;
             if (!targetPort || !targetPort.writable || disconnecting || rebooting || flashInProgress) {
                 if (!disconnecting && !rebooting && !flashInProgress) showStatus('Not connected', true);
                 return Promise.resolve(false);
             }
-            if (configUploadActive && !configUploadCommandAllowed(cmd)) {
-                showStatus('Wait for the configuration upload to finish before sending other commands', true);
+
+            const writeFenceError = () => {
+                if (port !== targetPort || !targetPort.writable || disconnecting || rebooting || flashInProgress) {
+                    return 'Serial port is no longer writable';
+                }
+                if (configUploadActive && !configUploadCommandAllowed(cmd)) {
+                    return 'Wait for the configuration upload to finish before sending other commands';
+                }
+                if (messageMutationActive && !options.allowDuringMessageMutation) {
+                    return 'Wait for the stored-message operation to finish before sending other commands';
+                }
+                if (messageTransportFenced || messageStreamDrain) {
+                    return 'Wait for the late MSG_GET stream fence to clear before sending commands';
+                }
+                if (activeMessageRequest && options.messageRequest !== activeMessageRequest) {
+                    return 'Wait for the validated MSG_GET stream to finish before sending other commands';
+                }
+                if (options.messageRequest) {
+                    const request = options.messageRequest;
+                    if (activeMessageRequest !== request || request.epoch !== messageViewEpoch) {
+                        request.writeError = 'Stale MSG_GET request; the store changed before the serialized write';
+                        return request.writeError;
+                    }
+                }
+                if (options.messageMutation) {
+                    const reason = messageMutationWriteBlockReason(options.messageMutation);
+                    if (reason) {
+                        options.messageMutation.writeError = reason;
+                        return reason;
+                    }
+                }
+                return '';
+            };
+
+            const initialFenceError = writeFenceError();
+            if (initialFenceError) {
+                showStatus(initialFenceError, true);
                 return Promise.resolve(false);
             }
             writeQueue = writeQueue.then(async () => {
-                if (port !== targetPort || !targetPort.writable || disconnecting || rebooting || flashInProgress) return false;
                 let localWriter;
                 let writeTimer = null;
                 try {
+                    let fenceError = writeFenceError();
+                    if (fenceError) return false;
                     localWriter = targetPort.writable.getWriter();
                     writer = localWriter;
+                    fenceError = writeFenceError();
+                    if (fenceError) return false;
+                    const payload = new TextEncoder().encode(cmd + '\n');
+                    // This is deliberately the last check before the actual write. A
+                    // live event while another writer held the queue fences this command.
+                    fenceError = writeFenceError();
+                    if (fenceError) return false;
                     await Promise.race([
-                        localWriter.write(new TextEncoder().encode(cmd + '\n')),
+                        localWriter.write(payload),
                         new Promise((_, reject) => {
                             writeTimer = setTimeout(() => reject(new Error('serial write timed out')), 5000);
                         })
@@ -2737,36 +3360,348 @@
             return false;
         }
 
-        function settleMessageExport(error, rows) {
-            if (!messageExportActive) return;
-            clearTimeout(messageExportTimer);
-            messageExportTimer = null;
-            messageExportActive = false;
-            messagePollActive = false;
-            const resolve = messageExportResolve;
-            const reject = messageExportReject;
-            messageExportResolve = null;
-            messageExportReject = null;
-            if (error) reject(error);
-            else resolve(rows);
+        function validMessageGenerationToken(value) {
+            return typeof value === 'string' && value.length > 0 && !/\s/.test(value);
         }
 
-        function requestDeviceMessages() {
-            if (messageExportActive || messagePollActive) {
-                return Promise.reject(new Error('Wait for the current message refresh to finish'));
+        function parseMessageBoundary(line, prefix) {
+            if (!line.startsWith(prefix)) return { matched: false, valid: false, legacy: false, generation: null };
+            if (line === prefix) return { matched: true, valid: true, legacy: true, generation: null };
+            if (!line.startsWith(prefix + ' ')) return { matched: true, valid: false, legacy: false, generation: null };
+            const generation = line.substring(prefix.length + 1);
+            return {
+                matched: true,
+                valid: validMessageGenerationToken(generation),
+                legacy: false,
+                generation
+            };
+        }
+
+        function clearMessageRequestTimers(request) {
+            if (request.totalTimer) clearTimeout(request.totalTimer);
+            if (request.inactivityTimer) clearTimeout(request.inactivityTimer);
+            request.totalTimer = null;
+            request.inactivityTimer = null;
+        }
+
+        function touchMessageRequest(request) {
+            if (activeMessageRequest !== request || !request.writeCompleted) return;
+            if (request.inactivityTimer) clearTimeout(request.inactivityTimer);
+            request.inactivityTimer = setTimeout(() => {
+                failMessageRequest(request, new Error(`No MSG_GET row received within ${MSG_GET_INACTIVITY_TIMEOUT_MS} ms`), true);
+            }, MSG_GET_INACTIVITY_TIMEOUT_MS);
+        }
+
+        function armMessageRequestTimers(request) {
+            if (activeMessageRequest !== request || !request.writeCompleted) return;
+            request.totalTimer = setTimeout(() => {
+                failMessageRequest(request, new Error(`MSG_GET exceeded the total ${MSG_GET_TOTAL_TIMEOUT_MS} ms limit for 256 rows`), true);
+            }, MSG_GET_TOTAL_TIMEOUT_MS);
+            touchMessageRequest(request);
+        }
+
+        function settleActiveMessageRequest(request, error, result = null) {
+            if (activeMessageRequest !== request) return false;
+            clearMessageRequestTimers(request);
+            activeMessageRequest = null;
+            messageExportActive = false;
+            request.settled = true;
+            request.error = error || null;
+            if (!error && messageIndicesStale) {
+                messageActionLimitation = 'MSG_GET completed; refresh the stored-message view before using device actions';
             }
-            messageExportActive = true;
-            messageExportLines = [];
-            return new Promise((resolve, reject) => {
-                messageExportResolve = resolve;
-                messageExportReject = reject;
-                messageExportTimer = setTimeout(() => {
-                    settleMessageExport(new Error('No MSG_GET response received within 5 seconds'), null);
-                }, 5000);
-                Promise.resolve(sendCommand('MSG_GET')).then(sent => {
-                    if (sent === false) settleMessageExport(new Error('Could not send MSG_GET'), null);
-                }).catch(error => settleMessageExport(error, null));
+            updateMessageActionControls();
+            if (error) request.reject(error);
+            else request.resolve(result);
+            return true;
+        }
+
+        function waitForMessageDrain() {
+            if (messageTransportFenced) {
+                return Promise.reject(new Error('Late MSG_GET data is fenced; disconnect and reconnect before retrying'));
+            }
+            if (!messageStreamDrain) return Promise.resolve();
+            return new Promise((resolve, reject) => messageDrainWaiters.push({ resolve, reject }));
+        }
+
+        function finishMessageDrain(drain) {
+            if (messageStreamDrain !== drain) return;
+            if (drain.timer) clearTimeout(drain.timer);
+            messageStreamDrain = null;
+            const waiters = messageDrainWaiters;
+            messageDrainWaiters = [];
+            for (const waiter of waiters) waiter.resolve();
+            updateMessageActionControls();
+        }
+
+        function fenceMessageDrain(drain) {
+            if (messageStreamDrain !== drain) return;
+            messageTransportFenced = true;
+            drain.fenced = true;
+            if (drain.timer) clearTimeout(drain.timer);
+            drain.timer = null;
+            const waiters = messageDrainWaiters;
+            messageDrainWaiters = [];
+            const error = new Error('Late MSG_GET stream did not finish draining; disconnect and reconnect before retrying');
+            for (const waiter of waiters) waiter.reject(error);
+            invalidateStoredIndices(error.message);
+            setMessageActionStatus(error.message, 'error');
+        }
+
+        function startMessageDrain(request, lateBoundary = null) {
+            if (messageStreamDrain) return messageStreamDrain;
+            const receiving = lateBoundary ? true : request && request.state === 'receiving';
+            const drain = {
+                state: receiving ? 'receiving' : 'awaitingBegin',
+                generation: lateBoundary ? lateBoundary.generation : request ? request.generation : null,
+                legacy: lateBoundary ? lateBoundary.legacy : request ? request.legacy : false,
+                timer: null,
+                fenced: false
+            };
+            messageStreamDrain = drain;
+            drain.timer = setTimeout(() => fenceMessageDrain(drain), MSG_GET_DRAIN_TIMEOUT_MS);
+            updateMessageActionControls();
+            return drain;
+        }
+
+        function touchMessageDrain(drain) {
+            if (messageStreamDrain !== drain || drain.fenced) return;
+            if (drain.timer) clearTimeout(drain.timer);
+            drain.timer = setTimeout(() => fenceMessageDrain(drain), MSG_GET_DRAIN_TIMEOUT_MS);
+        }
+
+        function failMessageRequest(request, error, drain = true) {
+            if (activeMessageRequest !== request) return false;
+            settleActiveMessageRequest(request, error);
+            invalidateStoredIndices(`MSG_GET failed: ${error.message}; refresh Messages before using device actions`);
+            if (drain) startMessageDrain(request);
+            return true;
+        }
+
+        function completeMessageRequest(request) {
+            if (activeMessageRequest !== request) return;
+            if (request.epoch !== messageViewEpoch) {
+                failMessageRequest(request, new Error('The store changed during MSG_GET; begin/end generations or view epoch do not match'), false);
+                return;
+            }
+            settleActiveMessageRequest(request, null, {
+                rows: request.rows,
+                messages: request.messages,
+                generation: request.generation,
+                legacy: request.legacy,
+                epoch: request.epoch,
+                requestId: request.id
             });
+        }
+
+        function unrelatedMessageStreamLine(line) {
+            return line === 'PONG' || line.startsWith('OK:') || line.startsWith('CONFIG:') ||
+                line.startsWith('SCREEN') || line.startsWith('FILES_') || line.startsWith('VERSION:') ||
+                line.startsWith('NTFY_STATUS:') || line.startsWith('STATUS:');
+        }
+
+        function handleMessageDrainLine(line, begin, end) {
+            const drain = messageStreamDrain;
+            if (!drain) return false;
+            if (drain.state === 'awaitingBegin') {
+                if (begin.matched) {
+                    drain.state = 'receiving';
+                    drain.generation = begin.generation;
+                    drain.legacy = begin.legacy;
+                    touchMessageDrain(drain);
+                    return true;
+                }
+                if (end.matched || line.startsWith('ERR:')) {
+                    finishMessageDrain(drain);
+                    return true;
+                }
+                return false;
+            }
+            if (end.matched) {
+                // Any syntactically recognized END releases the fence. Its rows were
+                // ignored, so a generation mismatch cannot contaminate a later request.
+                finishMessageDrain(drain);
+                return true;
+            }
+            if (begin.matched) {
+                touchMessageDrain(drain);
+                return true;
+            }
+            if (line.startsWith('ERR:')) return true;
+            if (unrelatedMessageStreamLine(line)) return false;
+            touchMessageDrain(drain);
+            return true;
+        }
+
+        function handleMessageProtocolLine(line) {
+            const begin = parseMessageBoundary(line, 'MSGS_BEGIN');
+            const end = parseMessageBoundary(line, 'MSGS_END');
+            if (messageStreamDrain) return handleMessageDrainLine(line, begin, end);
+            const request = activeMessageRequest;
+            if (!request) {
+                if (begin.matched) {
+                    invalidateStoredIndices('Late MSG_GET response received; drain it and refresh before using device actions');
+                    startMessageDrain(null, begin.valid ? begin : { generation: null, legacy: true });
+                    log('Fencing late MSG_GET response until MSGS_END');
+                    return true;
+                }
+                if (end.matched) {
+                    log('Ignored unmatched late MSGS_END');
+                    return true;
+                }
+                return false;
+            }
+
+            if (request.state === 'awaitingBegin') {
+                if (begin.matched) {
+                    if (!begin.valid) {
+                        request.state = 'receiving';
+                        failMessageRequest(request, new Error('Malformed MSGS_BEGIN generation'), true);
+                        return true;
+                    }
+                    request.state = 'receiving';
+                    request.generation = begin.generation;
+                    request.legacy = begin.legacy;
+                    touchMessageRequest(request);
+                    return true;
+                }
+                if (end.matched) {
+                    failMessageRequest(request, new Error('MSGS_END arrived before MSGS_BEGIN'), false);
+                    return true;
+                }
+                if (line.startsWith('ERR:')) {
+                    failMessageRequest(request, new Error(line.substring(4)), false);
+                    return true;
+                }
+                return false;
+            }
+
+            if (begin.matched) {
+                failMessageRequest(request, new Error('Nested MSGS_BEGIN inside a stored-message stream'), true);
+                return true;
+            }
+            if (end.matched) {
+                if (!end.valid) {
+                    failMessageRequest(request, new Error('Malformed MSGS_END generation'), false);
+                    return true;
+                }
+                const matching = request.legacy
+                    ? end.legacy
+                    : !end.legacy && end.generation === request.generation;
+                if (!matching) {
+                    failMessageRequest(request, new Error('MSGS_BEGIN/MSGS_END generation mismatch'), false);
+                    return true;
+                }
+                completeMessageRequest(request);
+                return true;
+            }
+            if (line.startsWith('ERR:')) {
+                failMessageRequest(request, new Error(`Device stream error: ${line.substring(4)}`), true);
+                return true;
+            }
+            if (unrelatedMessageStreamLine(line)) return false;
+            if (request.messages.length >= STORED_MESSAGE_LIMIT) {
+                failMessageRequest(request, new Error(`MSG_GET returned more than ${STORED_MESSAGE_LIMIT} rows`), true);
+                return true;
+            }
+            try {
+                const index = request.messages.length;
+                const message = parseBackupMessageRow(line, index);
+                request.rows.push(line);
+                request.messages.push(message);
+                touchMessageRequest(request);
+            } catch (error) {
+                failMessageRequest(request, new Error(`Invalid stored row ${request.messages.length + 1}: ${error.message}`), true);
+            }
+            return true;
+        }
+
+        function messageRequestBusyError(message) {
+            const error = new Error(message);
+            error.code = 'MSG_REQUEST_BUSY';
+            return error;
+        }
+
+        async function requestDeviceMessages(allowDuringMessageMutation = false) {
+            if (activeMessageRequest || messageExportActive) {
+                throw messageRequestBusyError('Wait for the current validated MSG_GET request to finish');
+            }
+            if (messageMutationActive && !allowDuringMessageMutation) {
+                throw messageRequestBusyError('Wait for the current stored-message operation to finish');
+            }
+            await waitForMessageDrain();
+            if (activeMessageRequest || messageExportActive) {
+                throw messageRequestBusyError('Another validated MSG_GET request started while waiting for the late-stream fence');
+            }
+            if (messageMutationActive && !allowDuringMessageMutation) {
+                throw messageRequestBusyError('Wait for the current stored-message operation to finish');
+            }
+            if (!port || disconnecting || rebooting || flashInProgress) {
+                throw new Error('Connect the device before requesting stored messages');
+            }
+
+            const request = {
+                id: ++messageRequestCounter,
+                state: 'awaitingBegin',
+                rows: [],
+                messages: [],
+                generation: null,
+                legacy: false,
+                epoch: messageViewEpoch,
+                writeCompleted: false,
+                writeError: '',
+                settled: false,
+                error: null,
+                totalTimer: null,
+                inactivityTimer: null,
+                resolve: null,
+                reject: null,
+                promise: null
+            };
+            request.promise = new Promise((resolve, reject) => {
+                request.resolve = resolve;
+                request.reject = reject;
+            });
+            request.promise.catch(() => {}); // A write-side failure can settle before await below.
+            activeMessageRequest = request;
+            messageExportActive = true;
+            messageIndicesStale = true;
+            messageActionLimitation = 'Validated MSG_GET is in progress; device actions are disabled';
+            updateMessageActionControls();
+            try {
+                const sent = await sendCommand('MSG_GET', true, {
+                    allowDuringMessageMutation: allowDuringMessageMutation,
+                    messageRequest: request
+                });
+                if (request.settled) return request.promise;
+                if (!sent) throw new Error(request.writeError || 'Could not send MSG_GET');
+                request.writeCompleted = true;
+                armMessageRequestTimers(request);
+                return request.promise;
+            } catch (error) {
+                if (activeMessageRequest === request) failMessageRequest(request, error, true);
+                throw error;
+            }
+        }
+
+        function resetMessageProtocolState(error) {
+            const request = activeMessageRequest;
+            if (request) settleActiveMessageRequest(request, error);
+            activeMessageRequest = null;
+            messageExportActive = false;
+            if (messageStreamDrain && messageStreamDrain.timer) clearTimeout(messageStreamDrain.timer);
+            messageStreamDrain = null;
+            const waiters = messageDrainWaiters;
+            messageDrainWaiters = [];
+            for (const waiter of waiters) waiter.reject(error);
+            messageTransportFenced = false;
+            lastValidatedMessageGeneration = null;
+            lastValidatedMessageRows = [];
+            messageViewEpoch += 1;
+            messageIndicesStale = true;
+            messageActionLimitation = 'Disconnected; reconnect and refresh Messages before using device actions';
+            if (messageMutationActive) messageMutationCancelEpoch = messageViewEpoch;
+            updateMessageActionControls();
         }
 
         function configUploadStage(command) {
@@ -2833,8 +3768,8 @@
         }
 
         function sendMessageRestoreCommand(command, expected) {
-            if (messageRestorePending) {
-                return Promise.reject(new Error('Another message restore command is already pending'));
+            if (messageRestorePending || messageMutationActive || messageMutationPending) {
+                return Promise.reject(new Error('Another message operation is already pending'));
             }
             return new Promise((resolve, reject) => {
                 messageRestorePending = { expected, resolve, reject, timer: null };
@@ -3082,12 +4017,23 @@
             $('factoryFileStatus').textContent = '';
         }
 
+        function updateFlashOperationControls() {
+            const blocked = flashInProgress || !!serialOperationBlockReason();
+            $('btnOpenUpdate').disabled = blocked;
+            $('btnEraseFlash').disabled = blocked;
+            setInstallReady();
+            updateFactoryAvailability();
+        }
+
         function setInstallReady() {
-            const ready = !flashInProgress && !!currentManifest && !!currentRelease;
+            const serialBlock = serialOperationBlockReason();
+            const ready = !flashInProgress && !serialBlock && !!currentManifest && !!currentRelease;
             $('btnFlashRelease').disabled = !ready;
             const status = $('installStatus');
             if (flashInProgress) {
                 status.textContent = 'Flash operation in progress…';
+            } else if (serialBlock) {
+                status.textContent = `Firmware flashing is blocked: ${serialBlock}`;
             } else if (!currentRelease) {
                 status.textContent = 'Select a release first.';
             } else if (!currentManifest) {
@@ -3100,8 +4046,10 @@
 
         function updateFactoryAvailability() {
             const button = $('btnFactoryFlash');
-            if (flashInProgress) {
+            const serialBlock = serialOperationBlockReason();
+            if (flashInProgress || serialBlock) {
                 button.disabled = true;
+                if (serialBlock && !flashInProgress) $('factoryFileStatus').textContent = `Firmware flashing is blocked: ${serialBlock}`;
                 return;
             }
             if (!currentManifest || !currentRelease) {
@@ -3294,6 +4242,12 @@
         }
 
         function beginFlashOperation() {
+            const serialBlock = serialOperationBlockReason();
+            if (serialBlock) {
+                showStatus(`Firmware flashing is blocked: ${serialBlock}`, true);
+                updateFlashOperationControls();
+                return false;
+            }
             flashInProgress = true;
             manifestRequest++;
             updateMode = true;
@@ -3311,6 +4265,7 @@
             setInstallReady();
             updateFactoryAvailability();
             updateConnBadge(!!port);
+            return true;
         }
 
         function endFlashOperation() {
@@ -3344,6 +4299,8 @@
         }
 
         async function runWithLoader(task) {
+            const serialBlock = serialOperationBlockReason();
+            if (serialBlock) throw new Error(`Firmware flashing is blocked: ${serialBlock}`);
             let transport = null;
             let flashPort = null;
             let taskError = null;
@@ -3402,6 +4359,11 @@
 
         async function flashSelectedRelease() {
             if (flashInProgress) return;
+            const serialBlock = serialOperationBlockReason();
+            if (serialBlock) {
+                showStatus(`Firmware flashing is blocked: ${serialBlock}`, true);
+                return;
+            }
             if (!currentManifest || !currentRelease) {
                 setInstallReady();
                 showStatus($('installStatus').textContent, true);
@@ -3415,7 +4377,7 @@
             const release = currentRelease;
             const firmwareFile = localFirmwareFile;
             if (!confirm(`Install ${release.tag_name}? Only the app partition will be written; SPIFFS will be preserved.`)) return;
-            beginFlashOperation();
+            if (!beginFlashOperation()) return;
             try {
                 validateManifest(manifest, release);
                 updateLog(`Preparing ${release.tag_name}…`);
@@ -3449,6 +4411,11 @@
 
         async function flashFactoryRelease() {
             if (flashInProgress || !currentManifest || !currentRelease) return;
+            const serialBlock = serialOperationBlockReason();
+            if (serialBlock) {
+                showStatus(`Firmware flashing is blocked: ${serialBlock}`, true);
+                return;
+            }
             if (disconnecting) {
                 showStatus('Wait for the current serial disconnect to finish', true);
                 return;
@@ -3464,7 +4431,7 @@
             }
             const answer = prompt(`Factory flash ${release.tag_name} will ERASE THE ENTIRE 4MB FLASH and replace SPIFFS with defaults. Type FACTORY to continue.`);
             if (answer !== 'FACTORY') return;
-            beginFlashOperation();
+            if (!beginFlashOperation()) return;
             try {
                 const images = await loadFactoryImages(manifest, release, files);
                 await runWithLoader(async (loader, nativeUsbJtag) => {
@@ -3498,13 +4465,18 @@
 
         async function eraseEntireFlash() {
             if (flashInProgress) return;
+            const serialBlock = serialOperationBlockReason();
+            if (serialBlock) {
+                showStatus(`Firmware flashing is blocked: ${serialBlock}`, true);
+                return;
+            }
             if (disconnecting) {
                 showStatus('Wait for the current serial disconnect to finish', true);
                 return;
             }
             const answer = prompt('This will ERASE THE ENTIRE 4MB FLASH, including firmware, NVS, otadata, and SPIFFS. Type ERASE to continue.');
             if (answer !== 'ERASE') return;
-            beginFlashOperation();
+            if (!beginFlashOperation()) return;
             try {
                 await runWithLoader(async loader => {
                     updateLog('Erasing the entire 4MB flash…');
@@ -3526,6 +4498,11 @@
 
         function openUpdatePanel() {
             if (flashInProgress) return;
+            const serialBlock = serialOperationBlockReason();
+            if (serialBlock) {
+                showStatus(`Firmware flashing is blocked: ${serialBlock}`, true);
+                return;
+            }
             updateMode = true;
             $('configPanel').classList.remove('hidden');
             const button = document.querySelector('.tab-btn[data-tab="update"]');
@@ -3569,6 +4546,21 @@
             const byteLength = new TextEncoder().encode(command).length;
             if (byteLength > SERIAL_CMD_MAX_BYTES) {
                 showStatus(`Command is ${byteLength} bytes; maximum is ${SERIAL_CMD_MAX_BYTES}`, true);
+                return;
+            }
+            if (command === 'MSG_GET') {
+                if (await refreshStoredMessagesFromDevice()) input.value = '';
+                return;
+            }
+            let messageMutation = null;
+            try {
+                messageMutation = parseCustomMessageMutation(command);
+            } catch (error) {
+                showStatus(error.message, true);
+                return;
+            }
+            if (messageMutation) {
+                if (await runCustomMessageMutation(command, messageMutation)) input.value = '';
                 return;
             }
             const sent = await sendCommand(command);
@@ -3631,7 +4623,8 @@
                 showStatus('A configuration upload is already in progress', true);
                 return false;
             }
-            if (messageExportActive || messageRestorePending || configExportResolve || pongResolve || configUploadPending) {
+            if (messageExportActive || activeMessageRequest || messageStreamDrain || messageRestorePending ||
+                messageMutationActive || messageMutationPending || configExportResolve || pongResolve || configUploadPending) {
                 showStatus('Wait for the current serial, backup, restore, or message operation to finish', true);
                 return false;
             }
@@ -3642,6 +4635,7 @@
             const text = $('configProgressText');
             progress.style.display = 'block';
             configUploadActive = true;
+            updateMessageActionControls();
 
             let addrs;
             let wifiNets;
@@ -3654,7 +4648,6 @@
             try {
                 text.textContent = 'Synchronizing the serial console...';
                 await send('PING', 'PONG', 10000);
-                messagePollActive = false;
                 filesPollActive = false;
                 screenCaptureActive = false;
                 screenHexLines = [];
@@ -3691,6 +4684,10 @@
                 if (!Number.isInteger(displaySleepTime) || displaySleepTime < 0 || displaySleepTime > 300 ||
                     (displaySleepTime !== 0 && displaySleepTime < 10)) {
                     throw new Error('LCD sleep must be 0 (never) or between 10 and 300 seconds');
+                }
+                const scrollSpeed = Number($('scrollSpeed').value);
+                if (!Number.isInteger(scrollSpeed) || scrollSpeed < 0 || scrollSpeed > 3) {
+                    throw new Error('Scrolling speed must be Slow, Normal, Fast, or Fastest');
                 }
                 const invalidRics = validateRicRange();
                 const ntfyUrl = $('ntfyUrl').value.trim();
@@ -3729,6 +4726,7 @@
                     DEBUG_VERBOSE: parseInt($('debugVerbose').value, 10),
                     BACKLIGHT_SLEEP_TIME: backlightSleepTime,
                     DISPLAY_SLEEP_TIME: displaySleepTime,
+                    SCROLL_SPEED: scrollSpeed,
                     LOGGERS: {
                         SYSTEM: $('logSystem').checked,
                         MAIN: $('logMain').checked,
@@ -3838,7 +4836,7 @@
             } finally {
                 configUploadVerificationActive = false;
                 configUploadActive = false;
-                btn.disabled = false;
+                updateMessageActionControls();
             }
         }
 
@@ -3971,8 +4969,8 @@
             if (config.WIFI_NETWORKS !== undefined && !Array.isArray(config.WIFI_NETWORKS)) {
                 throw new Error('Invalid full backup: WIFI_NETWORKS must be an array');
             }
-            if (!Array.isArray(backup.messages) || backup.messages.length > 64) {
-                throw new Error('Invalid full backup: messages must be an array containing at most 64 entries');
+            if (!Array.isArray(backup.messages) || backup.messages.length > STORED_MESSAGE_LIMIT) {
+                throw new Error(`Invalid full backup: messages must be an array containing at most ${STORED_MESSAGE_LIMIT} entries`);
             }
             return {
                 config: { ...config, PAGER_NAME: config.PAGER_NAME || backup.pager_name },
@@ -4018,6 +5016,10 @@
             }
             if (configExportResolve) {
                 showStatus('A configuration export is already in progress', true);
+                return;
+            }
+            if (messageMutationActive || messageMutationPending || configUploadActive || fullBackupInProgress) {
+                showStatus('Wait for the current configuration or stored-message operation to finish', true);
                 return;
             }
             $('configBackupStatus').textContent = 'Reading fresh configuration from the pager…';
@@ -4078,20 +5080,21 @@
                 showStatus('Connect the device before saving a full backup', true);
                 return;
             }
-            if (fullBackupInProgress || configExportResolve || messageExportActive) {
-                showStatus('Another backup operation is already in progress', true);
+            if (fullBackupInProgress || configExportResolve || messageExportActive || activeMessageRequest || messageStreamDrain ||
+                messageMutationActive || messageMutationPending || configUploadActive || configUploadPending) {
+                showStatus('Wait for the current backup, configuration, or stored-message operation to finish', true);
                 return;
             }
             fullBackupInProgress = true;
-            for (const id of ['btnSaveFullBackup', 'btnSaveConfig', 'btnRestoreConfig', 'btnGetMessages', 'btnPollMessages', 'btnClearMessages']) $(id).disabled = true;
+            updateMessageActionControls();
             try {
                 $('configBackupStatus').textContent = 'Reading fresh configuration from the pager…';
                 const config = await requestFullBackupConfig(30000);
                 config.PAGER_NAME = String(config.PAGER_NAME || config.CALLSIGN || 'Waffle').trim() || 'Waffle';
                 config.CALLSIGN = String(config.CALLSIGN || 'pager').trim() || 'pager';
                 $('configBackupStatus').textContent = 'Reading all stored messages from the pager…';
-                const rows = await requestDeviceMessages();
-                const messages = rows.map((row, index) => parseBackupMessageRow(row, index));
+                const messageResult = await requestDeviceMessages();
+                const messages = messageResult.messages;
                 const backup = {
                     format: 'waffle-full-backup',
                     version: 1,
@@ -4111,13 +5114,17 @@
                 showStatus(`Full backup failed: ${e.message}`, true);
             } finally {
                 fullBackupInProgress = false;
-                for (const id of ['btnSaveFullBackup', 'btnSaveConfig', 'btnRestoreConfig', 'btnGetMessages', 'btnPollMessages', 'btnClearMessages']) $(id).disabled = false;
+                updateMessageActionControls();
             }
         }
 
         async function restoreConfigFromFile() {
             if (flashInProgress || !port) {
                 showStatus('Connect the device before restoring its configuration', true);
+                return;
+            }
+            if (messageMutationActive || messageMutationPending || configUploadActive || fullBackupInProgress) {
+                showStatus('Wait for the current configuration, backup, or stored-message operation to finish', true);
                 return;
             }
             const file = $('configRestoreFile').files[0];
@@ -4162,8 +5169,9 @@
                 showStatus('Connect the device before restoring a full backup', true);
                 return;
             }
-            if (fullBackupInProgress) {
-                showStatus('Another backup operation is already in progress', true);
+            if (fullBackupInProgress || configExportResolve || messageExportActive || activeMessageRequest || messageStreamDrain ||
+                messageMutationActive || messageMutationPending || configUploadActive || configUploadPending) {
+                showStatus('Wait for the current backup, configuration, or stored-message operation to finish', true);
                 return;
             }
             let validated;
@@ -4176,7 +5184,7 @@
             }
             if (!confirm(`Restore ${filename} to this pager? This overwrites its complete configuration and all stored messages.`)) return;
             fullBackupInProgress = true;
-            for (const id of ['btnSaveFullBackup', 'btnSaveConfig', 'btnRestoreConfig', 'btnGetMessages', 'btnPollMessages', 'btnClearMessages']) $(id).disabled = true;
+            updateMessageActionControls();
             try {
                 applyConfigToForm(validated.config);
                 $('configBackupStatus').textContent = 'Restoring configuration through the validated device upload…';
@@ -4190,7 +5198,8 @@
                 showStatus(`Full restore failed: ${e.message}`, true);
             } finally {
                 fullBackupInProgress = false;
-                for (const id of ['btnSaveFullBackup', 'btnSaveConfig', 'btnRestoreConfig', 'btnGetMessages', 'btnPollMessages', 'btnClearMessages']) $(id).disabled = false;
+                messageIndicesStale = true;
+                updateMessageActionControls();
             }
         }
 
@@ -4246,14 +5255,12 @@
         $('btnSaveFullBackup').addEventListener('click', saveFullBackup);
         $('btnRestoreConfig').addEventListener('click', restoreConfigFromFile);
 
-        $('btnGetMessages').addEventListener('click', () => sendCommand('MSG_GET'));
+        $('btnGetMessages').addEventListener('click', () => refreshStoredMessagesFromDevice());
         $('btnSpiffsLs').addEventListener('click', () => {
             $('fileList').textContent = 'Loading...';
             sendCommand('SPIFFS_LS');
         });
-        $('btnClearMessages').addEventListener('click', () => {
-            if (confirm('Clear all stored messages on device?')) sendCommand('MSG_CLEAR');
-        });
+        $('btnClearMessages').addEventListener('click', () => mutateStoredMessages([], 'clear'));
         $('btnReboot').addEventListener('click', async () => {
             if (!confirm('Reboot device?\n\nThe USB connection will drop. You will need to click Connect to reconnect after the device restarts.')) return;
 
@@ -4311,8 +5318,39 @@
         $('vBtnDown').addEventListener('click', () => sendCommand('BTN_DOWN'));
 
         // Message feed
-        $('btnPollMessages').addEventListener('click', () => sendCommand('MSG_GET'));
-        $('btnClearFeed').addEventListener('click', clearFeed);
+        $('btnPollMessages').addEventListener('click', () => refreshStoredMessagesFromDevice());
+        $('btnClearFeed').addEventListener('click', () => clearFeed(true));
+        $('messageFeed').addEventListener('change', event => {
+            if (event.target.classList.contains('msg-select')) updateMessageActionControls();
+        });
+        $('messageFeed').addEventListener('click', event => {
+            const button = event.target.closest('button[data-message-index]');
+            if (!button || !$('messageFeed').contains(button)) return;
+            const index = Number(button.dataset.messageIndex);
+            const entry = button.closest('.msg-entry');
+            if (!Number.isInteger(index) || index < 0 || !entry || entry.dataset.storedIndex !== String(index)) {
+                setMessageActionStatus('This feed entry has no valid stored-message index.', 'error');
+                return;
+            }
+            if (button.classList.contains('msg-read-toggle')) {
+                const operation = button.dataset.readState === '1' ? 'read' : 'unread';
+                mutateStoredMessages([index], operation);
+            } else if (button.classList.contains('msg-delete')) {
+                mutateStoredMessages([index], 'delete');
+            }
+        });
+        $('btnSelectAllMessages').addEventListener('click', () => {
+            if (messageMutationActive || messageActionsBlockReason()) return;
+            for (const checkbox of document.querySelectorAll('#messageFeed .msg-select')) checkbox.checked = true;
+            updateMessageActionControls();
+        });
+        $('btnClearMessageSelection').addEventListener('click', () => {
+            for (const checkbox of document.querySelectorAll('#messageFeed .msg-select')) checkbox.checked = false;
+            updateMessageActionControls();
+        });
+        $('btnBulkMarkRead').addEventListener('click', () => mutateStoredMessages(selectedStoredMessageIndices(), 'read'));
+        $('btnBulkMarkUnread').addEventListener('click', () => mutateStoredMessages(selectedStoredMessageIndices(), 'unread'));
+        $('btnBulkDeleteMessages').addEventListener('click', () => mutateStoredMessages(selectedStoredMessageIndices(), 'delete'));
 
         // Check Web Serial support
         if (!('serial' in navigator)) {
@@ -4326,6 +5364,7 @@
         buildNotificationEditor();
         buildWiFiTable();
         clearScreen();
+        updateMessageActionControls();
         initScreenCaptureLogPreference();
         restoreLog();
         $('btnClearLog').addEventListener('click', clearLog);

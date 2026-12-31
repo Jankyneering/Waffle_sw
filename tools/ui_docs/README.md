@@ -64,16 +64,19 @@ and raw framebuffers. It removes this directory after success. Pass
 
 The tests check current source hashes, framebuffer/PNG dimensions and hashes,
 menu/state coverage, captured menu counts/indices/labels against the firmware
-arrays, PNG structure, the u8g2 vertical-LSB bit order, generated file
-consistency, and compiler overrides.
+arrays, selected-row scrollbar geometry, short-list scrollbar omission, Last
+Message ticker wrapping and metadata, scrolling-speed settings coverage, PNG
+structure, the u8g2 vertical-LSB bit order, generated file consistency, and
+compiler overrides.
 
 ## Coverage and limitations
 
-Captures include splash, blank, and idle variants, including a scrolled identity
-ticker. They also include every root, settings, and message-options selection.
-Other captures cover the Network screen and its scrolled repeater name, empty and
-scrolled message/RIC lists, message detail and manual scrolling, confirmations,
-popup-driven mark-read choices, RICs, and About paths.
+Captures include splash, blank, and idle variants, including scrolled identity
+and Last Message tickers, ticker wrapping, and Last Message metadata. They also
+include every root, settings, and message-options selection, plus all four
+scrolling-speed labels. Other captures cover the Network screen and its scrolled
+repeater name, empty and scrolled message/RIC lists, message detail and manual
+scrolling, confirmations, popup-driven mark-read choices, RICs, and About paths.
 
 `SET_CALLSIGN` is documented as unreachable because no current public handler
 enters it. Its source says callsign editing is web-UI-only.

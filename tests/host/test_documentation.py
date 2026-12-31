@@ -145,6 +145,7 @@ class DocumentationTests(unittest.TestCase):
             "/spiffs/messages.csv",
             "/spiffs/messages.restore",
             "/spiffs/messages.backup",
+            "/spiffs/messages.temp",
             "/spiffs/dapnet_last.txt",
             "/spiffs/ntfy_last.txt",
         }

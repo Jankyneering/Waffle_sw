@@ -20,7 +20,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools/ui_docs -p 'test
 
 ## Coverage and limitations
 
-Captured **63 screens** in states: `ABOUT`, `BLANK`, `CONFIRM_DELETE`, `CONFIRM_ERASE`, `CONFIRM_FACTORY`, `IDLE`, `MARK_READ`, `MENU`, `MESSAGES`, `MESSAGE_DETAIL`, `MESSAGE_OPTIONS`, `NETWORK`, `POPUP_MESSAGE`, `SETTINGS`, `SET_RICS`, `SPLASH`.
+Captured **72 screens** in states: `ABOUT`, `BLANK`, `CONFIRM_DELETE`, `CONFIRM_ERASE`, `CONFIRM_FACTORY`, `IDLE`, `MARK_READ`, `MENU`, `MESSAGES`, `MESSAGE_DETAIL`, `MESSAGE_OPTIONS`, `NETWORK`, `POPUP_MESSAGE`, `SETTINGS`, `SET_RICS`, `SPLASH`.
 
 - `SET_CALLSIGN` is not captured: its draw/handler functions exist, but no current public handler transition reaches it; the source marks callsign editing as web-UI-only.
 - The PNG is the logical `U8G2_R0` framebuffer. Hardware flip mode, contrast, SPI/GPIO and panel timing are stubbed, so these are not electrical or physical panel simulations.
@@ -34,6 +34,9 @@ Captured **63 screens** in states: `ABOUT`, `BLANK`, `CONFIRM_DELETE`, `CONFIRM_
 | `blank` | `BLANK` | Display > Blank | [blank.png](blank.png) |
 | `idle_empty` | `IDLE` | Idle > No messages | [idle_empty.png](idle_empty.png) |
 | `idle_example` | `IDLE` | Idle > Example unread message | [idle_example.png](idle_example.png) |
+| `idle_last_message_scrolled` | `IDLE` | Idle > Scrolled Last Message ticker | [idle_last_message_scrolled.png](idle_last_message_scrolled.png) |
+| `idle_last_message_wrapped` | `IDLE` | Idle > Wrapped Last Message ticker | [idle_last_message_wrapped.png](idle_last_message_wrapped.png) |
+| `idle_last_message_metadata` | `IDLE` | Idle > Last Message metadata end | [idle_last_message_metadata.png](idle_last_message_metadata.png) |
 | `idle_status_scrolled` | `IDLE` | Idle > Scrolled identity ticker | [idle_status_scrolled.png](idle_status_scrolled.png) |
 | `root_00_messages` | `MENU` | Idle > Menu > Messages | [root_00_messages.png](root_00_messages.png) |
 | `root_01_settings` | `MENU` | Idle > Menu > Settings | [root_01_settings.png](root_01_settings.png) |
@@ -69,19 +72,25 @@ Captured **63 screens** in states: `ABOUT`, `BLANK`, `CONFIRM_DELETE`, `CONFIRM_
 | `settings_03_debug_log` | `SETTINGS` | Idle > Menu > Settings > Debug log | [settings_03_debug_log.png](settings_03_debug_log.png) |
 | `settings_04_backlight` | `SETTINGS` | Idle > Menu > Settings > Backlight | [settings_04_backlight.png](settings_04_backlight.png) |
 | `settings_05_lcd_sleep` | `SETTINGS` | Idle > Menu > Settings > LCD sleep | [settings_05_lcd_sleep.png](settings_05_lcd_sleep.png) |
-| `settings_06_erase_messages` | `SETTINGS` | Idle > Menu > Settings > Erase messages | [settings_06_erase_messages.png](settings_06_erase_messages.png) |
-| `settings_07_factory_reset` | `SETTINGS` | Idle > Menu > Settings > Factory reset | [settings_07_factory_reset.png](settings_07_factory_reset.png) |
-| `settings_08_about` | `SETTINGS` | Idle > Menu > Settings > About | [settings_08_about.png](settings_08_about.png) |
-| `settings_09_back` | `SETTINGS` | Idle > Menu > Settings > Back | [settings_09_back.png](settings_09_back.png) |
+| `settings_06_scroll_speed` | `SETTINGS` | Idle > Menu > Settings > Scroll speed | [settings_06_scroll_speed.png](settings_06_scroll_speed.png) |
+| `settings_07_erase_messages` | `SETTINGS` | Idle > Menu > Settings > Erase messages | [settings_07_erase_messages.png](settings_07_erase_messages.png) |
+| `settings_08_factory_reset` | `SETTINGS` | Idle > Menu > Settings > Factory reset | [settings_08_factory_reset.png](settings_08_factory_reset.png) |
+| `settings_09_about` | `SETTINGS` | Idle > Menu > Settings > About | [settings_09_about.png](settings_09_about.png) |
+| `settings_10_back` | `SETTINGS` | Idle > Menu > Settings > Back | [settings_10_back.png](settings_10_back.png) |
 | `settings_01_wifi_changed` | `SETTINGS` | Idle > Menu > Settings > WiFi > Changed | [settings_01_wifi_changed.png](settings_01_wifi_changed.png) |
 | `settings_02_message_order_changed` | `SETTINGS` | Idle > Menu > Settings > Message order > Changed | [settings_02_message_order_changed.png](settings_02_message_order_changed.png) |
 | `settings_03_debug_log_changed` | `SETTINGS` | Idle > Menu > Settings > Debug log > Changed | [settings_03_debug_log_changed.png](settings_03_debug_log_changed.png) |
 | `settings_04_backlight_changed` | `SETTINGS` | Idle > Menu > Settings > Backlight > Changed | [settings_04_backlight_changed.png](settings_04_backlight_changed.png) |
 | `settings_05_lcd_sleep_changed` | `SETTINGS` | Idle > Menu > Settings > LCD sleep > Changed | [settings_05_lcd_sleep_changed.png](settings_05_lcd_sleep_changed.png) |
+| `settings_06_scroll_speed_changed` | `SETTINGS` | Idle > Menu > Settings > Scroll speed > Changed | [settings_06_scroll_speed_changed.png](settings_06_scroll_speed_changed.png) |
 | `settings_mode_auto` | `SETTINGS` | Idle > Menu > Settings > WiFi > Auto | [settings_mode_auto.png](settings_mode_auto.png) |
 | `settings_mode_wifi_rf` | `SETTINGS` | Idle > Menu > Settings > WiFi > WiFi+RF | [settings_mode_wifi_rf.png](settings_mode_wifi_rf.png) |
 | `settings_mode_wifi_only` | `SETTINGS` | Idle > Menu > Settings > WiFi > WiFi only | [settings_mode_wifi_only.png](settings_mode_wifi_only.png) |
 | `settings_mode_rf_only` | `SETTINGS` | Idle > Menu > Settings > WiFi > RF only | [settings_mode_rf_only.png](settings_mode_rf_only.png) |
+| `settings_scroll_fastest` | `SETTINGS` | Idle > Menu > Settings > Scroll speed > Fastest | [settings_scroll_fastest.png](settings_scroll_fastest.png) |
+| `settings_scroll_slow` | `SETTINGS` | Idle > Menu > Settings > Scroll speed > Slow | [settings_scroll_slow.png](settings_scroll_slow.png) |
+| `settings_scroll_normal` | `SETTINGS` | Idle > Menu > Settings > Scroll speed > Normal | [settings_scroll_normal.png](settings_scroll_normal.png) |
+| `settings_scroll_fast` | `SETTINGS` | Idle > Menu > Settings > Scroll speed > Fast | [settings_scroll_fast.png](settings_scroll_fast.png) |
 | `confirm_erase_no` | `CONFIRM_ERASE` | Idle > Menu > Settings > Erase messages > No | [confirm_erase_no.png](confirm_erase_no.png) |
 | `confirm_erase_yes` | `CONFIRM_ERASE` | Idle > Menu > Settings > Erase messages > Yes | [confirm_erase_yes.png](confirm_erase_yes.png) |
 | `confirm_factory_no` | `CONFIRM_FACTORY` | Idle > Menu > Settings > Factory reset > No | [confirm_factory_no.png](confirm_factory_no.png) |

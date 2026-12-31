@@ -104,12 +104,14 @@ typedef struct {
     uint8_t vibration;
     NotificationMelody melody;
     uint32_t sequence;
+    uint32_t storeGeneration;
 } MessageNotification;
 
 static SemaphoreHandle_t notificationMutex = NULL;
 static MessageNotification notificationSlots[MESSAGE_NOTIFICATION_SLOTS];
 static bool notificationSlotUsed[MESSAGE_NOTIFICATION_SLOTS];
 static uint32_t notificationSequence = 0;
+static uint32_t messageStoreGeneration = 0;
 static MessageNotification activeNotification;
 static int activePopupPriority = -1;
 static SemaphoreHandle_t messageStoreMutex = NULL;
@@ -173,6 +175,7 @@ bool MSG_NEWEST_FIRST = true;
 int DEBUG_VERBOSE = RADIO_VERBOSE_RIC;
 int BACKLIGHT_SLEEP_TIME = DEFAULT_BACKLIGHT_SLEEP_TIME;
 int DISPLAY_SLEEP_TIME = DEFAULT_DISPLAY_SLEEP_TIME;
+int SCROLL_SPEED = UI_SCROLL_SPEED_DEFAULT;
 double FREQUENCY_MHZ = FREQUENCY;
 double OFFSET_MHZ = OFFSET;
 RicEntry rics[MAX_RICS];
@@ -367,6 +370,7 @@ static LoggerState loggerStates[LOGGER_COUNT] = {
 static bool systemLoggerEnabled = true;
 
 static bool submitMessageNotification(const MessageNotification *notification) {
+    MessageStoreLock storeLock;
     if (notificationMutex == NULL ||
         xSemaphoreTake(notificationMutex, portMAX_DELAY) != pdTRUE) {
         return false;
@@ -392,6 +396,7 @@ static bool submitMessageNotification(const MessageNotification *notification) {
     if (freeIndex >= 0) {
         MessageNotification stored = *notification;
         stored.sequence = ++notificationSequence;
+        stored.storeGeneration = messageStoreGeneration;
         notificationSlots[freeIndex] = stored;
         notificationSlotUsed[freeIndex] = true;
     }
@@ -401,6 +406,7 @@ static bool submitMessageNotification(const MessageNotification *notification) {
 
 static bool takeMessageNotification(MessageNotification *notification, int activePriority,
                                     const MessageNotification *preempted) {
+    MessageStoreLock storeLock;
     if (notificationMutex == NULL ||
         xSemaphoreTake(notificationMutex, portMAX_DELAY) != pdTRUE) {
         return false;
@@ -408,6 +414,10 @@ static bool takeMessageNotification(MessageNotification *notification, int activ
     int selected = -1;
     for (int i = 0; i < MESSAGE_NOTIFICATION_SLOTS; i++) {
         if (!notificationSlotUsed[i]) continue;
+        if (notificationSlots[i].storeGeneration != messageStoreGeneration) {
+            notificationSlotUsed[i] = false;
+            continue;
+        }
         if (activePriority >= 0 && notificationSlots[i].priority <= activePriority) continue;
         if (selected < 0) {
             selected = i;
@@ -649,6 +659,8 @@ static void readCustomRingtones();
 static bool saveCustomRingtones(const CustomRingtone *ringtones);
 static int loadMessageSummaries(int *listedCount = nullptr);
 static void loadRicSummaries();
+static bool recoverMessageRewrite();
+static bool clearStoredMessages();
 
 static void logRicRangeWarning(int index, int address) {
     if (address != -1 && (address < 0 || address > POCSAG_MAX_RIC)) {
@@ -658,13 +670,26 @@ static void logRicRangeWarning(int index, int address) {
     }
 }
 
-// Static buffer for message file read/write operations (40KB in BSS, not stack).
-// Task stacks are heap-allocated on ESP32-S3 — a 40KB stack array overflows
-// the stack and corrupts adjacent heap metadata (TLSF assert on next malloc).
-#define MSG_LINES_MAX 64
+// Message edits stream through a temporary file instead of holding the whole
+// store in RAM. UI and serial indices refer to valid stored messages, not
+// invalid physical CSV rows.
 #define MSG_LINE_LEN STORED_MESSAGE_ROW_MAX
-static char msgLines[MSG_LINES_MAX][MSG_LINE_LEN];
+#define MSG_FILE "/spiffs/messages.csv"
+#define MSG_RESTORE_FILE "/spiffs/messages.restore"
+#define MSG_BACKUP_FILE "/spiffs/messages.backup"
+#define MSG_TEMP_FILE "/spiffs/messages.temp"
+static const StoredMessageFilePaths messageFilePaths = {
+    MSG_FILE, MSG_TEMP_FILE, MSG_BACKUP_FILE
+};
+static volatile bool messageStoreReady = false;
+static bool msgRestoreActive = false;
+static int msgRestoreCount = 0;
+static char msgRestoreLine[MSG_LINE_LEN];
+static char msgSerialLine[MSG_LINE_LEN];
 static int msgFileIndices[UI_MSG_LIST_SIZE];
+static bool messageSummariesValid = false;
+static_assert(UI_MSG_LIST_SIZE == STORED_MESSAGE_COUNT_MAX,
+              "The pager must expose every supported stored message");
 
 #ifdef SSD1306
 UIHandler uiHandler(PIN_SDA, PIN_SCL);
@@ -672,6 +697,41 @@ UIHandler uiHandler(PIN_SDA, PIN_SCL);
 #ifdef ST7567
 UIHandler uiHandler(MOSI, SCK, LCD_CS, LCD_DC, LCD_RST, LCD_BACKLIGHT);
 #endif
+
+static void cancelMessageRestoreForMutation() {
+    if (!msgRestoreActive) return;
+    msgRestoreActive = false;
+    msgRestoreCount = 0;
+    remove(MSG_RESTORE_FILE);
+    ESP_LOGW(TAG_SPIFFS, "Message restore cancelled by another store mutation");
+}
+
+static void noteMessageStoreChanged() {
+    MessageStoreLock lock;
+    messageStoreGeneration++;
+    uiHandler.setMessageStoreGeneration(messageStoreGeneration);
+}
+
+// Recover before validating an action or snapshot generation. If recovery
+// restores the only current file from its backup, publish the rebuilt index map
+// before advancing the generation so no old action can use the new mapping.
+static bool recoverMessageStoreForAction() {
+    MessageStoreLock lock;
+    struct stat currentStat;
+    struct stat backupStat;
+    const bool hadCurrent = stat(MSG_FILE, &currentStat) == 0;
+    const bool hadBackup = stat(MSG_BACKUP_FILE, &backupStat) == 0;
+    if (!recoverMessageRewrite()) return false;
+    const bool recoveredCurrent = !hadCurrent && hadBackup;
+    if (recoveredCurrent || !messageSummariesValid) {
+        const int loadResult = loadMessageSummaries();
+        // Invalidate actions created while the map was absent or incomplete,
+        // including actions queued during this rebuild attempt.
+        noteMessageStoreChanged();
+        return loadResult >= 0;
+    }
+    return true;
+}
 
 #if defined(SX1262)
 radioHandler sxradio(LORA_SCK, LORA_MISO, LORA_MOSI, LORA_SS, LORA_DIO1, LORA_BUSY, LORA_RST);
@@ -966,6 +1026,13 @@ static int sanitizeDisplaySleepTime(int seconds) {
     return seconds;
 }
 
+static int sanitizeScrollSpeed(int speed) {
+    if (speed < UI_SCROLL_SPEED_SLOW || speed > UI_SCROLL_SPEED_FASTEST) {
+        return UI_SCROLL_SPEED_DEFAULT;
+    }
+    return speed;
+}
+
 static void parseDisplayConfig(cJSON *root) {
     cJSON *backlightTime = cJSON_GetObjectItem(root, "BACKLIGHT_SLEEP_TIME");
     if (backlightTime != NULL && cJSON_IsNumber(backlightTime)) {
@@ -974,6 +1041,10 @@ static void parseDisplayConfig(cJSON *root) {
     cJSON *displaySleepTime = cJSON_GetObjectItem(root, "DISPLAY_SLEEP_TIME");
     if (displaySleepTime != NULL && cJSON_IsNumber(displaySleepTime)) {
         DISPLAY_SLEEP_TIME = sanitizeDisplaySleepTime(displaySleepTime->valueint);
+    }
+    cJSON *scrollSpeed = cJSON_GetObjectItem(root, "SCROLL_SPEED");
+    if (scrollSpeed != NULL && cJSON_IsNumber(scrollSpeed)) {
+        SCROLL_SPEED = sanitizeScrollSpeed(scrollSpeed->valueint);
     }
 }
 
@@ -1033,6 +1104,7 @@ void readConfig() {
     DEBUG_VERBOSE = RADIO_VERBOSE_RIC;
     BACKLIGHT_SLEEP_TIME = DEFAULT_BACKLIGHT_SLEEP_TIME;
     DISPLAY_SLEEP_TIME = DEFAULT_DISPLAY_SLEEP_TIME;
+    SCROLL_SPEED = UI_SCROLL_SPEED_DEFAULT;
     resetLoggerConfig();
     DAPNET_USER[0] = 0;
     DAPNET_PASS[0] = 0;
@@ -1412,6 +1484,26 @@ static void loadRicSummaries() {
     uiHandler.setRicCount(count);
 }
 
+static const char *findRicComment(int address) {
+    for (int i = 0; i < MAX_RICS; i++) {
+        if (rics[i].address == address && rics[i].address != -1) {
+            return rics[i].comment;
+        }
+    }
+    return "";
+}
+
+static int failMessageSummaryLoad(FILE *file, int *listedCount) {
+    messageSummariesValid = false;
+    if (file != nullptr) fclose(file);
+    for (int i = 0; i < UI_MSG_LIST_SIZE; i++) msgFileIndices[i] = -1;
+    uiHandler.setMessageCount(0);
+    uiHandler.setUnreadCount(0);
+    uiHandler.setLastMessagePreview(nullptr);
+    if (listedCount != nullptr) *listedCount = 0;
+    return -1;
+}
+
 // Load message summaries from SPIFFS into UIHandler
 static int loadMessageSummaries(int *listedCount) {
     MessageStoreLock lock;
@@ -1419,28 +1511,30 @@ static int loadMessageSummaries(int *listedCount) {
 
     FILE *f = fopen("/spiffs/messages.csv", "r");
     if (f == NULL) {
+        if (errno != ENOENT) return failMessageSummaryLoad(nullptr, listedCount);
         uiHandler.setMessageCount(0);
         uiHandler.setUnreadCount(0);
         uiHandler.setLastMessagePreview(nullptr);
         if (listedCount != nullptr) *listedCount = 0;
+        messageSummariesValid = true;
         return 0;
     }
 
     char line[MSG_LINE_LEN];
     StoredMessage parsed;
-    int rawCount = 0;
     int totalCount = 0;
-    while (rawCount < MSG_LINES_MAX && fgets(line, sizeof(line), f)) {
+    while (fgets(line, sizeof(line), f)) {
         if (parseStoredMessage(line, &parsed)) totalCount++;
-        rawCount++;
     }
+    if (ferror(f)) return failMessageSummaryLoad(f, listedCount);
 
     if (totalCount == 0) {
-        fclose(f);
+        if (fclose(f) != 0) return failMessageSummaryLoad(nullptr, listedCount);
         uiHandler.setMessageCount(0);
         uiHandler.setUnreadCount(0);
         uiHandler.setLastMessagePreview(nullptr);
         if (listedCount != nullptr) *listedCount = 0;
+        messageSummariesValid = true;
         return 0;
     }
 
@@ -1450,45 +1544,38 @@ static int loadMessageSummaries(int *listedCount) {
     int end = start + UI_MSG_LIST_SIZE;
     if (end > totalCount) end = totalCount;
 
-    rewind(f);
-    int rawIndex = 0;
+    if (fseek(f, 0, SEEK_SET) != 0) return failMessageSummaryLoad(f, listedCount);
     int validIndex = 0;
     int count = 0;
     int unread = 0;
-    while (rawIndex < MSG_LINES_MAX && fgets(line, sizeof(line), f)) {
-        if (!parseStoredMessage(line, &parsed)) {
-            rawIndex++;
-            continue;
-        }
+    while (fgets(line, sizeof(line), f)) {
+        if (!parseStoredMessage(line, &parsed)) continue;
         if (validIndex == totalCount - 1) {
-            uiHandler.setLastMessagePreview(parsed.text);
+            uiHandler.setLastMessagePreview(parsed.text, parsed.address,
+                                            findRicComment(parsed.address),
+                                            parsed.rssi, parsed.timestamp);
         }
 
         if (validIndex >= start && validIndex < end) {
             int uiIndex = MSG_NEWEST_FIRST ? end - 1 - validIndex : validIndex - start;
-            const char *comment = "";
-            for (int i = 0; i < MAX_RICS; i++) {
-                if (rics[i].address == parsed.address && rics[i].address != -1) {
-                    comment = rics[i].comment;
-                    break;
-                }
-            }
-            msgFileIndices[uiIndex] = rawIndex;
+            const char *comment = findRicComment(parsed.address);
+            msgFileIndices[uiIndex] = validIndex;
             uiHandler.setMessageSummary(uiIndex, parsed.readFlag != 0, parsed.address,
                                         parsed.rssi, comment, parsed.text, parsed.timestamp);
             if (!parsed.readFlag) unread++;
             count++;
         }
         validIndex++;
-        rawIndex++;
     }
-    fclose(f);
+    if (ferror(f)) return failMessageSummaryLoad(f, listedCount);
+    if (fclose(f) != 0) return failMessageSummaryLoad(nullptr, listedCount);
 
     ESP_LOGI(TAG_SPIFFS, "loadMessageSummaries: count=%d unread=%d total=%d newest=%d",
              count, unread, totalCount, MSG_NEWEST_FIRST ? 1 : 0);
     uiHandler.setMessageCount(count);
     uiHandler.setUnreadCount(unread);
     if (listedCount != nullptr) *listedCount = count;
+    messageSummariesValid = true;
     return totalCount;
 }
 
@@ -1507,26 +1594,38 @@ static void loadMessageText(int uiIndex) {
     if (f == NULL) return;
 
     char line[MSG_LINE_LEN];
-    int rawIndex = 0;
-    while (rawIndex <= fileIndex && fgets(line, sizeof(line), f)) {
-        if (rawIndex == fileIndex) {
-            StoredMessage parsed;
-            if (parseStoredMessage(line, &parsed)) {
-                uiHandler.displayMessage(parsed.text, parsed.timestamp);
-            }
+    int validIndex = 0;
+    while (fgets(line, sizeof(line), f)) {
+        StoredMessage parsed;
+        if (!parseStoredMessage(line, &parsed)) continue;
+        if (validIndex == fileIndex) {
+            uiHandler.displayMessage(parsed.text, parsed.timestamp);
             break;
         }
-        rawIndex++;
+        validIndex++;
     }
     fclose(f);
 }
 
 // Handle pending actions from the UI state machine
 static void handleUIActions() {
-    int msgIndex = -1;
-    int action = uiHandler.getPendingAction(&msgIndex);
-    if (action == UI_ACTION_NONE) return;
     MessageStoreLock lock;
+    int msgIndex = -1;
+    uint32_t actionGeneration = 0;
+    int action = uiHandler.getPendingAction(&msgIndex, &actionGeneration);
+    if (action == UI_ACTION_NONE) return;
+    const bool usesMessageIndex = action == 100 ||
+        action == UI_ACTION_MARK_READ || action == UI_ACTION_MARK_UNREAD ||
+        action == UI_ACTION_DELETE_MSG;
+    if (usesMessageIndex && !recoverMessageStoreForAction()) {
+        ESP_LOGW(TAG_UI, "Discarding message action because storage recovery failed");
+        return;
+    }
+    if (usesMessageIndex && actionGeneration != messageStoreGeneration) {
+        ESP_LOGW(TAG_UI, "Discarding stale message action generation=%lu current=%lu",
+                 (unsigned long)actionGeneration, (unsigned long)messageStoreGeneration);
+        return;
+    }
 
     switch (action) {
     case 100: // Load message text for detail view
@@ -1537,61 +1636,54 @@ static void handleUIActions() {
     case UI_ACTION_MARK_UNREAD: {
         int readState = (action == UI_ACTION_MARK_READ) ? 1 : 0;
         int fileIndex = mapMessageFileIndex(msgIndex);
-        FILE *f = fopen("/spiffs/messages.csv", "r");
-        if (f != NULL) {
-            int count = 0;
-            while (count < MSG_LINES_MAX && fgets(msgLines[count], sizeof(msgLines[count]), f)) count++;
-            fclose(f);
-            if (fileIndex >= 0 && fileIndex < count) {
-                StoredMessage parsed;
-                if (parseStoredMessage(msgLines[fileIndex], &parsed)) {
-                    parsed.readFlag = readState;
-                    formatStoredMessage(msgLines[fileIndex], MSG_LINE_LEN, &parsed);
-                }
-
-                FILE *out = fopen("/spiffs/messages.csv", "w");
-                if (out != NULL) {
-                    for (int i = 0; i < count; i++) fputs(msgLines[i], out);
-                    fclose(out);
-                }
+        StoredMessageRewriteResult result = STORED_MESSAGE_REWRITE_INVALID;
+        if (fileIndex >= 0) {
+            cancelMessageRestoreForMutation();
+            result = rewriteStoredMessageInFile(
+                &messageFilePaths, fileIndex, false, readState);
+            if (result != STORED_MESSAGE_REWRITE_OK) {
+                ESP_LOGW(TAG_SPIFFS, "Could not update message index %d", fileIndex);
             }
-            loadMessageSummaries();
         }
+        loadMessageSummaries();
+        if (result == STORED_MESSAGE_REWRITE_OK) noteMessageStoreChanged();
         break;
     }
 
     case UI_ACTION_DELETE_MSG: {
         int fileIndex = mapMessageFileIndex(msgIndex);
-        FILE *f = fopen("/spiffs/messages.csv", "r");
-        if (f != NULL) {
-            int count = 0;
-            while (count < MSG_LINES_MAX && fgets(msgLines[count], sizeof(msgLines[count]), f)) count++;
-            fclose(f);
-            FILE *out = fopen("/spiffs/messages.csv", "w");
-            if (out != NULL) {
-                for (int i = 0; i < count; i++) {
-                    if (i != fileIndex) fputs(msgLines[i], out);
-                }
-                fclose(out);
+        StoredMessageRewriteResult result = STORED_MESSAGE_REWRITE_INVALID;
+        if (fileIndex >= 0) {
+            cancelMessageRestoreForMutation();
+            result = rewriteStoredMessageInFile(
+                &messageFilePaths, fileIndex, true, 0);
+            if (result != STORED_MESSAGE_REWRITE_OK) {
+                ESP_LOGW(TAG_SPIFFS, "Could not delete message index %d", fileIndex);
             }
-            loadMessageSummaries();
         }
+        loadMessageSummaries();
+        if (result == STORED_MESSAGE_REWRITE_OK) noteMessageStoreChanged();
         break;
     }
 
     case UI_ACTION_ERASE_ALL: {
-        FILE *f = fopen("/spiffs/messages.csv", "w");
-        if (f != NULL) fclose(f);
+        cancelMessageRestoreForMutation();
+        const bool cleared = clearStoredMessages();
+        if (!cleared) ESP_LOGW(TAG_SPIFFS, "Could not clear stored messages");
         loadMessageSummaries();
+        if (cleared) noteMessageStoreChanged();
         break;
     }
 
     case UI_ACTION_FACTORY_RESET:
+        remove(MSG_RESTORE_FILE);
+        remove(MSG_BACKUP_FILE);
+        remove(MSG_TEMP_FILE);
         remove("/spiffs/config.json");
         remove(CUSTOM_RINGTONE_FILE);
         remove(CUSTOM_RINGTONE_TEMP_FILE);
         remove(CUSTOM_RINGTONE_BACKUP_FILE);
-        remove("/spiffs/messages.csv");
+        remove(MSG_FILE);
         esp_restart();
         break;
 
@@ -1647,6 +1739,7 @@ static void handleUIActions() {
         MSG_NEWEST_FIRST = uiHandler.getMsgNewestFirst();
         saveConfig();
         loadMessageSummaries();
+        noteMessageStoreChanged();
         break;
     }
 
@@ -1670,6 +1763,13 @@ static void handleUIActions() {
         saveConfig();
         break;
     }
+
+    case UI_ACTION_SCROLL_SPEED_CHANGED: {
+        SCROLL_SPEED = sanitizeScrollSpeed(uiHandler.getScrollSpeed());
+        uiHandler.setScrollSpeed(static_cast<UIScrollSpeed>(SCROLL_SPEED));
+        saveConfig();
+        break;
+    }
     }
 }
 
@@ -1686,6 +1786,7 @@ void vUITask(void *pvParameters) {
     uiHandler.setDebugVerbose(DEBUG_VERBOSE);
     uiHandler.setBacklightSleepTime(BACKLIGHT_SLEEP_TIME);
     uiHandler.setDisplaySleepTime(DISPLAY_SLEEP_TIME);
+    uiHandler.setScrollSpeed(static_cast<UIScrollSpeed>(SCROLL_SPEED));
     loadMessageSummaries();
     loadRicSummaries();
     uiHandler.setWifiEnabled(WIFI_ENABLED);
@@ -1829,20 +1930,31 @@ void vUITask(void *pvParameters) {
         }
 
         // --- New message with notifications ---
-        UIState uiState = uiHandler.getState();
-        bool popupActive = uiState == UI_STATE_POPUP_MESSAGE || uiState == UI_STATE_MARK_READ;
-        if (!popupActive) activePopupPriority = -1;
         MessageNotification notification;
-        const MessageNotification *preempted = popupActive && activePopupPriority >= 0
-                                                   ? &activeNotification
-                                                   : NULL;
-        if ((!popupActive || activePopupPriority >= 0) &&
-            takeMessageNotification(&notification, activePopupPriority, preempted)) {
-            activeNotification = notification;
-            activePopupPriority = notification.priority;
-            uiHandler.displayMessage(notification.text);
-
-            // Trigger enabled notification methods
+        bool notificationReady = false;
+        {
+            MessageStoreLock storeLock;
+            UIState uiState = uiHandler.getState();
+            bool popupActive = uiState == UI_STATE_POPUP_MESSAGE || uiState == UI_STATE_MARK_READ;
+            if (popupActive && activeNotification.storeGeneration != messageStoreGeneration) {
+                uiHandler.cancelMessagePopup();
+                activeNotification = {};
+                activePopupPriority = -1;
+                popupActive = false;
+            }
+            if (!popupActive) activePopupPriority = -1;
+            const MessageNotification *preempted = popupActive && activePopupPriority >= 0
+                                                       ? &activeNotification
+                                                       : NULL;
+            if ((!popupActive || activePopupPriority >= 0) &&
+                takeMessageNotification(&notification, activePopupPriority, preempted)) {
+                activeNotification = notification;
+                activePopupPriority = notification.priority;
+                notificationReady = true;
+            }
+        }
+        if (notificationReady) {
+            // Trigger enabled notification methods without blocking store mutations.
             uint8_t mask = notification.mask;
 
             if (mask & NOTIFY_BUZZER) {
@@ -1861,8 +1973,18 @@ void vUITask(void *pvParameters) {
                 }
             }
 
-            // Switch UI to message detail view (stays until button press)
-            uiHandler.showMessagePopup(notification.text, notification.messageIndex);
+            // The store may have changed during the notification patterns. Publish
+            // the popup only if this exact notification is still current.
+            MessageStoreLock storeLock;
+            if (notification.storeGeneration == messageStoreGeneration &&
+                activeNotification.sequence == notification.sequence &&
+                activeNotification.storeGeneration == messageStoreGeneration) {
+                uiHandler.displayMessage(notification.text);
+                uiHandler.showMessagePopup(notification.text, notification.messageIndex);
+            } else {
+                activeNotification = {};
+                activePopupPriority = -1;
+            }
         }
 
         // --- XTIME received ---
@@ -1941,17 +2063,13 @@ static bool processIncomingMessageLocked(int addr, int rssi, const char *incomin
             stored.timestamp = (long)timestamp;
             strncpy(stored.text, incomingMessage, sizeof(stored.text) - 1);
 
-            // Store message with read=0 (unread)
-            {
-                FILE *f = fopen("/spiffs/messages.csv", "a");
-                if (f != NULL) {
-                    char line[MSG_LINE_LEN];
-                    int lineLength = formatStoredMessage(line, sizeof(line), &stored);
-                    if (lineLength > 0 && lineLength < (int)sizeof(line)) {
-                        fputs(line, f);
-                    }
-                    fclose(f);
-                }
+            // Store unread, replacing the oldest valid row when all 256 slots
+            // are full. Another mutation cancels any active staged restore.
+            cancelMessageRestoreForMutation();
+            const bool storeOk = recoverMessageStoreForAction() &&
+                appendStoredMessageToFile(&messageFilePaths, &stored);
+            if (!storeOk) {
+                ESP_LOGE(TAG_SPIFFS, "Could not store message for RIC=%d", address);
             }
 
             // Push message event to web tool
@@ -1970,13 +2088,14 @@ static bool processIncomingMessageLocked(int addr, int rssi, const char *incomin
 
             int listedCount = 0;
             int totalCount = loadMessageSummaries(&listedCount);
+            if (storeOk) noteMessageStoreChanged();
 
             // Trigger notifications if enabled for this RIC
             if (rics[i].notify) {
                 MessageNotification notification = {};
                 snprintf(notification.text, sizeof(notification.text), "%d: %.500s", address, incomingMessage);
                 notification.messageIndex = -1;
-                if (listedCount > 0 && totalCount < MSG_LINES_MAX) {
+                if (storeOk && listedCount > 0) {
                     if (MSG_NEWEST_FIRST) {
                         notification.messageIndex = 0;
                     } else if (totalCount <= UI_MSG_LIST_SIZE) {
@@ -3106,25 +3225,30 @@ static void IRAM_ATTR gpio_isr_handler(void *arg) {
 // Large configs are sent RIC-by-RIC to stay within this limit.
 #define SERIAL_CMD_MAX 4096
 static char cmdBuf[SERIAL_CMD_MAX];
-#define MSG_FILE "/spiffs/messages.csv"
-#define MSG_RESTORE_FILE "/spiffs/messages.restore"
-#define MSG_BACKUP_FILE "/spiffs/messages.backup"
-static bool msgRestoreActive = false;
-static int msgRestoreCount = 0;
-static char msgRestoreLine[MSG_LINE_LEN];
 static CustomRingtone pendingCustomRingtones[CUSTOM_RINGTONE_COUNT];
 static bool customRingtoneUploadActive = false;
 
-static void recoverMessageStore() {
-    struct stat st;
-    bool hasCurrent = stat(MSG_FILE, &st) == 0;
-    bool hasBackup = stat(MSG_BACKUP_FILE, &st) == 0;
-    if (!hasCurrent && hasBackup) {
-        rename(MSG_BACKUP_FILE, MSG_FILE);
-    } else if (hasCurrent && hasBackup) {
-        remove(MSG_BACKUP_FILE);
+static bool recoverMessageRewrite() {
+    return recoverStoredMessageRewrite(&messageFilePaths);
+}
+
+static bool clearStoredMessages() {
+    if (!recoverMessageStoreForAction()) return false;
+    FILE *output = fopen(MSG_TEMP_FILE, "w");
+    if (output == NULL) return false;
+    int flushResult = fflush(output);
+    int closeResult = fclose(output);
+    if (flushResult != 0 || closeResult != 0) {
+        remove(MSG_TEMP_FILE);
+        return false;
     }
-    remove(MSG_RESTORE_FILE);
+    return commitStoredMessageStagedFile(&messageFilePaths, MSG_TEMP_FILE);
+}
+
+static bool recoverMessageStore() {
+    if (!recoverMessageRewrite()) return false;
+    if (remove(MSG_RESTORE_FILE) != 0 && errno != ENOENT) return false;
+    return compactStoredMessageStore(&messageFilePaths);
 }
 
 static void abortMessageRestore(const char *error) {
@@ -3136,11 +3260,6 @@ static void abortMessageRestore(const char *error) {
     serialWrite(response, length);
 }
 
-// Static buffer for message file read/write operations.
-// NOT on stack — 64*256 = 16KB would overflow task stacks (which are
-// heap-allocated on ESP32-S3, causing heap corruption when overflowed).
-// These operations are non-reentrant; messageStoreMutex serializes UI, serial,
-// radio, DAPNET, and bridge HTTP access to the shared buffers.
 // Serial output helper: writes to stdout (routes to USB-JTAG on S3 Mini,
 // UART0/CP2102 on TTGO). Thread-safe via mutex when available.
 static void serialWrite(const char *data, size_t len) {
@@ -3304,6 +3423,7 @@ static bool saveConfig() {
     cJSON_AddNumberToObject(root, "DEBUG_VERBOSE", DEBUG_VERBOSE);
     cJSON_AddNumberToObject(root, "BACKLIGHT_SLEEP_TIME", BACKLIGHT_SLEEP_TIME);
     cJSON_AddNumberToObject(root, "DISPLAY_SLEEP_TIME", DISPLAY_SLEEP_TIME);
+    cJSON_AddNumberToObject(root, "SCROLL_SPEED", SCROLL_SPEED);
     cJSON_AddNumberToObject(root, "FREQUENCY", FREQUENCY_MHZ);
     cJSON_AddNumberToObject(root, "OFFSET", OFFSET_MHZ);
     addLoggerConfig(root);
@@ -3394,6 +3514,7 @@ static void serialSendConfig() {
     cJSON_AddNumberToObject(root, "DEBUG_VERBOSE", DEBUG_VERBOSE);
     cJSON_AddNumberToObject(root, "BACKLIGHT_SLEEP_TIME", BACKLIGHT_SLEEP_TIME);
     cJSON_AddNumberToObject(root, "DISPLAY_SLEEP_TIME", DISPLAY_SLEEP_TIME);
+    cJSON_AddNumberToObject(root, "SCROLL_SPEED", SCROLL_SPEED);
     cJSON_AddNumberToObject(root, "FREQUENCY", FREQUENCY_MHZ);
     cJSON_AddNumberToObject(root, "OFFSET", OFFSET_MHZ);
     addLoggerConfig(root);
@@ -3460,7 +3581,10 @@ static bool serialHandleMessageRestoreCommand(const char *cmd) {
     if (strcmp(cmd, "MSG_RESTORE_BEGIN") == 0) {
         MessageStoreLock lock;
         msgRestoreActive = false;
-        recoverMessageStore();
+        if (!recoverMessageStore()) {
+            abortMessageRestore("Message restore recovery failed");
+            return true;
+        }
         FILE *f = fopen(MSG_RESTORE_FILE, "w");
         if (f == NULL) {
             abortMessageRestore("Message restore begin failed");
@@ -3481,7 +3605,7 @@ static bool serialHandleMessageRestoreCommand(const char *cmd) {
             abortMessageRestore("Message restore not started");
             return true;
         }
-        if (msgRestoreCount >= MSG_LINES_MAX) {
+        if (msgRestoreCount >= STORED_MESSAGE_COUNT_MAX) {
             abortMessageRestore("Too many messages");
             return true;
         }
@@ -3504,8 +3628,9 @@ static bool serialHandleMessageRestoreCommand(const char *cmd) {
             return true;
         }
         int writeResult = fputs(msgRestoreLine, f);
+        int flushResult = fflush(f);
         int closeResult = fclose(f);
-        if (writeResult < 0 || closeResult != 0) {
+        if (writeResult == EOF || flushResult != 0 || closeResult != 0) {
             abortMessageRestore("Message restore write failed");
             return true;
         }
@@ -3519,20 +3644,14 @@ static bool serialHandleMessageRestoreCommand(const char *cmd) {
             abortMessageRestore("Message restore not started");
             return true;
         }
-        struct stat st;
-        bool hadOriginal = stat(MSG_FILE, &st) == 0;
-        if (hadOriginal && rename(MSG_FILE, MSG_BACKUP_FILE) != 0) {
-            abortMessageRestore("Message restore backup failed");
-            return true;
-        }
-        if (rename(MSG_RESTORE_FILE, MSG_FILE) != 0) {
-            if (hadOriginal) rename(MSG_BACKUP_FILE, MSG_FILE);
+        if (!recoverMessageStoreForAction() ||
+            !commitStoredMessageStagedFile(&messageFilePaths, MSG_RESTORE_FILE)) {
             abortMessageRestore("Message restore commit failed");
             return true;
         }
-        if (hadOriginal) remove(MSG_BACKUP_FILE);
         msgRestoreActive = false;
         loadMessageSummaries();
+        noteMessageStoreChanged();
         char response[64];
         int length = snprintf(response, sizeof(response), "OK:MSG_RESTORE_END %d\n", msgRestoreCount);
         serialWrite(response, length);
@@ -3541,26 +3660,116 @@ static bool serialHandleMessageRestoreCommand(const char *cmd) {
     return false;
 }
 
+static void serialWriteMessageStoreMarker(const char *marker) {
+    char line[64];
+    int length = snprintf(line, sizeof(line), "%s %lu\n", marker,
+                          (unsigned long)messageStoreGeneration);
+    if (length > 0 && length < (int)sizeof(line)) {
+        serialWrite(line, (size_t)length);
+    }
+}
+
 static void serialSendStoredMessages() {
     MessageStoreLock lock;
-    serialWrite("MSGS_BEGIN\n", 11);
-    FILE *f = fopen(MSG_FILE, "r");
-    if (f != NULL) {
-        char line[MSG_LINE_LEN];
-        while (fgets(line, sizeof(line), f)) {
-            StoredMessage parsed;
-            if (!parseStoredMessage(line, &parsed)) continue;
-            int length = formatStoredMessage(line, sizeof(line), &parsed);
-            if (length > 0 && length < (int)sizeof(line)) {
-                serialWrite(line, (size_t)length);
-            }
-        }
-        fclose(f);
+    if (!recoverMessageStoreForAction()) {
+        serialWrite("ERR:Message read failed\n", sizeof("ERR:Message read failed\n") - 1);
+        return;
     }
-    serialWrite("MSGS_END\n", 9);
+    serialWriteMessageStoreMarker("MSGS_BEGIN");
+    FILE *f = fopen(MSG_FILE, "r");
+    if (f == NULL && errno == ENOENT) {
+        serialWriteMessageStoreMarker("MSGS_END");
+        return;
+    }
+    if (f == NULL) {
+        serialWrite("ERR:Message read failed\n", sizeof("ERR:Message read failed\n") - 1);
+        serialWriteMessageStoreMarker("MSGS_END");
+        return;
+    }
+
+    bool ok = true;
+    while (fgets(msgSerialLine, MSG_LINE_LEN, f)) {
+        StoredMessage parsed;
+        if (!parseStoredMessage(msgSerialLine, &parsed)) continue;
+        int length = formatStoredMessage(msgSerialLine, MSG_LINE_LEN, &parsed);
+        if (length <= 0 || length >= MSG_LINE_LEN) {
+            ok = false;
+            break;
+        }
+        serialWrite(msgSerialLine, (size_t)length);
+    }
+    if (ferror(f)) ok = false;
+    if (fclose(f) != 0) ok = false;
+    if (!ok) {
+        serialWrite("ERR:Message read failed\n", sizeof("ERR:Message read failed\n") - 1);
+        serialWriteMessageStoreMarker("MSGS_END");
+        return;
+    }
+    serialWriteMessageStoreMarker("MSGS_END");
+}
+
+static bool trailingSpacesOnly(const char *text) {
+    while (*text != 0) {
+        if (!isspace((unsigned char)*text)) return false;
+        text++;
+    }
+    return true;
+}
+
+static bool parseMessageIndex(const char *text, int *index, const char **endOut) {
+    errno = 0;
+    char *end = NULL;
+    long value = strtol(text, &end, 10);
+    if (end == text || errno == ERANGE || value < 0 || value > 2147483647L) {
+        return false;
+    }
+    *index = (int)value;
+    *endOut = end;
+    return true;
+}
+
+static bool parseMessageReadState(const char *text, int *readState,
+                                  const char **endOut) {
+    errno = 0;
+    char *end = NULL;
+    long value = strtol(text, &end, 10);
+    if (end == text || errno == ERANGE || value < 0 || value > 1) {
+        return false;
+    }
+    *readState = (int)value;
+    *endOut = end;
+    return true;
+}
+
+typedef enum {
+    MESSAGE_GENERATION_ARGUMENT_OK,
+    MESSAGE_GENERATION_ARGUMENT_INVALID,
+    MESSAGE_GENERATION_ARGUMENT_STALE,
+} MessageGenerationArgument;
+
+static MessageGenerationArgument checkMessageGenerationArgument(const char *text) {
+    while (isspace((unsigned char)*text)) text++;
+    if (*text == 0) return MESSAGE_GENERATION_ARGUMENT_OK;
+    if (*text == '-') return MESSAGE_GENERATION_ARGUMENT_INVALID;
+    errno = 0;
+    char *end = NULL;
+    unsigned long long value = strtoull(text, &end, 10);
+    if (end == text || errno == ERANGE || value > UINT32_MAX ||
+        !trailingSpacesOnly(end)) {
+        return MESSAGE_GENERATION_ARGUMENT_INVALID;
+    }
+    return (uint32_t)value == messageStoreGeneration
+               ? MESSAGE_GENERATION_ARGUMENT_OK
+               : MESSAGE_GENERATION_ARGUMENT_STALE;
 }
 
 static void serialHandleCommand(const char *cmd) {
+    if (!messageStoreReady &&
+        ((cmd[0] == 'M' && cmd[1] == 'S' && cmd[2] == 'G' && cmd[3] == '_') ||
+         strncmp(cmd, "SIM_MSG", 7) == 0 || strncmp(cmd, "FACTORY_RESET", 13) == 0)) {
+        serialWrite("ERR:Storage not ready\n", sizeof("ERR:Storage not ready\n") - 1);
+        return;
+    }
     if (serialHandleMessageRestoreCommand(cmd)) return;
     if (strncmp(cmd, "PING", 4) == 0) {
         serialWrite("PONG\n", 5);
@@ -3746,6 +3955,7 @@ static void serialHandleCommand(const char *cmd) {
         serialWrite("OK:RIC\n", 7);
     } else if (strncmp(cmd, "CONFIG_END", 10) == 0) {
         // Finalize RIC-by-RIC upload: save to SPIFFS
+        MessageStoreLock lock;
         if (!saveConfig()) {
             serialWrite("ERR:Config save failed\n", sizeof("ERR:Config save failed\n") - 1);
             return;
@@ -3754,8 +3964,10 @@ static void serialHandleCommand(const char *cmd) {
         uiHandler.setDebugVerbose(DEBUG_VERBOSE);
         uiHandler.setBacklightSleepTime(BACKLIGHT_SLEEP_TIME);
         uiHandler.setDisplaySleepTime(DISPLAY_SLEEP_TIME);
+        uiHandler.setScrollSpeed(static_cast<UIScrollSpeed>(SCROLL_SPEED));
         loadMessageSummaries();
         loadRicSummaries();
+        noteMessageStoreChanged();
         serialWrite("OK:Config saved\n", 16);
     } else if (strncmp(cmd, "WIFI_BEGIN ", 11) == 0) {
         // Start WiFi config upload with DAPNET and ntfy settings
@@ -4010,6 +4222,7 @@ static void serialHandleCommand(const char *cmd) {
         }
 
         cJSON_Delete(root);
+        MessageStoreLock lock;
         if (!saveConfig()) {
             serialWrite("ERR:Config save failed\n", sizeof("ERR:Config save failed\n") - 1);
             return;
@@ -4018,83 +4231,112 @@ static void serialHandleCommand(const char *cmd) {
         uiHandler.setDebugVerbose(DEBUG_VERBOSE);
         uiHandler.setBacklightSleepTime(BACKLIGHT_SLEEP_TIME);
         uiHandler.setDisplaySleepTime(DISPLAY_SLEEP_TIME);
+        uiHandler.setScrollSpeed(static_cast<UIScrollSpeed>(SCROLL_SPEED));
         loadMessageSummaries();
+        noteMessageStoreChanged();
         serialWrite("OK:Config saved\n", 16);
     } else if (strncmp(cmd, "MSG_GET", 7) == 0) {
         serialSendStoredMessages();
     } else if (strncmp(cmd, "MSG_CLEAR", 9) == 0) {
         MessageStoreLock lock;
-        msgRestoreActive = false;
-        remove(MSG_RESTORE_FILE);
-        remove(MSG_BACKUP_FILE);
-        FILE *f = fopen("/spiffs/messages.csv", "w");
-        if (f != NULL) fclose(f);
-        serialWrite("OK:Messages cleared\n", 20);
-    } else if (strncmp(cmd, "MSG_DELETE ", 11) == 0) {
-        MessageStoreLock lock;
-        // Delete message at index: MSG_DELETE <index>
-        int targetIdx = atoi(cmd + 11);
-        FILE *f = fopen("/spiffs/messages.csv", "r");
-        if (f == NULL) {
-            serialWrite("ERR:No messages\n", 16);
+        if (!recoverMessageStoreForAction()) {
+            serialWrite("ERR:Message clear failed\n", sizeof("ERR:Message clear failed\n") - 1);
             return;
         }
-        // Read all lines, write back except target
-        int count = 0;
-        while (count < MSG_LINES_MAX && fgets(msgLines[count], sizeof(msgLines[count]), f)) {
-            count++;
-        }
-        fclose(f);
-
-        FILE *out = fopen("/spiffs/messages.csv", "w");
-        if (out != NULL) {
-            for (int i = 0; i < count; i++) {
-                if (i != targetIdx) {
-                    fputs(msgLines[i], out);
-                }
+        MessageGenerationArgument generationStatus = checkMessageGenerationArgument(cmd + 9);
+        if (generationStatus != MESSAGE_GENERATION_ARGUMENT_OK) {
+            if (generationStatus == MESSAGE_GENERATION_ARGUMENT_STALE) {
+                serialWrite("ERR:Stale message index\n", sizeof("ERR:Stale message index\n") - 1);
+            } else {
+                serialWrite("ERR:Invalid generation\n", sizeof("ERR:Invalid generation\n") - 1);
             }
-            fclose(out);
-            serialWrite("OK:Message deleted\n", 19);
+            return;
+        }
+        cancelMessageRestoreForMutation();
+        msgRestoreActive = false;
+        msgRestoreCount = 0;
+        if (!clearStoredMessages()) {
+            serialWrite("ERR:Message clear failed\n", sizeof("ERR:Message clear failed\n") - 1);
         } else {
-            serialWrite("ERR:Write failed\n", sizeof("ERR:Write failed\n") - 1);
+            loadMessageSummaries();
+            noteMessageStoreChanged();
+            serialWrite("OK:Messages cleared\n", sizeof("OK:Messages cleared\n") - 1);
+        }
+    } else if (strncmp(cmd, "MSG_DELETE ", 11) == 0) {
+        MessageStoreLock lock;
+        if (!recoverMessageStoreForAction()) {
+            serialWrite("ERR:Message operation failed\n",
+                        sizeof("ERR:Message operation failed\n") - 1);
+            return;
+        }
+        int targetIdx = -1;
+        const char *end = NULL;
+        bool valid = parseMessageIndex(cmd + 11, &targetIdx, &end);
+        MessageGenerationArgument generationStatus = MESSAGE_GENERATION_ARGUMENT_OK;
+        if (valid) generationStatus = checkMessageGenerationArgument(end);
+        StoredMessageRewriteResult result = STORED_MESSAGE_REWRITE_INVALID;
+        if (valid && generationStatus == MESSAGE_GENERATION_ARGUMENT_OK) {
+            cancelMessageRestoreForMutation();
+            result = rewriteStoredMessageInFile(&messageFilePaths, targetIdx, true, 0);
+            if (result == STORED_MESSAGE_REWRITE_OK) {
+                loadMessageSummaries();
+                noteMessageStoreChanged();
+            }
+        }
+        if (generationStatus == MESSAGE_GENERATION_ARGUMENT_STALE) {
+            serialWrite("ERR:Stale message index\n", sizeof("ERR:Stale message index\n") - 1);
+        } else if (generationStatus == MESSAGE_GENERATION_ARGUMENT_INVALID) {
+            serialWrite("ERR:Invalid generation\n", sizeof("ERR:Invalid generation\n") - 1);
+        } else if (result == STORED_MESSAGE_REWRITE_INVALID) {
+            serialWrite("ERR:Invalid index\n", sizeof("ERR:Invalid index\n") - 1);
+        } else if (result == STORED_MESSAGE_REWRITE_ERROR) {
+            serialWrite("ERR:Message operation failed\n",
+                        sizeof("ERR:Message operation failed\n") - 1);
+        } else {
+            serialWrite("OK:Message deleted\n", sizeof("OK:Message deleted\n") - 1);
         }
     } else if (strncmp(cmd, "MSG_READ ", 9) == 0) {
         MessageStoreLock lock;
-        // Mark message as read: MSG_READ <index> <0|1>
-        int targetIdx = atoi(cmd + 9);
-        const char *sp = strchr(cmd + 9, ' ');
-        int readState = (sp != NULL) ? atoi(sp + 1) : 1;
-
-        FILE *f = fopen("/spiffs/messages.csv", "r");
-        if (f == NULL) {
-            serialWrite("ERR:No messages\n", 16);
+        if (!recoverMessageStoreForAction()) {
+            serialWrite("ERR:Message operation failed\n",
+                        sizeof("ERR:Message operation failed\n") - 1);
             return;
         }
-        int count = 0;
-        while (count < MSG_LINES_MAX && fgets(msgLines[count], sizeof(msgLines[count]), f)) {
-            count++;
-        }
-        fclose(f);
-
-        if (targetIdx >= 0 && targetIdx < count) {
-            StoredMessage parsed;
-            if (parseStoredMessage(msgLines[targetIdx], &parsed)) {
-                parsed.readFlag = readState;
-                formatStoredMessage(msgLines[targetIdx], MSG_LINE_LEN, &parsed);
-            }
-
-            FILE *out = fopen("/spiffs/messages.csv", "w");
-            if (out != NULL) {
-                for (int i = 0; i < count; i++) {
-                    fputs(msgLines[i], out);
-                }
-                fclose(out);
-                serialWrite("OK:Message updated\n", 19);
+        int targetIdx = -1;
+        int readState = 1;
+        const char *end = NULL;
+        bool valid = parseMessageIndex(cmd + 9, &targetIdx, &end);
+        if (valid && *end != 0) {
+            if (!isspace((unsigned char)*end)) {
+                valid = false;
             } else {
-                serialWrite("ERR:Write failed\n", sizeof("ERR:Write failed\n") - 1);
+                while (isspace((unsigned char)*end)) end++;
+                if (*end != 0) valid = parseMessageReadState(end, &readState, &end);
             }
+        }
+        MessageGenerationArgument generationStatus = MESSAGE_GENERATION_ARGUMENT_OK;
+        if (valid) generationStatus = checkMessageGenerationArgument(end);
+        StoredMessageRewriteResult result = STORED_MESSAGE_REWRITE_INVALID;
+        if (valid && generationStatus == MESSAGE_GENERATION_ARGUMENT_OK) {
+            cancelMessageRestoreForMutation();
+            result = rewriteStoredMessageInFile(
+                &messageFilePaths, targetIdx, false, readState);
+            if (result == STORED_MESSAGE_REWRITE_OK) {
+                loadMessageSummaries();
+                noteMessageStoreChanged();
+            }
+        }
+        if (generationStatus == MESSAGE_GENERATION_ARGUMENT_STALE) {
+            serialWrite("ERR:Stale message index\n", sizeof("ERR:Stale message index\n") - 1);
+        } else if (generationStatus == MESSAGE_GENERATION_ARGUMENT_INVALID) {
+            serialWrite("ERR:Invalid generation\n", sizeof("ERR:Invalid generation\n") - 1);
+        } else if (result == STORED_MESSAGE_REWRITE_INVALID) {
+            serialWrite("ERR:Invalid index\n", sizeof("ERR:Invalid index\n") - 1);
+        } else if (result == STORED_MESSAGE_REWRITE_ERROR) {
+            serialWrite("ERR:Message operation failed\n",
+                        sizeof("ERR:Message operation failed\n") - 1);
         } else {
-            serialWrite("ERR:Invalid index\n", 18);
+            serialWrite("OK:Message updated\n", sizeof("OK:Message updated\n") - 1);
         }
     } else if (strncmp(cmd, "FACTORY_RESET", 13) == 0) {
         MessageStoreLock lock;
@@ -4102,6 +4344,7 @@ static void serialHandleCommand(const char *cmd) {
         msgRestoreActive = false;
         remove(MSG_RESTORE_FILE);
         remove(MSG_BACKUP_FILE);
+        remove(MSG_TEMP_FILE);
         remove("/spiffs/config.json");
         remove(CUSTOM_RINGTONE_FILE);
         remove(CUSTOM_RINGTONE_TEMP_FILE);
@@ -4311,11 +4554,14 @@ void app_main() {
 
     // --- Start serial task FIRST so we always have debug connectivity,
     // even if display/radio/SPIFFS init blocks or fails ---
-    xTaskCreate(vSerialTask, "SerialTask", 4096, NULL, SerialTaskPriority, NULL);
+    xTaskCreate(vSerialTask, "SerialTask", 8192, NULL, SerialTaskPriority, NULL);
     ESP_LOGI(TAG_MAIN, "Serial task started early");
 
-    esp_vfs_spiffs_register(&spiffsConfig);
-    recoverMessageStore();
+    esp_err_t spiffsResult = esp_vfs_spiffs_register(&spiffsConfig);
+    messageStoreReady = spiffsResult == ESP_OK && recoverMessageStore();
+    if (!messageStoreReady) {
+        ESP_LOGE(TAG_SPIFFS, "Message store recovery failed; storage commands are blocked");
+    }
     readConfig();
     applyTimezone();
     dumpMessages();

@@ -1,6 +1,9 @@
 // Include the real implementation so this translation unit uses the firmware's
-// actual menu arrays and counts, not copied capture metadata.
+// actual menu arrays and counts, not copied capture metadata. Host-only regression
+// checks below inspect internal timer/ticker state; production access is unchanged.
+#define private public
 #include "../../waffle_platformio/lib/UIHandler/UIHandler.cpp"
+#undef private
 
 #include <cctype>
 #include <cstdlib>
@@ -18,6 +21,9 @@ constexpr int kWidth = 128;
 constexpr int kHeight = 64;
 constexpr size_t kFramebufferSize = kWidth * kHeight / 8;
 constexpr long kExampleTimestamp = 1735689600;  // 2025-01-01 00:00:00 UTC
+constexpr int kExampleMessageAddress = 1234567;
+constexpr int kExampleMessageRssi = -81;
+const char *kExampleRicName = "Example Alpha";
 
 // Navigation indices describe button positions; root/settings/options labels
 // and their loop bounds come from the included firmware implementation.
@@ -27,6 +33,7 @@ constexpr int kRootNetworkIndex = 2;
 constexpr int kRootAboutIndex = MENU_COUNT - 2;
 constexpr int kSettingsRicsIndex = 0;
 constexpr int kSettingsEraseIndex = SETTINGS_COUNT - 4;
+constexpr int kSettingsScrollSpeedIndex = kSettingsEraseIndex - 1;
 constexpr int kSettingsFactoryIndex = SETTINGS_COUNT - 3;
 constexpr int kSettingsAboutIndex = SETTINGS_COUNT - 2;
 constexpr int kMessageOptionsDeleteIndex = MSG_OPTIONS_COUNT - 2;
@@ -266,6 +273,12 @@ public:
         ui_.showMessagePopup(message, index);
     }
 
+    void showLastMessageMetadata() {
+        ui_.setLastMessagePreview(kMessagePreviews[0], kExampleMessageAddress,
+                                  kExampleRicName, kExampleMessageRssi,
+                                  kExampleTimestamp);
+    }
+
     void splash() {
         ui_.splashScreen(true);
     }
@@ -299,11 +312,15 @@ private:
         }
 
         constexpr int messageCount = 5;
-        const int addresses[messageCount] = {1234567, 7654321, 777, 42, 999};
-        const int rssi[messageCount] = {-81, -103, -1, -140, -65};
+        const int addresses[messageCount] = {
+            kExampleMessageAddress, 7654321, 777, 42, 999
+        };
+        const int rssi[messageCount] = {
+            kExampleMessageRssi, -103, -1, -140, -65
+        };
         const bool read[messageCount] = {false, true, false, true, false};
         const char *comments[messageCount] = {
-            "Example Alpha", "Example Beta", "", "Example Delta", ""
+            kExampleRicName, "Example Beta", "", "Example Delta", ""
         };
         ui_.setMessageCount(messageCount);
         for (int i = 0; i < messageCount; ++i) {
@@ -395,6 +412,38 @@ void captureStartupAndIdle(CaptureWriter &writer) {
     {
         Scenario scenario(writer);
         scenario.capture("idle_example", "Idle > Example unread message", "IDLE");
+    }
+    {
+        Scenario scenario(writer);
+        scenario.advanceMilliseconds(LAST_MESSAGE_SCROLL_INTERVAL_MS);
+        scenario.capture("idle_last_message_scrolled",
+                         "Idle > Scrolled Last Message ticker", "IDLE");
+    }
+    {
+        Scenario scenario(writer);
+        const int cycleLength = static_cast<int>(strlen(kMessagePreviews[0])) +
+                                TICKER_WRAP_SPACING;
+        for (int i = 0; i < cycleLength; ++i) {
+            scenario.advanceMilliseconds(LAST_MESSAGE_SCROLL_INTERVAL_MS);
+        }
+        scenario.capture("idle_last_message_wrapped",
+                         "Idle > Wrapped Last Message ticker", "IDLE");
+    }
+    {
+        Scenario scenario(writer);
+        scenario.showLastMessageMetadata();
+        char metadataSuffix[UI_LAST_MESSAGE_SUFFIX_MAX + 1];
+        snprintf(metadataSuffix, sizeof(metadataSuffix),
+                 " - %s - 2025-01-01 00:00 %d dBm",
+                 kExampleRicName, kExampleMessageRssi);
+        const int combinedLength = static_cast<int>(strlen(kMessagePreviews[0]) +
+                                                    strlen(metadataSuffix));
+        const int endOffset = combinedLength - MESSAGE_TEXT_COLS;
+        for (int i = 0; i < endOffset; ++i) {
+            scenario.advanceMilliseconds(LAST_MESSAGE_SCROLL_INTERVAL_MS);
+        }
+        scenario.capture("idle_last_message_metadata",
+                         "Idle > Last Message metadata end", "IDLE");
     }
     {
         Scenario scenario(writer);
@@ -536,6 +585,23 @@ void captureSettings(CaptureWriter &writer) {
     }
     {
         Scenario scenario(writer);
+        selectSettings(scenario, kSettingsScrollSpeedIndex);
+        // Default Fast cycles through Fastest, Slow, Normal, then back to Fast.
+        const char *speedIds[] = {
+            "settings_scroll_fastest", "settings_scroll_slow",
+            "settings_scroll_normal", "settings_scroll_fast"
+        };
+        const char *speedLabels[] = {"Fastest", "Slow", "Normal", "Fast"};
+        for (int i = 0; i < UI_SCROLL_SPEED_COUNT; ++i) {
+            scenario.press(UI_BTN_OK);
+            scenario.capture(speedIds[i],
+                             settingsPath(kSettingsScrollSpeedIndex) + " > " +
+                                 speedLabels[i],
+                             "SETTINGS");
+        }
+    }
+    {
+        Scenario scenario(writer);
         selectSettings(scenario, kSettingsEraseIndex);
         scenario.press(UI_BTN_OK);
         scenario.capture("confirm_erase_no",
@@ -579,6 +645,230 @@ void captureRics(CaptureWriter &writer) {
     }
 }
 
+void regressionExpect(bool condition, const std::string &message) {
+    if (!condition) throw std::runtime_error("Scrolling regression: " + message);
+}
+
+void regressionAdvance(UIHandler &ui, int64_t milliseconds) {
+    host_esp_timer_advance_ms(milliseconds);
+    ui.getRedrawFlag();
+}
+
+void checkLastMessageInterval(UIHandler &ui, UIScrollSpeed speed, int interval) {
+    ui._state = UI_STATE_IDLE;
+    ui.setScrollSpeed(speed);
+    ui.setLastMessagePreview("1234567890123456789012");
+    regressionAdvance(ui, interval - 1);
+    regressionExpect(ui._lastMessageScrollOffset == 0,
+                     "Last Message advanced before its interval at speed " +
+                         std::to_string(speed));
+    regressionAdvance(ui, 1);
+    regressionExpect(ui._lastMessageScrollOffset == 1,
+                     "Last Message missed its exact interval at speed " +
+                         std::to_string(speed));
+}
+
+void checkIdentityInterval(UIHandler &ui, UIScrollSpeed speed, int interval) {
+    ui._state = UI_STATE_IDLE;
+    ui.setLastMessagePreview(nullptr);
+    ui.setScrollSpeed(speed);
+    ui.setNetworkStatus("LONGCALLSIGN", "Pager", "Repeater", 8);
+    regressionExpect(ui._idleStatusCycleLength > 0, "identity ticker fixture is static");
+    regressionAdvance(ui, interval - 1);
+    regressionExpect(ui._idleStatusScrollOffset == 0,
+                     "identity advanced before its interval at speed " +
+                         std::to_string(speed));
+    regressionAdvance(ui, 1);
+    regressionExpect(ui._idleStatusScrollOffset == 1,
+                     "identity missed its exact interval at speed " +
+                         std::to_string(speed));
+}
+
+void checkNetworkInterval(UIHandler &ui, UIScrollSpeed speed, int interval) {
+    ui.setLastMessagePreview(nullptr);
+    ui.setScrollSpeed(speed);
+    ui.setNetworkStatus("CALL", "Pager", "Long Repeater Network Name", 8);
+    ui._state = UI_STATE_NETWORK;
+    regressionExpect(ui._networkNameCycleLength > 0, "network ticker fixture is static");
+    regressionAdvance(ui, interval - 1);
+    regressionExpect(ui._networkNameScrollOffset == 0,
+                     "network advanced before its interval at speed " +
+                         std::to_string(speed));
+    regressionAdvance(ui, 1);
+    regressionExpect(ui._networkNameScrollOffset == 1,
+                     "network missed its exact interval at speed " +
+                         std::to_string(speed));
+}
+
+void checkMessageIntervals(UIHandler &ui, UIScrollSpeed speed, int interval) {
+    ui.setScrollSpeed(speed);
+    ui._state = UI_STATE_MESSAGE_DETAIL;
+    ui._msgDetailTotalLines = 10;
+    ui._msgDetailScroll = 0;
+    ui._msgDetailBackSelected = false;
+    ui._msgDetailAutoScrollPaused = false;
+    ui._msgDetailLastScrollMs = esp_timer_get_time() / 1000;
+    regressionAdvance(ui, interval - 1);
+    regressionExpect(ui._msgDetailScroll == 0,
+                     "message detail advanced before its interval at speed " +
+                         std::to_string(speed));
+    regressionAdvance(ui, 1);
+    regressionExpect(ui._msgDetailScroll == 1,
+                     "message detail missed its exact interval at speed " +
+                         std::to_string(speed));
+
+    ui._state = UI_STATE_POPUP_MESSAGE;
+    ui._popupTotalLines = 10;
+    ui._popupScrollOffset = 0;
+    ui._popupLastScrollMs = esp_timer_get_time() / 1000;
+    regressionAdvance(ui, interval - 1);
+    regressionExpect(ui._popupScrollOffset == 0,
+                     "popup advanced before its interval at speed " +
+                         std::to_string(speed));
+    regressionAdvance(ui, 1);
+    regressionExpect(ui._popupScrollOffset == 1,
+                     "popup missed its exact interval at speed " +
+                         std::to_string(speed));
+}
+
+void expectCombinedAndTicker(UIHandler &ui, const std::string &expected,
+                             const std::string &label) {
+    regressionExpect(expected == ui._lastMessagePreview, label + " combined text");
+    const std::string duplicated = expected + "   " + expected;
+    regressionExpect(duplicated == ui._lastMessageTicker, label + " duplicated ticker");
+    regressionExpect(ui._lastMessageCycleLength ==
+                         static_cast<int>(expected.size()) + TICKER_WRAP_SPACING,
+                     label + " cycle length");
+}
+
+void runScrollingRegressionTests(const std::string &buildDir) {
+    UIHandler ui(11, 12, 18, 21, 16, 17);
+    char callsign[] = "EXAMPLE";
+    regressionExpect(ui.init(callsign, "UI_REGRESSION", "host", ESP_LOG_NONE) == 0,
+                     "UIHandler init");
+    ui.setXTIME(false);
+
+    regressionExpect(UI_SCROLL_SPEED_DEFAULT == UI_SCROLL_SPEED_FAST,
+                     "default speed is not Fast");
+    regressionExpect(UI_ACTION_SCROLL_SPEED_CHANGED == 13, "Settings action is not 13");
+    regressionExpect(UI_LAST_MESSAGE_COMBINED_MAX == 353, "combined buffer capacity");
+    regressionExpect(UI_LAST_MESSAGE_TICKER_MAX == 708, "ticker buffer capacity");
+    regressionExpect(ui.getScrollSpeed() == UI_SCROLL_SPEED_FAST,
+                     "initial speed is not Fast");
+    ui.setScrollSpeed(static_cast<UIScrollSpeed>(-1));
+    regressionExpect(ui.getScrollSpeed() == UI_SCROLL_SPEED_FAST,
+                     "negative speed was not sanitized");
+    ui.setScrollSpeed(static_cast<UIScrollSpeed>(UI_SCROLL_SPEED_COUNT));
+    regressionExpect(ui.getScrollSpeed() == UI_SCROLL_SPEED_FAST,
+                     "out-of-range speed was not sanitized");
+
+    // Fast must retain the original bases; every other speed is checked at the
+    // exact boundary for all five automatic timers.
+    regressionExpect(MESSAGE_SCROLL_INTERVAL_MS == 3000, "Fast message base changed");
+    regressionExpect(LAST_MESSAGE_SCROLL_INTERVAL_MS == 200, "Fast Last Message base changed");
+    regressionExpect(IDLE_STATUS_SCROLL_INTERVAL_MS == 300, "Fast identity base changed");
+    regressionExpect(NETWORK_NAME_SCROLL_INTERVAL_MS == 200, "Fast network base changed");
+    const UIScrollSpeed speeds[] = {
+        UI_SCROLL_SPEED_SLOW, UI_SCROLL_SPEED_NORMAL,
+        UI_SCROLL_SPEED_FAST, UI_SCROLL_SPEED_FASTEST
+    };
+    const int lastIntervals[] = {400, 300, 200, 100};
+    const int identityIntervals[] = {600, 450, 300, 150};
+    const int networkIntervals[] = {400, 300, 200, 100};
+    const int messageIntervals[] = {6000, 4500, 3000, 1500};
+    for (int i = 0; i < UI_SCROLL_SPEED_COUNT; ++i) {
+        checkLastMessageInterval(ui, speeds[i], lastIntervals[i]);
+        checkIdentityInterval(ui, speeds[i], identityIntervals[i]);
+        checkNetworkInterval(ui, speeds[i], networkIntervals[i]);
+        checkMessageIntervals(ui, speeds[i], messageIntervals[i]);
+    }
+
+    ui._state = UI_STATE_IDLE;
+    ui.setScrollSpeed(UI_SCROLL_SPEED_FAST);
+    ui.setLastMessagePreview("short");
+    regressionExpect(ui._lastMessageCycleLength == 0, "short Last Message has a cycle");
+    regressionExpect(!ui.isLastMessageTickerActive(), "short Last Message is active");
+    regressionAdvance(ui, 10000);
+    regressionExpect(ui._lastMessageScrollOffset == 0, "short Last Message moved");
+    regressionExpect(strcmp(ui._lastMessageTicker, "short") == 0,
+                     "short Last Message buffer changed");
+
+    const std::string base = "1234567890123456789012";
+    ui.setLastMessagePreview(base.c_str());
+    regressionExpect(ui.isLastMessageTickerActive(), "long Last Message is inactive");
+    regressionExpect(ui._lastMessageCycleLength == 25, "ticker cycle is not length + 3");
+    regressionExpect(base + "   " + base == ui._lastMessageTicker,
+                     "ticker does not contain exactly three wrap spaces");
+    for (int i = 0; i < 24; ++i) regressionAdvance(ui, 200);
+    regressionExpect(ui._lastMessageScrollOffset == 24, "ticker advanced incorrectly");
+    regressionAdvance(ui, 200);
+    regressionExpect(ui._lastMessageScrollOffset == 0, "ticker did not wrap modulo cycle");
+
+    constexpr long timestamp = 1735689600;  // 2025-01-01 00:00:00 UTC
+    ui.setLastMessagePreview("message", 1234567, "Example Alpha", -81, timestamp);
+    expectCombinedAndTicker(
+        ui, "message - Example Alpha - 2025-01-01 00:00 -81 dBm",
+        "RIC comment/known metadata");
+
+    ui.setLastMessagePreview("message", 777, "", -103, timestamp);
+    expectCombinedAndTicker(
+        ui, "message - 777 - 2025-01-01 00:00 -103 dBm",
+        "numeric RIC fallback");
+
+    ui.setLastMessagePreview("message", 123, nullptr, -1, 0);
+    expectCombinedAndTicker(ui, "message - 123 - Time unknown RSSI unknown",
+                            "unknown metadata");
+
+    // Exercise the entire reserved suffix as well as the original maximum
+    // preview length. The fixed metadata outside the comment is 30 bytes.
+    const std::string longest(UI_MESSAGE_MAX - 1, 'x');
+    const std::string longComment(66, 'R');
+    const std::string suffix =
+        " - " + longComment + " - 2025-01-01 00:00 -81 dBm";
+    regressionExpect(suffix.size() == UI_LAST_MESSAGE_SUFFIX_MAX,
+                     "maximum suffix fixture is not 96 bytes");
+    ui.setLastMessagePreview(longest.c_str(), 1234567, longComment.c_str(), -81, timestamp);
+    expectCombinedAndTicker(ui, longest + suffix, "maximum message/suffix");
+
+    ui.setLastMessagePreview("line\nbreak", 42, "RIC\r\nname", -1, 0);
+    regressionExpect(strchr(ui._lastMessagePreview, '\n') == nullptr &&
+                         strchr(ui._lastMessagePreview, '\r') == nullptr &&
+                         strchr(ui._lastMessageTicker, '\n') == nullptr &&
+                         strchr(ui._lastMessageTicker, '\r') == nullptr,
+                     "combined metadata was not sanitized");
+
+    ui._state = UI_STATE_SETTINGS;
+    ui._settingsSelected = 6;
+    ui.setScrollSpeed(UI_SCROLL_SPEED_SLOW);
+    const UIScrollSpeed expectedCycle[] = {
+        UI_SCROLL_SPEED_NORMAL, UI_SCROLL_SPEED_FAST,
+        UI_SCROLL_SPEED_FASTEST, UI_SCROLL_SPEED_SLOW
+    };
+    for (UIScrollSpeed expected : expectedCycle) {
+        ui.handleButton(UI_BTN_OK);
+        regressionExpect(ui.getScrollSpeed() == expected, "Settings speed cycle");
+        int index = -1;
+        regressionExpect(ui.getPendingAction(&index) == UI_ACTION_SCROLL_SPEED_CHANGED,
+                         "Settings did not issue action 13");
+    }
+
+    std::ofstream report(buildDir + "/scrolling_regressions.txt");
+    regressionExpect(static_cast<bool>(report), "cannot write regression report");
+    report << "status=PASS\n"
+           << "automatic_timers=5\n"
+           << "speeds=4\n"
+           << "timer_interval_cases=20\n"
+           << "timer_boundary_checks=40\n"
+           << "fast_bases=3000,200,300,200\n"
+           << "ticker_wrap_spacing=3\n"
+           << "metadata_cases=5\n"
+           << "settings_action=13\n";
+    report.close();
+    regressionExpect(static_cast<bool>(report), "cannot finish regression report");
+    std::cout << "Scrolling regression checks passed: 5 timers x 4 speeds, "
+                 "ticker/metadata, and Settings action 13\n";
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -589,6 +879,7 @@ int main(int argc, char **argv) {
     try {
         setenv("TZ", "UTC", 1);
         tzset();
+        runScrollingRegressionTests(argv[1]);
         writeFirmwareMenus(argv[1]);
         CaptureWriter writer(argv[1]);
         captureStartupAndIdle(writer);
