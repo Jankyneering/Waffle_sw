@@ -1,10 +1,13 @@
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import struct
 import sys
+import tempfile
 import unittest
 from unittest import mock
 import zlib
@@ -50,6 +53,22 @@ def read_png(path):
         if scanlines[y * stride] != 0:
             raise AssertionError(f"{path.name}: unexpected row filter")
     return data, width, height, scanlines
+
+
+def read_ui_pixels(path):
+    """Sample the 4x PNG back to one boolean per original UI pixel."""
+    _, width, height, scanlines = read_png(path)
+    if (width, height) != (512, 256):
+        raise AssertionError(f"{path.name}: unexpected rendered dimensions")
+    stride = width + 1
+    scale = 4
+    return [
+        [
+            scanlines[(y * scale) * stride + 1 + x * scale] != 0
+            for x in range(128)
+        ]
+        for y in range(64)
+    ]
 
 
 class GeneratedUiDocsTests(unittest.TestCase):
@@ -130,6 +149,9 @@ class GeneratedUiDocsTests(unittest.TestCase):
             "blank",
             "idle_empty",
             "idle_example",
+            "idle_last_message_scrolled",
+            "idle_last_message_wrapped",
+            "idle_last_message_metadata",
             "idle_status_scrolled",
             "network_initial",
             "network_scrolled",
@@ -149,6 +171,16 @@ class GeneratedUiDocsTests(unittest.TestCase):
             "rics_empty",
             "about_from_root",
             "about_from_settings",
+            "settings_mode_auto",
+            "settings_mode_wifi_rf",
+            "settings_mode_wifi_only",
+            "settings_mode_rf_only",
+            "settings_06_scroll_speed",
+            "settings_06_scroll_speed_changed",
+            "settings_scroll_slow",
+            "settings_scroll_normal",
+            "settings_scroll_fast",
+            "settings_scroll_fastest",
         }
         required_ids.update(f"messages_0{i}" for i in range(6))
         required_ids.update(f"rics_0{i}" for i in range(6))
@@ -156,6 +188,72 @@ class GeneratedUiDocsTests(unittest.TestCase):
         for capture in self.captures:
             self.assertTrue(capture["menu_path"])
             self.assertIsInstance(capture["navigation_buttons"], list)
+
+    def test_last_message_ticker_wrap_and_metadata(self):
+        by_id = {capture["id"]: capture for capture in self.captures}
+
+        def lower_region(capture_id):
+            rows = read_ui_pixels(OUTPUT_DIR / by_id[capture_id]["image"])
+            return [row[:126] for row in rows[41:]]
+
+        initial = lower_region("idle_example")
+        self.assertNotEqual(initial, lower_region("idle_last_message_scrolled"))
+        self.assertEqual(initial, lower_region("idle_last_message_wrapped"))
+        self.assertNotEqual(initial, lower_region("idle_last_message_metadata"))
+
+    def test_scrollbars_follow_selected_rows(self):
+        selections = []
+        for group in ("root", "settings", "message_options"):
+            menu = self.manifest["firmware_menus"][group]
+            for capture in self.captures:
+                if capture.get("capture_group") == group:
+                    selections.append((capture, capture["menu_index"], menu["count"]))
+
+        by_id = {capture["id"]: capture for capture in self.captures}
+        for prefix in ("messages_", "rics_"):
+            for selected in range(6):  # Five fixture rows plus Back.
+                capture_id = f"{prefix}0{selected}"
+                selections.append((by_id[capture_id], selected, 6))
+
+        for capture, selected, total in selections:
+            with self.subTest(capture=capture["id"]):
+                rows = read_ui_pixels(OUTPUT_DIR / capture["image"])
+                actual_thumb = {
+                    y for y in range(17, 63) if rows[y][125] and rows[y][126]
+                }
+                thumb_height = max(4, 46 * 3 // total)
+                thumb_y = 17 + (46 - thumb_height) * selected // (total - 1)
+                expected_thumb = set(range(thumb_y, thumb_y + thumb_height))
+                self.assertEqual(actual_thumb, expected_thumb)
+
+    def test_scrollbars_absent_for_short_lists(self):
+        by_id = {capture["id"]: capture for capture in self.captures}
+        for capture_id in ("messages_empty", "rics_empty"):
+            with self.subTest(capture=capture_id):
+                rows = read_ui_pixels(OUTPUT_DIR / by_id[capture_id]["image"])
+                self.assertFalse(
+                    any(rows[y][x] for y in range(17, 63) for x in (125, 126))
+                )
+
+    def test_scroll_speed_cycle_coverage(self):
+        by_id = {capture["id"]: capture for capture in self.captures}
+        expected_labels = {
+            "settings_scroll_slow": "Slow",
+            "settings_scroll_normal": "Normal",
+            "settings_scroll_fast": "Fast",
+            "settings_scroll_fastest": "Fastest",
+        }
+        for capture_id, label in expected_labels.items():
+            with self.subTest(capture=capture_id):
+                self.assertTrue(
+                    by_id[capture_id]["menu_path"].endswith(
+                        f"Scroll speed > {label}"
+                    )
+                )
+        self.assertEqual(
+            by_id["settings_06_scroll_speed"]["framebuffer"]["sha256"],
+            by_id["settings_scroll_fast"]["framebuffer"]["sha256"],
+        )
 
     def test_capture_counts_and_labels_match_firmware_arrays(self):
         capture_source = (TOOL_DIR / "capture.cpp").read_text(encoding="utf-8")
@@ -199,6 +297,40 @@ class GeneratedUiDocsTests(unittest.TestCase):
             self.assertIn(f"]({image})", index)
         self.assertIs(self.manifest["hardware_verified"], False)
         self.assertIn("EXAMPLE FIXTURE DATA", self.manifest["fixture_disclosure"]["label"])
+
+
+class ScrollingRegressionTests(unittest.TestCase):
+    def test_real_capture_scrolling_regressions(self):
+        original_build_dir = render.BUILD_DIR
+        try:
+            with tempfile.TemporaryDirectory(prefix="waffle-scrolling-tests-") as temporary:
+                render.BUILD_DIR = Path(temporary) / "build"
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    render.compile_capture()
+                report_path = render.BUILD_DIR / "scrolling_regressions.txt"
+                report = dict(
+                    line.split("=", 1)
+                    for line in report_path.read_text(encoding="utf-8").splitlines()
+                )
+                expected = {
+                    "status": "PASS",
+                    "automatic_timers": "5",
+                    "speeds": "4",
+                    "timer_interval_cases": "20",
+                    "timer_boundary_checks": "40",
+                    "fast_bases": "3000,200,300,200",
+                    "ticker_wrap_spacing": "3",
+                    "metadata_cases": "5",
+                    "settings_action": "13",
+                }
+                for key, value in expected.items():
+                    with self.subTest(check=key):
+                        self.assertEqual(report.get(key), value)
+                self.assertEqual(set(report), set(expected))
+                self.assertIn("Scrolling regression checks passed", output.getvalue())
+        finally:
+            render.BUILD_DIR = original_build_dir
 
 
 class RendererUnitTests(unittest.TestCase):

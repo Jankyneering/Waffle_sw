@@ -75,6 +75,10 @@ public:
     // Enter continuous RX mode.
     int startRx();
 
+    // Stop reception and discard partial and queued messages.
+    // Returns 0 on success, -1 if the driver is not initialized.
+    int stopRx();
+
     // Poll radio hardware and process any pending data.
     // Returns number of decoded messages waiting.
     int available();

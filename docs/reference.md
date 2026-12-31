@@ -61,7 +61,10 @@ The firmware uses these mount settings:
 |-------------|---------------------|-----------------------|
 | `/spiffs/config.json` | JSON object with the configuration keys listed below. This includes RICs, WiFi passwords, and DAPNET/ntfy credentials. | Direct truncate-and-write. No temporary or backup file is used. |
 | `/spiffs/ringtones.json` | JSON object with the `CUSTOM_RINGTONES` array for IDs 6–15. | Writes a temporary file, rotates the old file to a backup, then renames the new file. |
-| `/spiffs/messages.csv` | One stored message per physical row. Canonical rows use version 3; the parser also accepts version 2. | Appends new messages. Edits rewrite the file. Restore uses a temporary file and backup rotation. |
+| `/spiffs/messages.csv` | One stored message per physical row. Canonical rows use version 3; the parser also accepts version 2. | Every append, clear, read/unread, and delete edit streams a complete replacement through a temporary file. At 256 valid messages, an append replaces the oldest. |
+| `/spiffs/messages.temp` | Temporary canonical message CSV used by appends, clears, and read/unread/delete edits. | Renamed over the current file after a successful rewrite; removed on failure or recovery. |
+| `/spiffs/messages.restore` | Temporary canonical CSV for an active staged restore. | Written one row at a time, then renamed over the current file by `MSG_RESTORE_END`. |
+| `/spiffs/messages.backup` | Previous message CSV retained during edit or restore rotation. | Removed after a successful commit, or restored if the current file is missing during recovery. |
 | `/spiffs/dapnet_last.txt` | One newline-terminated decimal Unix timestamp. It records the newest fetched DAPNET timestamp. | Direct truncate-and-write after the timestamp advances. |
 | `/spiffs/ntfy_last.txt` | Three newline-terminated text lines: configuration hash, last message ID, and timestamp baseline. | Direct truncate-and-write when the polling state changes. |
 
@@ -94,7 +97,8 @@ a new state file. Neither state file uses temporary-file rotation.
 | `/spiffs/ringtones.json.tmp` | Staged replacement for the custom-ringtone store |
 | `/spiffs/ringtones.json.bak` | Previous custom-ringtone store during replacement |
 | `/spiffs/messages.restore` | Staged canonical v3 rows during message restore |
-| `/spiffs/messages.backup` | Previous message store during restore |
+| `/spiffs/messages.backup` | Previous message store during edit or restore rotation |
+| `/spiffs/messages.temp` | Staged canonical v3 rows during appends, clears, and read/unread/delete edits |
 
 These files are normally absent after a successful operation. During boot
 recovery, the firmware handles message and ringtone files in the same way:
@@ -103,6 +107,12 @@ recovery, the firmware handles message and ringtone files in the same way:
   the active path.
 - If both the active file and backup exist, it removes the backup.
 - It removes the staged temporary file.
+
+Message recovery and commit errors are checked. A failed mutation is aborted,
+and a failed rollback preserves the backup for a later recovery attempt.
+Recovery also compacts a legacy oversized message store to the newest 256 valid
+rows before storage commands are enabled. Storage commands return
+`ERR:Storage not ready` until mounting, recovery, and compaction succeed.
 
 An interrupted direct write to `config.json`, `dapnet_last.txt`, or
 `ntfy_last.txt` has no equivalent backup recovery.
@@ -114,12 +124,12 @@ An interrupted direct write to `config.json`, `dapnet_last.txt`, or
 - `uploadfs` writes the host `waffle_platformio/data/` image. It can replace the
   device configuration, ringtones, and messages. Back up the pager first. See
   [Erase operations](development.md#erase-operations).
-- `MSG_CLEAR` removes `/spiffs/messages.restore` and
-  `/spiffs/messages.backup`, then truncates `/spiffs/messages.csv`. Other files
-  remain.
+- `MSG_CLEAR` cancels a staged restore and commits an empty staged file over
+  `/spiffs/messages.csv` using the same checked backup rotation as other message
+  edits. Other files remain.
 - `FACTORY_RESET` removes `/spiffs/config.json`, `/spiffs/messages.csv`, the
   active/temporary/backup custom-ringtone files, and the message
-  restore/backup files. It then restarts. It does not remove
+  restore/backup/temporary files. It then restarts. It does not remove
   `/spiffs/dapnet_last.txt` or `/spiffs/ntfy_last.txt`. It is not an NVS or
   whole-chip erase.
 - Full factory recovery or `erase_flash` can erase the application, SPIFFS, and
@@ -149,11 +159,14 @@ The checked-in `config.json` contains these defaults:
 | `DEBUG_VERBOSE` | `1` | `0` = off; `1` = RIC detail; `2` = RIC and message detail |
 | `BACKLIGHT_SLEEP_TIME` | `10` | Backlight timeout in seconds, 10–120 |
 | `DISPLAY_SLEEP_TIME` | `0` | LCD sleep in seconds, 10–300; `0` = never |
+| `SCROLL_SPEED` | `2` | Automatic scrolling: `0` = Slow, `1` = Normal, `2` = Fast, `3` = Fastest |
 | `FREQUENCY` | `439.98750` | Base radio frequency in MHz |
 | `OFFSET` | `0.00350` | Device-specific frequency correction in MHz |
 | `LOGGERS` | All `true` | Independent SYSTEM, MAIN, UI, LED, RADIO, WIFI, and SPIFFS loggers |
 | `ADDRESSES` | 32 blank slots | RIC configuration entries |
-| `WIFI_ENABLED` | `false` | Enable WiFi handover or ntfy operation |
+| `WIFI_RF_MODE` | `"rf_only"` | WiFi/RF mode: `auto`, `wifi_rf`, `wifi_only`, or `rf_only` |
+| `WIFI_RF_HANDOFF_TIMEOUT_SEC` | `600` | Auto no-RF timeout in seconds; integer 30–86400 |
+| `WIFI_ENABLED` | `false` | Legacy mode projection and migration fallback; see below |
 | `WIFI_CHECK_INTERVAL_MIN` | `5` | Periodic WiFi check interval in minutes |
 | `DAPNET_USER` | Empty | DAPNET username |
 | `DAPNET_PASS` | Empty | DAPNET password |
@@ -174,6 +187,77 @@ Current DAPNET requests use Basic Auth with the hardcoded
 `http://hampager.de/api/calls` endpoint. Credentials are sent over plaintext
 HTTP. Use DAPNET only on a trusted network. HTTPS guidance for credentials
 applies to the configurable ntfy endpoint, not this DAPNET endpoint.
+
+### WiFi/RF handoff modes
+
+`WIFI_RF_MODE` accepts these case-sensitive strings:
+
+| Mode | RF receiver | Runtime WiFi request |
+|------|-------------|----------------------|
+| `auto` | Always enabled | Off during the no-RF timeout; on at the timeout; off again after valid RF activity |
+| `wifi_rf` | Enabled | Enabled |
+| `wifi_only` | Asleep | Enabled |
+| `rf_only` | Enabled | Disabled |
+
+`WIFI_RF_HANDOFF_TIMEOUT_SEC` defaults to 600 seconds. It must be an integer
+from 30 through 86400 seconds, inclusive.
+
+Auto keeps RF receiving and starts a full no-RF timer at boot or when the mode
+is applied. It enables runtime WiFi at the exact timeout. Any valid decoded RF
+POCSAG message disables runtime WiFi and resets the full timer. Carrier noise,
+RSSI updates alone, and `SIM_MSG` do not count as RF activity. Auto runtime
+transitions change runtime requests only; they do not write flash or change the
+persisted mode or timeout.
+
+There are no WiFi-priority or RF-priority variants. The firmware does not
+perform cross-transport arbitration or deduplication between RF and WiFi messages.
+
+`WIFI_ENABLED` remains as a legacy projection of the configured mode: `true`
+for `auto`, `wifi_rf`, and `wifi_only`, and `false` for `rf_only`. It is not the
+live Auto runtime state. Use the `enabled` field in `WIFI_STATUS` for the
+current runtime WiFi request.
+
+When loading a configuration without `WIFI_RF_MODE`, legacy `WIFI_ENABLED=false`
+migrates to `rf_only`, and `true` migrates to `wifi_rf`. During a `WIFI_BEGIN`
+upload, a supplied new mode wins over legacy `enabled`. Older firmware ignores
+the new keys. Because it cannot sleep RF, Auto and WiFi-only configurations
+degrade to legacy WiFi+RF on that firmware.
+
+DAPNET, ntfy, and NTP operate only while runtime WiFi is enabled. Blocking scan,
+connect, HTTP, or NTP operations can delay the physical disconnect after the
+runtime request turns off. Push messages that arrive after runtime WiFi is
+disabled are ignored.
+
+### Automatic scrolling and Last Message metadata
+
+`SCROLL_SPEED` changes automatic timers only. Button-driven menu movement stays
+at one row per button press. A missing key in an older backup defaults to `2`;
+an invalid saved value also falls back to `2`. Factory images require `2`.
+Older firmware ignores the new key.
+
+| Automatic display area | Slow (`0`) | Normal (`1`) | Fast (`2`, default) | Fastest (`3`) |
+|------------------------|-----------:|-------------:|--------------------:|--------------:|
+| Message detail and popup | 6000 ms | 4500 ms | 3000 ms | 1500 ms |
+| Idle Last Message | 400 ms | 300 ms | 200 ms | 100 ms |
+| Idle identity banner | 600 ms | 450 ms | 300 ms | 150 ms |
+| Network name | 400 ms | 300 ms | 200 ms | 100 ms |
+
+Fast preserves the previous timing and is the second-fastest option. Horizontal
+tickers longer than their display window contain two copies of the text with
+three spaces between them. The offset wraps after the original text length plus
+those three spaces, so a short blank gap appears before the text repeats. Text
+that fits remains static.
+
+For a stored latest message, the idle Last Message ticker uses:
+
+```text
+<message> - <RIC comment or numeric RIC> - <YYYY-MM-DD HH:MM> <RSSI dBm>
+```
+
+The time uses the pager's local timezone. An unavailable or nonpositive
+timestamp produces `Time unknown`; RSSI `-1` produces `RSSI unknown`. The
+metadata is added before ticker construction, so it remains in the scrolling
+text instead of being cut off from a long message.
 
 ### RIC entries
 
@@ -264,19 +348,56 @@ Canonical version-3 CSV rows have this form:
 - Backslashes, carriage returns, and line feeds are escaped as `\\`, `\r`, and
   `\n`. Multiline text therefore occupies one physical row.
 - Message text is limited to 255 UTF-8 bytes.
-- The pager UI scans at most 64 CSV rows and shows at most 32 message summaries.
-- Normal message append does not enforce a 64-message total. `MSG_GET` returns
-  every valid stored row.
-- Staged message restore accepts at most 64 messages.
+- The store holds at most 256 valid messages. When full, a new append removes
+  the oldest valid row and keeps the newest 256. The same append migrates an
+  older oversized store down to this limit.
+- The pager UI exposes all 256 valid messages plus **Back**. Invalid physical
+  CSV rows are ignored. UI and serial edit indices count valid messages, so
+  they match the zero-based rows returned by `MSG_GET`.
+- `MSG_GET` returns every valid stored row. Staged message restore accepts at
+  most 256 messages.
+- Using the 640-byte row-buffer limit as a conservative bound, 256 rows occupy
+  at most 163840 bytes of payload per file before SPIFFS overhead. The
+  partition is 983040 bytes. Normal edit/restore rotation needs two complete
+  copies; the host capacity test conservatively reserves three copies plus 25%
+  for filesystem overhead and other data.
 
 A full WebUI backup uses `"format": "waffle-full-backup"` and `"version": 1`.
 It contains the complete configuration and message objects. Config-only and
 full backups contain credentials. Full backups also contain private messages.
-WebUI full-backup validation accepts at most 64 messages. A device with more
-than 64 valid rows can therefore fail full-backup creation; the WebUI does not
-truncate the backup to make it fit.
+WebUI full-backup validation accepts at most 256 messages. Boot/recovery
+compacts a legacy oversized store before reading it; the WebUI does not
+truncate a backup to make it fit.
 
-Message restore uses a temporary file and backup rotation. Configuration is
+Every append, read/unread, delete, and clear canonicalizes the valid rows into a
+complete staged file and drops invalid physical rows. The original remains in
+place until the staged file is complete and committed. A failed write, close,
+or commit leaves the original file in place; if commit rollback itself fails,
+the backup is preserved for recovery. Invalid outgoing addresses, timestamps,
+read flags, and unterminated text are rejected before modification. Staged
+appends are failure-atomic but rewrite the store on every message, increasing
+SPIFFS write amplification; device wear testing remains necessary.
+
+A store-generation change cancels stale pager popup actions, queued actions,
+and notifications from older generations. The firmware rebuilds the summary and
+index map before publishing a new generation; a summary read, seek, or close
+failure clears the map instead of publishing partial indices. Recovery runs
+before action validation and `MSG_GET`. If recovery restores a backup, it too
+reloads the map before advancing the generation; if that rebuild fails, recovery
+returns an error after invalidating the old generation. Summary validity stays
+latched false until a complete reload succeeds, so later actions and `MSG_GET`
+retry the rebuild instead of using an empty or partial map. Notification dequeue
+and popup publication use the same store lock, with a final generation check after
+ringtones or flashes. These rules prevent a rollover, restore, recovery, or
+message-order change from turning an old message index into an action on a
+different row. WebUI edits also supply the generation
+returned by `MSG_GET`; a stale generation is rejected before the device mutates
+the store.
+
+Message restore uses the same checked temporary-file commit and backup
+rotation as other edits. Any append, read/unread, delete, clear, or factory
+mutation cancels an active staged restore before changing the current store;
+later restore commands then report that no restore is active. Configuration is
 written before messages during a full WebUI restore. A later message failure
 can therefore leave the new configuration active.
 
@@ -344,10 +465,12 @@ ignored. For example, `MSG_CLEARjunk`, `FACTORY_RESETjunk`, and `REBOOTjunk`
 still execute those operations. Do not append comments or other text to a
 command.
 
-`RIC_SET`, `WIFI_SET`, `RINGTONE_SET`, `MSG_DELETE`, `MSG_READ`, and `SIM_MSG`
-parse numbers with `atoi`. A numeric prefix is accepted, and a nonnumeric or
-empty argument becomes zero. Always supply valid decimal arguments. Invalid
-`MSG_DELETE` or `MSG_READ` arguments can select raw row zero.
+`RIC_SET`, `WIFI_SET`, `RINGTONE_SET`, and `SIM_MSG` parse numbers with
+`atoi`. A numeric prefix is accepted, and a nonnumeric or empty argument becomes
+zero. Always supply valid decimal arguments. `MSG_DELETE` and `MSG_READ` instead
+require a complete nonnegative decimal index; trailing non-space text is
+rejected. `MSG_READ` accepts only read state `0` or `1`, defaulting to `1` when
+omitted. Invalid arguments return `ERR:Invalid index`.
 
 The serial transport depends on the build target:
 
@@ -368,7 +491,7 @@ not confirm destructive commands automatically. Use the commands carefully.
 | `PING` | Return `PONG`. |
 | `VERSION` | Return `VERSION:<CODE_REV>`. |
 | `STATUS` | Return uptime, RSSI, the raw `gotXTIME` pending flag as `xtime`, and free heap. This is not the separate `clockValid` flag. |
-| `WIFI_STATUS` | Return the enabled flag, WiFi state, and last DAPNET fetch time. |
+| `WIFI_STATUS` | Return `WIFI_STATUS:enabled=<enabled> state=<state> last_fetch=<timestamp> mode=<mode> timeout=<seconds> rf=<rf>`. This retains the original prefix and first three fields, then appends mode, timeout, and RF request. `enabled` is the runtime WiFi request. |
 | `NTFY_STATUS` | Return enabled, connected, state, last-poll, last-error, and message-count fields. Credentials and the message cursor are not included. |
 | `SPIFFS_LS` | List `/spiffs` names and available sizes between `FILES_BEGIN` and `FILES_END`. |
 | `SPLASH` | Hold the splash until a button event. A ready display also returns `OK:Splash shown` and `EVT:SCREEN`. |
@@ -395,9 +518,9 @@ not confirm destructive commands automatically. Use the commands carefully.
 | `CONFIG_BEGIN <header-json>` | Immediately apply supported general header fields and clear all 32 RIC slots in RAM. |
 | `RIC_SET <index> <entry-json>` | Set one RIC slot. Index is 0–31; the entry uses the RIC fields documented above. |
 | `CONFIG_END` | Save the current general and RIC configuration, then refresh message and RIC summaries. |
-| `WIFI_BEGIN <header-json>` | Immediately apply WiFi, DAPNET, ntfy, and time header fields, then clear all 32 network slots in RAM. |
+| `WIFI_BEGIN <header-json>` | Stage handoff mode/timeout, immediately apply other WiFi, DAPNET, ntfy, and time header fields, then clear all 32 network slots in RAM. |
 | `WIFI_SET <index> <network-json>` | Set one network. Index is 0–31. The object has `ssid` and `pass` strings of at most 31 and 63 bytes. |
-| `WIFI_END` | Save the current configuration and signal a WiFi reconfiguration. |
+| `WIFI_END` | Apply staged handoff settings, save the current configuration, and signal a WiFi reconfiguration. |
 | `RINGTONES_BEGIN` | Clear the staged library and start an active-checked custom-ringtone upload. |
 | `RINGTONE_SET <6-15> <entry-json>` | Stage one custom melody during the active upload. The entry uses the format documented above. |
 | `RINGTONES_END` | Save and activate the staged melody library. An active upload is required. |
@@ -419,17 +542,26 @@ WebUI uses `8` when an older backup does not contain the field.
 ntfy, WiFi-network, or custom-ringtone fields. It also does not refresh the RIC
 summaries.
 
-`WIFI_BEGIN` uses the lowercase header keys `enabled`, `interval`, `user`,
-`pass`, `ntfyEnabled`, `ntfyUrl`, `ntfyUser`, `ntfyPass`, `ntfyTopic`,
-`ntfyPollInterval`, and `timezone`. It also accepts `TIME_SOURCE` and
-`TIME_RIC_FALLBACK`. The interval is clamped to at least 1 minute, the ntfy poll
-interval to 5–3600 seconds, and the timezone to -12–+14 hours with minute
-rounding.
+`WIFI_BEGIN` uses the lowercase header keys `mode`, `handoffTimeoutSec`,
+`enabled`, `interval`, `user`, `pass`, `ntfyEnabled`, `ntfyUrl`, `ntfyUser`,
+`ntfyPass`, `ntfyTopic`, `ntfyPollInterval`, and `timezone`. It also accepts
+`TIME_SOURCE` and `TIME_RIC_FALLBACK`. The interval is clamped to at least 1
+minute, the ntfy poll interval to 5–3600 seconds, and the timezone to -12–+14
+hours with minute rounding.
+
+`mode` accepts `auto`, `wifi_rf`, `wifi_only`, or `rf_only`.
+`handoffTimeoutSec` must be an integer from 30 through 86400. A missing timeout
+preserves the current timeout. If `mode` is missing, legacy `enabled=true` maps
+to `wifi_rf` and `false` maps to `rf_only`; a supplied `mode` wins over
+`enabled`. An invalid mode returns `ERR:Invalid WiFi RF mode`, and an invalid
+timeout returns `ERR:Invalid WiFi RF handoff timeout`, before the other header
+fields are applied. `WIFI_END` applies and saves the staged handoff settings.
 
 Configuration and WiFi staging is not enforced or atomic. `RIC_SET`,
 `CONFIG_END`, `WIFI_SET`, and `WIFI_END` work without a preceding `BEGIN`.
-Each `END` saves current global state. Each `BEGIN` changes RAM immediately.
-Only ringtone upload and message restore enforce an active flag.
+Each `END` saves current global state. Each `BEGIN` changes its non-handoff RAM
+fields immediately; staged handoff settings apply at `WIFI_END`. Only ringtone
+upload and message restore enforce an active flag.
 
 Use a JSON object with the required fields. Some configuration handlers accept
 other JSON roots or missing fields and can return `OK` without applying the
@@ -447,29 +579,38 @@ full restore.
 
 | Command | Action |
 |---------|--------|
-| `MSG_GET` | Return every parseable v2/v3 row, reformatted as canonical v3, between `MSGS_BEGIN` and `MSGS_END`. There is no 64-row output cap. |
-| `MSG_CLEAR` | Abort a restore, remove restore/backup files, and truncate `messages.csv`. UI summaries are not refreshed. |
-| `MSG_DELETE <index>` | Delete the zero-based raw CSV row at `index`. The command reads and rewrites at most 64 rows. |
-| `MSG_READ <index> [read-state]` | For a parseable row, set the zero-based raw CSV row read state. The state is optional and defaults to `1`; zero means unread and nonzero means read. The command reads and rewrites at most 64 rows. An in-range invalid row is rewritten unchanged and returns `OK:Message updated`. |
+| `MSG_GET` | Return every parseable v2/v3 row, reformatted as canonical v3, between `MSGS_BEGIN <generation>` and `MSGS_END <generation>`. The rolling store contains at most 256 valid rows. A missing file returns an empty list after checked recovery. Recovery failure returns `ERR:Message read failed` before the begin marker. Read/format/close failures after the begin marker return the same error followed by the matching end marker so the transport can drain; every error stream must be rejected. |
+| `MSG_CLEAR [generation]` | Cancel a restore and commit an empty staged file over `messages.csv`. Refresh UI summaries and return success only after the commit succeeds. |
+| `MSG_DELETE <index> [generation]` | Delete the zero-based valid-message index at `index`, matching `MSG_GET`, through a streamed temporary-file rewrite. |
+| `MSG_READ <index> [read-state] [generation]` | Set the zero-based valid-message index read state through a streamed rewrite. The state is optional and defaults to `1`; only `0` (unread) and `1` (read) are accepted. Supply the state when supplying a generation. |
 | `MSG_RESTORE_BEGIN` | Start an empty, active-checked transactional message restore. |
-| `MSG_RESTORE <canonical-v3-row>` | Append one exact canonical version-3 row to the active staged restore. |
+| `MSG_RESTORE <canonical-v3-row>` | Append one exact canonical version-3 row to the active staged restore, up to 256 rows. |
 | `MSG_RESTORE_END` | Replace the active message store with the staged rows and return the restored count. An active restore is required. |
-| `FACTORY_RESET` | Remove configuration, messages, custom-ringtone files, and message restore/backup files, then restart. |
+| `FACTORY_RESET` | Remove configuration, messages, custom-ringtone files, and message restore/backup/temporary files, then restart. |
 
 `MSG_CLEAR` and `FACTORY_RESET` are destructive. `MSG_DELETE` and `MSG_READ`
-use raw row indices, while `MSG_GET` omits invalid rows. Their indices can
-therefore differ if the file contains invalid rows.
+use the same valid-message indices as `MSG_GET`; invalid physical CSV rows do
+not consume an index. A successful edit canonicalizes the valid rows and drops
+invalid physical rows.
 
-When `MSG_DELETE` or `MSG_READ` rewrites the file, it writes only the rows read,
-up to 64. Rows after the first 64 are lost. An out-of-range `MSG_DELETE` returns
-`OK:Message deleted` without deleting a row but still rewrites the file. An
-out-of-range `MSG_READ` returns `ERR:Invalid index` before the rewrite. Back up
-the store and avoid these edit commands when it contains more than 64 rows.
+The generation argument is optional for legacy raw-command compatibility. The
+WebUI sends the generation from the latest completely validated `MSG_GET`
+response. A malformed generation returns `ERR:Invalid generation`; a generation
+that does not match the current store returns `ERR:Stale message index`. Either
+error leaves the store and any active restore unchanged. The begin/end markers
+from one `MSG_GET` carry the same generation. Device message actions must not be
+enabled for a stream without a valid, matching generation pair.
 
-`MSG_CLEAR` returns `OK:Messages cleared` even if opening the file for
-truncation fails. Verify the result with `MSG_GET`.
+An out-of-range edit returns `ERR:Invalid index` without changing the store. A
+read, write, close, or rename failure returns `ERR:Message operation failed` and
+leaves the original file in place. Success is returned only after the temporary
+file is committed.
 
-A staged restore can contain at most 64 rows. Any inactive-state, row-limit,
+Successful `MSG_DELETE`, `MSG_READ`, and `MSG_CLEAR` operations refresh the UI
+summaries and index map before acknowledging success. A clear staging, close, or
+commit failure returns `ERR:Message clear failed` and preserves the original.
+
+A staged restore can contain at most 256 rows. Any inactive-state, row-limit,
 parse, canonical-format, write, or close error aborts the entire staged restore
 and removes its temporary file. `MSG_RESTORE_END` accepts an empty staged
 restore and commits zero rows.

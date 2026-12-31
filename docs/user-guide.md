@@ -26,7 +26,9 @@ flip mode, contrast, backlight, and electrical behavior are not simulated.
 - **OK** opens the selected item or confirms an action.
 - Root, settings, message, RIC, and option lists wrap at both ends.
 - Three rows are visible at once. A filled selection box marks the current row.
-- Up and down arrows show that more rows are available.
+- A right-edge scrollbar appears when more rows are available. Its thumb follows
+  the selected row, including **Back**, so movement remains visible between
+  similar rows. Message detail and popup views keep their existing arrows.
 
 On the idle screen, **OK** opens the root menu. **UP** and **DOWN** do nothing
 on that screen.
@@ -38,15 +40,17 @@ The idle screen shows:
 - A 7-character top-left ticker with `<CALLSIGN>-<PAGER NAME>-<REPEATER NAME>`.
   The repeater component is omitted until a name is learned.
 - `N unread` or `No new messages`.
-- The last message preview when one is available.
+- The last message preview, followed by its RIC name or numeric RIC, reception
+  time, and RSSI when those values are available.
 - WiFi state, an unread envelope, and RSSI bars when those inputs are present.
 - Local `HH:MM` only when a valid system clock is available. The clock can be
   set by a time RIC, WiFi/NTP, or `SET_TIME`.
 
 ![Idle screen with example unread message](ui/idle_example.png)
 
-The identity ticker advances one character every 300 ms when the combined text
-is longer than 7 characters. Clipping keeps it out of the clock and status icons.
+At the default Fast speed, the identity ticker advances one character every
+300 ms when the combined text is longer than 7 characters. Clipping keeps it out
+of the clock and status icons. **Settings → Scroll speed** changes this timer.
 
 ![Scrolled idle identity ticker](ui/idle_status_scrolled.png)
 
@@ -101,8 +105,8 @@ returns to the previous menu context.
 
 **Network** shows the current WiFi state or WiFi RSSI, live RF RSSI, the
 repeater-name sync RIC, and the learned name. It shows `Name: Unknown` when no
-name is available. Long names scroll in a 21-character window every 200 ms.
-**UP**, **OK**, or **DOWN** returns to the root menu.
+name is available. At the default Fast speed, long names scroll in a 21-character
+window every 200 ms. **UP**, **OK**, or **DOWN** returns to the root menu.
 
 ![Network status with example repeater name](ui/network_initial.png)
 
@@ -110,8 +114,10 @@ name is available. Long names scroll in a 21-character window every 200 ms.
 
 ## Messages
 
-The message list contains message rows and a final **Back** row. Three rows are
-visible at a time. An empty list shows `No messages` and **Back**.
+The message list contains up to 256 valid stored messages and a final **Back**
+row. Three rows are visible at a time, with a selected-row scrollbar at the
+right edge. An empty list shows `No messages` and **Back**. When all 256 slots
+are full, a new message replaces the oldest stored message.
 
 Each message row can contain:
 
@@ -139,10 +145,10 @@ The timestamp uses local time. A nonpositive timestamp produces `Time unknown`.
 - **OK** elsewhere in the detail opens message options.
 - Manual **UP** or **DOWN** pauses automatic detail scrolling.
 
-Unpaused detail and popup scrolling advances every 3000 ms and wraps to the
-top. The idle preview advances one byte every 200 ms when it is longer than 21
-bytes. The idle identity ticker advances every 300 ms, and the Network name
-ticker advances every 200 ms. These tickers advance independently.
+Unpaused detail and popup scrolling wraps to the top. The idle, identity, and
+Network tickers advance independently. **Settings → Scroll speed** controls all
+of these automatic intervals; see [Automatic scrolling](#automatic-scrolling)
+below.
 
 ### Message options
 
@@ -172,20 +178,58 @@ with **Yes** selected. An invalid index returns to idle.
 ![Mark-as-read confirmation](ui/mark_read_yes.png)
 
 **UP** or **DOWN** toggles Yes/No. **OK** returns to idle. Only **Yes** requests
-the mark-read action.
+the mark-read action. A store-generation change cancels stale popup actions and
+queued notifications from older generations, so an old index cannot act on a
+different message after a rollover or restore. The firmware checks the
+notification generation again after ringtones or screen flashes and before it
+opens the popup.
+
+## Automatic scrolling
+
+**Settings → Scroll speed** changes automatic timers only. Button-driven menu
+movement stays at one row per button press. **Fast** is the default, preserves
+the previous timing, and is the second-fastest option.
+
+| Automatic display area | Slow | Normal | Fast (default) | Fastest |
+|------------------------|-----:|-------:|---------------:|--------:|
+| Message detail and popup | 6000 ms | 4500 ms | 3000 ms | 1500 ms |
+| Idle Last Message | 400 ms | 300 ms | 200 ms | 100 ms |
+| Idle identity banner | 600 ms | 450 ms | 300 ms | 150 ms |
+| Network name | 400 ms | 300 ms | 200 ms | 100 ms |
+
+Horizontal tickers longer than their display window contain two copies of the
+text with three spaces between them. The offset wraps after the original text
+length plus those three spaces, so a short blank gap appears before the text
+repeats. Text that fits remains static.
+
+### Last Message metadata
+
+The idle Last Message ticker uses:
+
+```text
+<message> - <RIC comment or numeric RIC> - <YYYY-MM-DD HH:MM> <RSSI dBm>
+```
+
+The reception time uses the pager's local timezone. An unavailable or
+nonpositive timestamp produces `Time unknown`; RSSI `-1` produces
+`RSSI unknown`. Metadata is added before ticker construction, so it remains in
+the scrolling text instead of being cut off from a long message.
+
+![Last Message metadata at the end of the ticker](ui/idle_last_message_metadata.png)
 
 ## Settings
 
-The settings list contains ten entries. Dynamic values appear in the row text.
+The settings list contains eleven entries. Dynamic values appear in the row text.
 
 | Entry | Display and OK behavior |
 |-------|-------------------------|
 | `RICs` | Opens the RIC list |
-| `WiFi` | Shows `WiFi: On` or `WiFi: Off`; OK toggles it |
+| `WiFi` | Shows `Mode: Auto`, `Mode: WiFi+RF`, `Mode: WiFi only`, or `Mode: RF only`; OK cycles through the four modes, then saves |
 | `Message order` | Shows `Order: Newest` or `Order: Oldest`; OK toggles it |
 | `Debug log` | Cycles `Debug: Off`, `Debug: RIC`, and `Debug: Message` |
 | `Backlight` | Shows seconds; OK steps through 10–120 and wraps to 10 |
 | `LCD sleep` | Shows `Never` or seconds; OK steps 0 → 10…300 → 0 |
+| `Scroll speed` | Shows `Scroll: Slow`, `Normal`, `Fast`, or `Fastest`; OK cycles through the four speeds and saves |
 | `Erase messages` | Opens erase confirmation with **No** selected |
 | `Factory reset` | Opens factory confirmation with **No** selected |
 | `About` | Opens About and returns to Settings |
@@ -193,10 +237,36 @@ The settings list contains ten entries. Dynamic values appear in the row text.
 
 ![Settings with RICs selected](ui/settings_00_rics.png)
 
-![Backlight setting and scroll indicators](ui/settings_04_backlight.png)
+![Backlight setting and selected-row scrollbar](ui/settings_04_backlight.png)
+
+![Scroll speed set to Fast](ui/settings_06_scroll_speed.png)
 
 Value changes remain in Settings and request the corresponding firmware
 action.
+
+### WiFi and RF handoff
+
+Use the WebUI's **RF / WiFi mode** selector to choose **Auto**, **WiFi + RF**,
+**WiFi only**, or **RF only**. Auto keeps RF receiving and starts a full no-RF
+timer at boot or when the mode is applied. WiFi turns on at the exact timeout.
+Any valid decoded RF POCSAG message turns runtime WiFi off and restarts the
+full timer. Carrier noise, RSSI alone, and the message simulator do not count
+as RF activity. The default timeout is 600 seconds; valid values are whole
+numbers from 30 through 86400 seconds.
+
+**WiFi + RF** enables both transports. **WiFi only** enables WiFi and sleeps RF.
+**RF only** enables RF and disables WiFi. Auto runtime transitions do not write
+flash. DAPNET, ntfy, and NTP operate only while runtime WiFi is enabled;
+blocking network operations can delay the physical disconnect, and late push
+messages are ignored after runtime WiFi is disabled.
+
+The physical **Settings → WiFi** row is a four-mode selector. OK cycles through
+**Auto → WiFi+RF → WiFi only → RF only** and saves the selected mode. The row
+shows the configured mode; the WiFi status icon shows the live runtime request,
+so the icon can change while the Auto row remains selected. See the
+[firmware reference](reference.md#wifirf-handoff-modes) for the legacy
+`WIFI_ENABLED` projection, migration, older-firmware behavior, and serial status
+fields.
 
 ### Callsign and time settings
 
@@ -254,8 +324,9 @@ restarts the pager.
 
 Back up configuration and messages with the WebUI before you confirm a factory
 reset. Backups contain credentials, and full backups also contain private
-messages. Full-backup validation accepts at most 64 messages; a larger store
-can fail the backup. See [Stored messages and backups](reference.md#stored-messages-and-backups).
+messages. Full-backup validation accepts at most 256 messages. Boot/recovery
+compacts a legacy larger store before storage commands are enabled. See
+[Stored messages and backups](reference.md#stored-messages-and-backups).
 
 ## WebUI and further reference
 

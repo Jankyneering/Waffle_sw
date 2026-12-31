@@ -16,10 +16,15 @@
 #include "config.h"
 
 #define UI_MESSAGE_MAX 256
-#define UI_MSG_LIST_SIZE 32
+#define UI_MSG_LIST_SIZE 256
 #define UI_CALLSIGN_MAX 32
 #define UI_IDLE_STATUS_MAX 200
 #define UI_NETWORK_NAME_MAX 80
+#define UI_TICKER_WRAP_SPACING 3
+#define UI_LAST_MESSAGE_SUFFIX_MAX 96
+#define UI_LAST_MESSAGE_COMBINED_MAX (UI_MESSAGE_MAX + UI_LAST_MESSAGE_SUFFIX_MAX + 1)
+#define UI_LAST_MESSAGE_TICKER_MAX \
+    ((UI_LAST_MESSAGE_COMBINED_MAX - 1) * 2 + UI_TICKER_WRAP_SPACING + 1)
 
 typedef enum {
     UI_STATE_IDLE,            // Default: identity ticker, time, RSSI, unread indicator
@@ -46,6 +51,25 @@ typedef enum {
     UI_BTN_DOWN,
 } UIButton;
 
+// Configured transport mode. Values intentionally match RadioHandoffMode.
+typedef enum {
+    UI_WIFI_RF_MODE_AUTO = 0,
+    UI_WIFI_RF_MODE_WIFI_RF,
+    UI_WIFI_RF_MODE_WIFI_ONLY,
+    UI_WIFI_RF_MODE_RF_ONLY,
+    UI_WIFI_RF_MODE_COUNT,
+} UIWifiRfMode;
+
+typedef enum {
+    UI_SCROLL_SPEED_SLOW = 0,
+    UI_SCROLL_SPEED_NORMAL,
+    UI_SCROLL_SPEED_FAST,
+    UI_SCROLL_SPEED_FASTEST,
+    UI_SCROLL_SPEED_COUNT,
+} UIScrollSpeed;
+
+#define UI_SCROLL_SPEED_DEFAULT UI_SCROLL_SPEED_FAST
+
 // Pending actions from UI (returned by getPendingAction)
 #define UI_ACTION_NONE         0
 #define UI_ACTION_MARK_READ    1
@@ -55,11 +79,12 @@ typedef enum {
 #define UI_ACTION_FACTORY_RESET 5
 #define UI_ACTION_CALLSIGN_CHANGED 6
 #define UI_ACTION_RIC_TOGGLED  7
-#define UI_ACTION_WIFI_TOGGLED 8
+#define UI_ACTION_WIFI_RF_MODE_CHANGED 8
 #define UI_ACTION_MSG_ORDER_TOGGLED 9
 #define UI_ACTION_DEBUG_VERBOSE_CHANGED 10
 #define UI_ACTION_BACKLIGHT_TIME_CHANGED 11
 #define UI_ACTION_DISPLAY_SLEEP_TIME_CHANGED 12
+#define UI_ACTION_SCROLL_SPEED_CHANGED 13
 
 // Message summary for list display
 typedef struct {
@@ -108,9 +133,12 @@ public:
 
     // Message list data (called from main.cpp)
     void setMessageCount(int count);
+    void setMessageStoreGeneration(uint32_t generation);
     void setMessageSummary(int index, bool isRead, int address, int rssi,
                            const char *comment, const char *preview, long timestamp = 0);
-    void setLastMessagePreview(const char *preview);
+    void setLastMessagePreview(const char *preview, int address = -1,
+                               const char *ricName = nullptr, int rssi = -1,
+                               long timestamp = 0);
     void setUnreadCount(int count);
     void setMsgNewestFirst(bool newestFirst);
     bool getMsgNewestFirst();
@@ -120,6 +148,8 @@ public:
     int getBacklightSleepTime();
     void setDisplaySleepTime(int seconds);
     int getDisplaySleepTime();
+    void setScrollSpeed(UIScrollSpeed speed);
+    UIScrollSpeed getScrollSpeed();
 
     // RSSI override for message detail view (shows stored msg RSSI instead of live)
     void setMessageRSSI(int rssi);
@@ -134,6 +164,8 @@ public:
     void setWifiState(int state);  // 0=off, 1=scanning, 2=connecting, 3=fetching, 4=error, 5=ntfy
     void setWifiEnabled(bool enabled);
     bool getWifiEnabled();
+    void setWifiRfMode(UIWifiRfMode mode);
+    UIWifiRfMode getWifiRfMode();
     void setWifiRSSI(int rssi);
 
     // Identity and repeater status for the idle ticker and Network screen.
@@ -145,7 +177,9 @@ public:
 
     // Pending action from UI (mark read, delete, etc.) — polled by main.cpp
     // Returns action type, sets *msgIndex if applicable, clears pending
-    int getPendingAction(int *msgIndex);
+    int getPendingAction(int *msgIndex, uint32_t *actionGeneration = nullptr);
+    // Cancel a popup whose stored-message generation is no longer current.
+    void cancelMessagePopup();
 
     // Get current state (for main.cpp to know when popup is active)
     UIState getState();
@@ -220,7 +254,9 @@ private:
     int64_t _msgDetailLastScrollMs = 0;
     bool _msgNewestFirst = true;
     bool _hasLastMessage = false;
-    char _lastMessagePreview[UI_MESSAGE_MAX] = {};
+    char _lastMessagePreview[UI_LAST_MESSAGE_COMBINED_MAX] = {};
+    char _lastMessageTicker[UI_LAST_MESSAGE_TICKER_MAX] = {};
+    int _lastMessageCycleLength = 0;
     int _lastMessageScrollOffset = 0;
     int64_t _lastMessageLastScrollMs = 0;
 
@@ -237,6 +273,7 @@ private:
     int _debugVerbose = 1;
     int _backlightSleepTime = DEFAULT_BACKLIGHT_SLEEP_TIME;
     int _displaySleepTime = DEFAULT_DISPLAY_SLEEP_TIME;
+    UIScrollSpeed _scrollSpeed = UI_SCROLL_SPEED_DEFAULT;
     int _ricCount = 0;
     int _ricSelected = 0;
     int _ricScrollOffset = 0;
@@ -244,7 +281,8 @@ private:
 
     // WiFi state
     int _wifiState = 0;       // 0=off, 1=scanning, 2=connecting, 3=fetching, 4=error, 5=ntfy
-    bool _wifiEnabled = false;
+    bool _wifiEnabled = false;  // Live runtime request for the status icon
+    UIWifiRfMode _wifiRfMode = UI_WIFI_RF_MODE_RF_ONLY;
 
     // Identity and repeater-name tickers. Long text is duplicated with three
     // spaces between copies so the clipped viewport wraps without a blank frame.
@@ -268,10 +306,14 @@ private:
     // Pending action after confirmation (UI_ACTION_* constants)
     int _pendingAction = UI_ACTION_NONE;
     int _pendingMsgIndex = -1;
+    uint32_t _messageStoreGeneration = 0;
+    uint32_t _pendingActionGeneration = 0;
+    void setPendingAction(int action, int msgIndex);
 
     // Drawing helpers
     void drawRSSIbars(u8g2_t *_u8g2, u8g2_uint_t x, u8g2_uint_t y, int rssi);
     void createMenuBar(u8g2_t *_u8g2, const char *title);
+    void drawScrollbar(u8g2_t *_u8g2, int selectedIndex, int totalItems, int visibleItems);
     void drawState();
 
     // State draw functions

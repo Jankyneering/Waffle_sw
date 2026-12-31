@@ -29,7 +29,10 @@
 #define IDLE_STATUS_SCROLL_INTERVAL_MS 300
 #define NETWORK_NAME_COLS 21
 #define NETWORK_NAME_SCROLL_INTERVAL_MS 200
-#define TICKER_WRAP_SPACING 3
+#define TICKER_WRAP_SPACING UI_TICKER_WRAP_SPACING
+
+static void buildTicker(char *output, size_t outputSize, const char *base,
+                        int columns, int *cycleLength);
 
 // Settings menu items
 static const char *SETTINGS_ITEMS[] = {
@@ -39,12 +42,43 @@ static const char *SETTINGS_ITEMS[] = {
     "Debug log",
     "Backlight",
     "LCD sleep",
+    "Scroll speed",
     "Erase messages",
     "Factory reset",
     "About",
     "Back",
 };
-#define SETTINGS_COUNT 10
+#define SETTINGS_COUNT 11
+
+static const char *wifiRfModeLabel(UIWifiRfMode mode) {
+    switch (mode) {
+        case UI_WIFI_RF_MODE_AUTO:     return "Auto";
+        case UI_WIFI_RF_MODE_WIFI_RF:  return "WiFi+RF";
+        case UI_WIFI_RF_MODE_WIFI_ONLY: return "WiFi only";
+        case UI_WIFI_RF_MODE_RF_ONLY:
+        default:                       return "RF only";
+    }
+}
+
+static const char *scrollSpeedLabel(UIScrollSpeed speed) {
+    switch (speed) {
+        case UI_SCROLL_SPEED_SLOW:    return "Slow";
+        case UI_SCROLL_SPEED_NORMAL:  return "Normal";
+        case UI_SCROLL_SPEED_FASTEST: return "Fastest";
+        case UI_SCROLL_SPEED_FAST:
+        default:                      return "Fast";
+    }
+}
+
+static int scaledScrollInterval(int baseMs, UIScrollSpeed speed) {
+    switch (speed) {
+        case UI_SCROLL_SPEED_SLOW:    return baseMs * 2;
+        case UI_SCROLL_SPEED_NORMAL:  return baseMs * 3 / 2;
+        case UI_SCROLL_SPEED_FASTEST: return baseMs / 2;
+        case UI_SCROLL_SPEED_FAST:
+        default:                      return baseMs;
+    }
+}
 
 // Message options menu items
 static const char *MSG_OPTIONS[] = {
@@ -266,11 +300,51 @@ void UIHandler::displayMessage(const char *message, long timestamp) {
     _redrawFlag++;
 }
 
-void UIHandler::setLastMessagePreview(const char *preview) {
+void UIHandler::setLastMessagePreview(const char *preview, int address,
+                                      const char *ricName, int rssi, long timestamp) {
     _hasLastMessage = preview != nullptr;
     if (_hasLastMessage) {
-        strncpy(_lastMessagePreview, preview, sizeof(_lastMessagePreview) - 1);
-        _lastMessagePreview[sizeof(_lastMessagePreview) - 1] = 0;
+        // Preserve the original preview limit so the metadata suffix always has
+        // its own reserved space in the combined buffer.
+        strncpy(_lastMessagePreview, preview, UI_MESSAGE_MAX - 1);
+        _lastMessagePreview[UI_MESSAGE_MAX - 1] = 0;
+
+        if (address >= 0) {
+            char addressText[16];
+            const char *displayName = ricName;
+            if (displayName == nullptr || displayName[0] == 0) {
+                snprintf(addressText, sizeof(addressText), "%d", address);
+                displayName = addressText;
+            }
+
+            char timestampText[32];
+            bool timestampFormatted = false;
+            if (timestamp > 0) {
+                time_t rawTimestamp = static_cast<time_t>(timestamp);
+                struct tm timeInfo = {};
+                timestampFormatted = localtime_r(&rawTimestamp, &timeInfo) != nullptr &&
+                    strftime(timestampText, sizeof(timestampText), "%Y-%m-%d %H:%M",
+                             &timeInfo) > 0;
+            }
+            if (!timestampFormatted) {
+                snprintf(timestampText, sizeof(timestampText), "Time unknown");
+            }
+
+            char rssiText[32];
+            if (rssi == -1) {
+                snprintf(rssiText, sizeof(rssiText), "RSSI unknown");
+            } else {
+                snprintf(rssiText, sizeof(rssiText), "%d dBm", rssi);
+            }
+
+            const size_t previewLength = strlen(_lastMessagePreview);
+            snprintf(_lastMessagePreview + previewLength,
+                     sizeof(_lastMessagePreview) - previewLength,
+                     " - %s - %s %s", displayName, timestampText, rssiText);
+        }
+
+        // Sanitize after adding metadata so newlines in any component cannot
+        // break the single-line ticker.
         for (size_t i = 0; _lastMessagePreview[i] != 0; i++) {
             if (_lastMessagePreview[i] == '\r' || _lastMessagePreview[i] == '\n') {
                 _lastMessagePreview[i] = ' ';
@@ -279,6 +353,8 @@ void UIHandler::setLastMessagePreview(const char *preview) {
     } else {
         _lastMessagePreview[0] = 0;
     }
+    buildTicker(_lastMessageTicker, sizeof(_lastMessageTicker), _lastMessagePreview,
+                MESSAGE_TEXT_COLS, &_lastMessageCycleLength);
     _lastMessageScrollOffset = 0;
     _lastMessageLastScrollMs = esp_timer_get_time() / 1000;
     _redrawFlag++;
@@ -305,6 +381,29 @@ void UIHandler::setMessageCount(int count) {
     } else if (_msgSelected >= count) {
         _msgSelected = count > 0 ? count - 1 : 0;
     }
+}
+
+void UIHandler::setMessageStoreGeneration(uint32_t generation) {
+    DisplayLock lock(_displayMutex);
+    if (_messageStoreGeneration == generation) return;
+    _messageStoreGeneration = generation;
+    _pendingAction = UI_ACTION_NONE;
+    _pendingMsgIndex = -1;
+    _pendingActionGeneration = generation;
+    switch (_state) {
+    case UI_STATE_POPUP_MESSAGE:
+    case UI_STATE_MARK_READ:
+        _state = UI_STATE_IDLE;
+        break;
+    case UI_STATE_MESSAGE_DETAIL:
+    case UI_STATE_MESSAGE_OPTIONS:
+    case UI_STATE_CONFIRM_DELETE:
+        _state = UI_STATE_MESSAGES;
+        break;
+    default:
+        break;
+    }
+    _redrawFlag++;
 }
 
 void UIHandler::setMessageSummary(int index, bool isRead, int address, int rssi,
@@ -366,6 +465,29 @@ int UIHandler::getDisplaySleepTime() {
     return _displaySleepTime;
 }
 
+void UIHandler::setScrollSpeed(UIScrollSpeed speed) {
+    DisplayLock lock(_displayMutex);
+    switch (speed) {
+        case UI_SCROLL_SPEED_SLOW:
+        case UI_SCROLL_SPEED_NORMAL:
+        case UI_SCROLL_SPEED_FAST:
+        case UI_SCROLL_SPEED_FASTEST:
+            break;
+        default:
+            speed = UI_SCROLL_SPEED_DEFAULT;
+            break;
+    }
+    if (_scrollSpeed != speed) {
+        _scrollSpeed = speed;
+        _redrawFlag++;
+    }
+}
+
+UIScrollSpeed UIHandler::getScrollSpeed() {
+    DisplayLock lock(_displayMutex);
+    return _scrollSpeed;
+}
+
 void UIHandler::setRicCount(int count) {
     if (count < 0) count = 0;
     if (count > 32) count = 32;
@@ -403,6 +525,29 @@ void UIHandler::setWifiEnabled(bool enabled) {
 
 bool UIHandler::getWifiEnabled() {
     return _wifiEnabled;
+}
+
+void UIHandler::setWifiRfMode(UIWifiRfMode mode) {
+    DisplayLock lock(_displayMutex);
+    switch (mode) {
+        case UI_WIFI_RF_MODE_AUTO:
+        case UI_WIFI_RF_MODE_WIFI_RF:
+        case UI_WIFI_RF_MODE_WIFI_ONLY:
+        case UI_WIFI_RF_MODE_RF_ONLY:
+            break;
+        default:
+            mode = UI_WIFI_RF_MODE_RF_ONLY;
+            break;
+    }
+    if (_wifiRfMode != mode) {
+        _wifiRfMode = mode;
+        _redrawFlag++;
+    }
+}
+
+UIWifiRfMode UIHandler::getWifiRfMode() {
+    DisplayLock lock(_displayMutex);
+    return _wifiRfMode;
 }
 
 void UIHandler::setWifiRSSI(int rssi) {
@@ -499,12 +644,32 @@ const char *UIHandler::getEditedCallsign() {
     return _editCallsign;
 }
 
-int UIHandler::getPendingAction(int *msgIndex) {
+void UIHandler::setPendingAction(int action, int msgIndex) {
+    DisplayLock lock(_displayMutex);
+    _pendingAction = action;
+    _pendingMsgIndex = msgIndex;
+    _pendingActionGeneration = _messageStoreGeneration;
+}
+
+int UIHandler::getPendingAction(int *msgIndex, uint32_t *actionGeneration) {
+    DisplayLock lock(_displayMutex);
     int action = _pendingAction;
     if (msgIndex != nullptr) *msgIndex = _pendingMsgIndex;
+    if (actionGeneration != nullptr) *actionGeneration = _pendingActionGeneration;
     _pendingAction = UI_ACTION_NONE;
     _pendingMsgIndex = -1;
+    _pendingActionGeneration = _messageStoreGeneration;
     return action;
+}
+
+void UIHandler::cancelMessagePopup() {
+    DisplayLock lock(_displayMutex);
+    if (_state != UI_STATE_POPUP_MESSAGE && _state != UI_STATE_MARK_READ) return;
+    _state = UI_STATE_IDLE;
+    _pendingAction = UI_ACTION_NONE;
+    _pendingMsgIndex = -1;
+    _pendingActionGeneration = _messageStoreGeneration;
+    _redrawFlag++;
 }
 
 UIState UIHandler::getState() {
@@ -516,8 +681,7 @@ bool UIHandler::isMessageDetailAutoScrollEnabled() {
 }
 
 bool UIHandler::isLastMessageTickerActive() {
-    return _state == UI_STATE_IDLE && _hasLastMessage &&
-           strlen(_lastMessagePreview) > MESSAGE_TEXT_COLS;
+    return _state == UI_STATE_IDLE && _hasLastMessage && _lastMessageCycleLength > 0;
 }
 
 void UIHandler::goIdle() {
@@ -599,6 +763,34 @@ void UIHandler::createMenuBar(u8g2_t *u8g2, const char *title) {
     }
 }
 
+void UIHandler::drawScrollbar(u8g2_t *u8g2, int selectedIndex,
+                              int totalItems, int visibleItems) {
+    constexpr int trackX = 125;
+    constexpr int trackY = 17;
+    constexpr int trackWidth = 2;
+    constexpr int trackHeight = 46;
+    constexpr int minimumThumbHeight = 4;
+
+    if (totalItems <= 0 || visibleItems <= 0) return;
+    if (selectedIndex < 0) selectedIndex = 0;
+    if (selectedIndex >= totalItems) selectedIndex = totalItems - 1;
+    if (visibleItems > totalItems) visibleItems = totalItems;
+    if (totalItems <= visibleItems) return;
+
+    int thumbHeight = static_cast<int>(
+        (static_cast<int64_t>(trackHeight) * visibleItems) / totalItems);
+    if (thumbHeight < minimumThumbHeight) thumbHeight = minimumThumbHeight;
+    if (thumbHeight > trackHeight) thumbHeight = trackHeight;
+
+    const int travel = trackHeight - thumbHeight;
+    const int thumbY = trackY + static_cast<int>(
+        (static_cast<int64_t>(travel) * selectedIndex) / (totalItems - 1));
+
+    // A one-pixel track remains visible beside the two-pixel thumb.
+    u8g2_DrawVLine(u8g2, trackX + trackWidth - 1, trackY, trackHeight);
+    u8g2_DrawBox(u8g2, trackX, thumbY, trackWidth, thumbHeight);
+}
+
 // ============================================================
 // State dispatch
 // ============================================================
@@ -677,7 +869,9 @@ void UIHandler::drawIdle() {
     // Last message preview
     if (_hasLastMessage) {
         u8g2_DrawStr(&u8g2, 0, 40, "Last:");
-        u8g2_DrawStr(&u8g2, 0, 52, _lastMessagePreview + _lastMessageScrollOffset);
+        u8g2_SetClipWindow(&u8g2, 0, 40, MESSAGE_TEXT_COLS * 6 - 1, 63);
+        u8g2_DrawStr(&u8g2, -_lastMessageScrollOffset * 6, 52, _lastMessageTicker);
+        u8g2_SetMaxClipWindow(&u8g2);
     }
 }
 
@@ -726,12 +920,7 @@ void UIHandler::drawMenu() {
         }
     }
 
-    if (_menuScrollOffset > 0) {
-        u8g2_DrawBitmap(&u8g2, 118, 20, 1, 8, arrow_up);
-    }
-    if (_menuScrollOffset + visibleLines < MENU_COUNT) {
-        u8g2_DrawBitmap(&u8g2, 118, 50, 1, 8, arrow_down);
-    }
+    drawScrollbar(&u8g2, _menuSelected, MENU_COUNT, visibleLines);
 }
 
 void UIHandler::btnMenu(UIButton btn) {
@@ -851,6 +1040,9 @@ void UIHandler::drawMessages() {
             u8g2_SetDrawColor(&u8g2, 1);
         }
     }
+
+    // Include Back in both the item count and selected-row thumb position.
+    drawScrollbar(&u8g2, _msgSelected, _msgCount + 1, visibleLines);
 }
 
 void UIHandler::btnMessages(UIButton btn) {
@@ -870,12 +1062,10 @@ void UIHandler::btnMessages(UIButton btn) {
             _state = UI_STATE_MESSAGE_DETAIL;
             _msgDetailScroll = 0;
             _msgDetailBackSelected = false;
-            _pendingAction = UI_ACTION_NONE;
-            _pendingMsgIndex = _msgSelected;
             // Show this message's RSSI in the top bar
             setMessageRSSI(_messages[_msgSelected].rssi);
             // Signal main.cpp to load the full message
-            _pendingAction = 100; // Special: load message text
+            setPendingAction(100, _msgSelected); // Special: load message text
         }
         break;
     default:
@@ -1066,13 +1256,7 @@ void UIHandler::drawMessageOptions() {
         }
     }
 
-    // Scroll indicators (bitmap arrows)
-    if (_settingsScrollOffset > 0) {
-        u8g2_DrawBitmap(&u8g2, 118, 20, 1, 8, arrow_up);
-    }
-    if (_settingsScrollOffset + visibleLines < MSG_OPTIONS_COUNT) {
-        u8g2_DrawBitmap(&u8g2, 118, 50, 1, 8, arrow_down);
-    }
+    drawScrollbar(&u8g2, _settingsSelected, MSG_OPTIONS_COUNT, visibleLines);
 }
 
 void UIHandler::btnMessageOptions(UIButton btn) {
@@ -1087,14 +1271,12 @@ void UIHandler::btnMessageOptions(UIButton btn) {
         switch (_settingsSelected) {
         case 0: // Mark as read
             clearMessageRSSI();
-            _pendingAction = UI_ACTION_MARK_READ;
-            _pendingMsgIndex = _msgSelected;
+            setPendingAction(UI_ACTION_MARK_READ, _msgSelected);
             _state = UI_STATE_MESSAGES;
             break;
         case 1: // Mark as unread
             clearMessageRSSI();
-            _pendingAction = UI_ACTION_MARK_UNREAD;
-            _pendingMsgIndex = _msgSelected;
+            setPendingAction(UI_ACTION_MARK_UNREAD, _msgSelected);
             _state = UI_STATE_MESSAGES;
             break;
         case 2: // Delete
@@ -1145,8 +1327,7 @@ void UIHandler::btnMarkRead(UIButton btn) {
         break;
     case UI_BTN_OK:
         if (_confirmYes) {
-            _pendingAction = UI_ACTION_MARK_READ;
-            _pendingMsgIndex = _msgSelected;
+            setPendingAction(UI_ACTION_MARK_READ, _msgSelected);
         }
         _state = UI_STATE_IDLE;
         break;
@@ -1189,8 +1370,7 @@ void UIHandler::btnConfirmDelete(UIButton btn) {
     case UI_BTN_OK:
         clearMessageRSSI();
         if (_confirmYes) {
-            _pendingAction = UI_ACTION_DELETE_MSG;
-            _pendingMsgIndex = _msgSelected;
+            setPendingAction(UI_ACTION_DELETE_MSG, _msgSelected);
         }
         _state = UI_STATE_MESSAGES;
         break;
@@ -1218,10 +1398,10 @@ void UIHandler::drawSettings() {
         int idx = _settingsScrollOffset + i;
         int y = 28 + i * LINE_HEIGHT;
 
-        // Build display string (WiFi shows on/off state)
+        // Build display string (the mode row shows the configured transport mode)
         char itemBuf[32];
         if (idx == 1) {
-            snprintf(itemBuf, sizeof(itemBuf), "WiFi: %s", _wifiEnabled ? "On" : "Off");
+            snprintf(itemBuf, sizeof(itemBuf), "Mode: %s", wifiRfModeLabel(_wifiRfMode));
         } else if (idx == 2) {
             snprintf(itemBuf, sizeof(itemBuf), "Order: %s", _msgNewestFirst ? "Newest" : "Oldest");
         } else if (idx == 3) {
@@ -1235,6 +1415,8 @@ void UIHandler::drawSettings() {
             } else {
                 snprintf(itemBuf, sizeof(itemBuf), "LCD sleep: %ds", _displaySleepTime);
             }
+        } else if (idx == 6) {
+            snprintf(itemBuf, sizeof(itemBuf), "Scroll: %s", scrollSpeedLabel(_scrollSpeed));
         } else {
             snprintf(itemBuf, sizeof(itemBuf), "%s", SETTINGS_ITEMS[idx]);
         }
@@ -1249,13 +1431,7 @@ void UIHandler::drawSettings() {
         }
     }
 
-    // Scroll indicators (bitmap arrows)
-    if (_settingsScrollOffset > 0) {
-        u8g2_DrawBitmap(&u8g2, 118, 20, 1, 8, arrow_up);
-    }
-    if (_settingsScrollOffset + visibleLines < SETTINGS_COUNT) {
-        u8g2_DrawBitmap(&u8g2, 118, 50, 1, 8, arrow_down);
-    }
+    drawScrollbar(&u8g2, _settingsSelected, SETTINGS_COUNT, visibleLines);
 }
 
 void UIHandler::btnSettings(UIButton btn) {
@@ -1273,39 +1449,45 @@ void UIHandler::btnSettings(UIButton btn) {
             _ricSelected = 0;
             _ricScrollOffset = 0;
             break;
-        case 1: // WiFi toggle
-            _wifiEnabled = !_wifiEnabled;
-            _pendingAction = UI_ACTION_WIFI_TOGGLED;
+        case 1: // Cycle Auto -> WiFi+RF -> WiFi only -> RF only
+            _wifiRfMode = static_cast<UIWifiRfMode>(
+                (_wifiRfMode + 1) % UI_WIFI_RF_MODE_COUNT);
+            setPendingAction(UI_ACTION_WIFI_RF_MODE_CHANGED, -1);
             break;
         case 2:
             setMsgNewestFirst(!_msgNewestFirst);
-            _pendingAction = UI_ACTION_MSG_ORDER_TOGGLED;
+            setPendingAction(UI_ACTION_MSG_ORDER_TOGGLED, -1);
             break;
         case 3:
             setDebugVerbose((_debugVerbose + 1) % 3);
-            _pendingAction = UI_ACTION_DEBUG_VERBOSE_CHANGED;
+            setPendingAction(UI_ACTION_DEBUG_VERBOSE_CHANGED, -1);
             break;
         case 4:
             setBacklightSleepTime(_backlightSleepTime >= 120 ? 10 : _backlightSleepTime + 10);
-            _pendingAction = UI_ACTION_BACKLIGHT_TIME_CHANGED;
+            setPendingAction(UI_ACTION_BACKLIGHT_TIME_CHANGED, -1);
             break;
         case 5:
             setDisplaySleepTime(_displaySleepTime == 0 ? 10 : (_displaySleepTime >= 300 ? 0 : _displaySleepTime + 10));
-            _pendingAction = UI_ACTION_DISPLAY_SLEEP_TIME_CHANGED;
+            setPendingAction(UI_ACTION_DISPLAY_SLEEP_TIME_CHANGED, -1);
             break;
-        case 6: // Erase messages
+        case 6: // Cycle Slow -> Normal -> Fast -> Fastest
+            setScrollSpeed(static_cast<UIScrollSpeed>(
+                (_scrollSpeed + 1) % UI_SCROLL_SPEED_COUNT));
+            setPendingAction(UI_ACTION_SCROLL_SPEED_CHANGED, -1);
+            break;
+        case 7: // Erase messages
             _state = UI_STATE_CONFIRM_ERASE;
             _confirmYes = false;
             break;
-        case 7: // Factory reset
+        case 8: // Factory reset
             _state = UI_STATE_CONFIRM_FACTORY;
             _confirmYes = false;
             break;
-        case 8: // About
+        case 9: // About
             _aboutReturnState = UI_STATE_SETTINGS;
             _state = UI_STATE_ABOUT;
             break;
-        case 9: // Back
+        case 10: // Back
             _state = UI_STATE_MENU;
             break;
         }
@@ -1405,13 +1587,7 @@ void UIHandler::drawSetRics() {
         }
     }
 
-    // Scroll indicators
-    if (_ricScrollOffset > 0) {
-        u8g2_DrawBitmap(&u8g2, 118, 20, 1, 8, arrow_up);
-    }
-    if (_ricScrollOffset + visibleLines <= _ricCount) {
-        u8g2_DrawBitmap(&u8g2, 118, 50, 1, 8, arrow_down);
-    }
+    drawScrollbar(&u8g2, _ricSelected, _ricCount + 1, visibleLines);
 }
 
 void UIHandler::btnSetRics(UIButton btn) {
@@ -1431,8 +1607,7 @@ void UIHandler::btnSetRics(UIButton btn) {
         // on rics[] directly, then loadRicSummaries() refreshes our copy.
         // This avoids a fragile round-trip through UIHandler's local state.
         if (_ricSelected >= 0 && _ricSelected < _ricCount && _ricSelected < 32) {
-            _pendingAction = UI_ACTION_RIC_TOGGLED;
-            _pendingMsgIndex = _ricSelected;
+            setPendingAction(UI_ACTION_RIC_TOGGLED, _ricSelected);
         }
         break;
     default:
@@ -1474,7 +1649,7 @@ void UIHandler::btnConfirmErase(UIButton btn) {
         break;
     case UI_BTN_OK:
         if (_confirmYes) {
-            _pendingAction = UI_ACTION_ERASE_ALL;
+            setPendingAction(UI_ACTION_ERASE_ALL, -1);
         }
         _state = UI_STATE_SETTINGS;
         break;
@@ -1517,7 +1692,7 @@ void UIHandler::btnConfirmFactory(UIButton btn) {
         break;
     case UI_BTN_OK:
         if (_confirmYes) {
-            _pendingAction = UI_ACTION_FACTORY_RESET;
+            setPendingAction(UI_ACTION_FACTORY_RESET, -1);
         }
         _state = UI_STATE_SETTINGS;
         break;
@@ -1641,11 +1816,20 @@ void UIHandler::btnPopupMessage(UIButton btn) {
 
 int UIHandler::getRedrawFlag() {
     int64_t nowMs = esp_timer_get_time() / 1000;
+    const int messageScrollIntervalMs =
+        scaledScrollInterval(MESSAGE_SCROLL_INTERVAL_MS, _scrollSpeed);
+    const int lastMessageScrollIntervalMs =
+        scaledScrollInterval(LAST_MESSAGE_SCROLL_INTERVAL_MS, _scrollSpeed);
+    const int idleStatusScrollIntervalMs =
+        scaledScrollInterval(IDLE_STATUS_SCROLL_INTERVAL_MS, _scrollSpeed);
+    const int networkNameScrollIntervalMs =
+        scaledScrollInterval(NETWORK_NAME_SCROLL_INTERVAL_MS, _scrollSpeed);
+
     if (_state == UI_STATE_POPUP_MESSAGE) {
         int maxScroll = _popupTotalLines > MESSAGE_VISIBLE_LINES
                             ? _popupTotalLines - MESSAGE_VISIBLE_LINES
                             : 0;
-        if (maxScroll > 0 && nowMs - _popupLastScrollMs >= MESSAGE_SCROLL_INTERVAL_MS) {
+        if (maxScroll > 0 && nowMs - _popupLastScrollMs >= messageScrollIntervalMs) {
             _popupScrollOffset = _popupScrollOffset >= maxScroll ? 0 : _popupScrollOffset + 1;
             _popupLastScrollMs = nowMs;
             _redrawFlag++;
@@ -1655,7 +1839,7 @@ int UIHandler::getRedrawFlag() {
                             ? _msgDetailTotalLines - MESSAGE_VISIBLE_LINES
                             : 0;
         if (!_msgDetailBackSelected && maxScroll > 0 &&
-            nowMs - _msgDetailLastScrollMs >= MESSAGE_SCROLL_INTERVAL_MS) {
+            nowMs - _msgDetailLastScrollMs >= messageScrollIntervalMs) {
             _msgDetailScroll = _msgDetailScroll >= maxScroll ? 0 : _msgDetailScroll + 1;
             _msgDetailLastScrollMs = nowMs;
             _redrawFlag++;
@@ -1664,23 +1848,20 @@ int UIHandler::getRedrawFlag() {
 
     if (_state == UI_STATE_IDLE) {
         if (_idleStatusCycleLength > 0 &&
-            nowMs - _idleStatusLastScrollMs >= IDLE_STATUS_SCROLL_INTERVAL_MS) {
+            nowMs - _idleStatusLastScrollMs >= idleStatusScrollIntervalMs) {
             _idleStatusScrollOffset = (_idleStatusScrollOffset + 1) % _idleStatusCycleLength;
             _idleStatusLastScrollMs = nowMs;
             _redrawFlag++;
         }
-        if (_hasLastMessage) {
-            int messageLength = (int)strlen(_lastMessagePreview);
-            if (messageLength > MESSAGE_TEXT_COLS &&
-                nowMs - _lastMessageLastScrollMs >= LAST_MESSAGE_SCROLL_INTERVAL_MS) {
-                _lastMessageScrollOffset++;
-                if (_lastMessageScrollOffset >= messageLength) _lastMessageScrollOffset = 0;
-                _lastMessageLastScrollMs = nowMs;
-                _redrawFlag++;
-            }
+        if (_lastMessageCycleLength > 0 &&
+            nowMs - _lastMessageLastScrollMs >= lastMessageScrollIntervalMs) {
+            _lastMessageScrollOffset =
+                (_lastMessageScrollOffset + 1) % _lastMessageCycleLength;
+            _lastMessageLastScrollMs = nowMs;
+            _redrawFlag++;
         }
     } else if (_state == UI_STATE_NETWORK && _networkNameCycleLength > 0 &&
-               nowMs - _networkNameLastScrollMs >= NETWORK_NAME_SCROLL_INTERVAL_MS) {
+               nowMs - _networkNameLastScrollMs >= networkNameScrollIntervalMs) {
         _networkNameScrollOffset = (_networkNameScrollOffset + 1) % _networkNameCycleLength;
         _networkNameLastScrollMs = nowMs;
         _redrawFlag++;

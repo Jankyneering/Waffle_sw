@@ -288,6 +288,163 @@ class WebUiTests(unittest.TestCase):
         self.assertIn("RF-learned names expire when the RSSI bars decay", self.html)
         self.assertIn("WiFi-learned names expire on WiFi disconnect or AP loss.", self.html)
 
+    def test_scroll_speed_control_and_upload(self):
+        self.assertEqual(self.html.count('id="scrollSpeed"'), 1)
+        for value in (0, 1, 2, 3):
+            self.assertIn(f'<option value="{value}"', self.html)
+        self.assertIn('<option value="2" selected>Fast (current default)</option>', self.html)
+        self.assertIn(
+            "String([0, 1, 2, 3].includes(config.SCROLL_SPEED) ? config.SCROLL_SPEED : 2)",
+            self.html,
+        )
+        self.assertIn("const scrollSpeed = Number($('scrollSpeed').value);", self.html)
+        self.assertIn("!Number.isInteger(scrollSpeed) || scrollSpeed < 0 || scrollSpeed > 3", self.html)
+        header = self.html.split("await send('CONFIG_BEGIN ' + JSON.stringify({", 1)[1].split(
+            "}), 'OK:BEGIN');", 1
+        )[0]
+        self.assertIn("SCROLL_SPEED: scrollSpeed", header)
+        self.assertIn("Button-driven menu movement is unchanged.", self.html)
+
+    def test_full_backup_message_limit_uses_one_shared_constant(self):
+        self.assertEqual(self.html.count("const STORED_MESSAGE_LIMIT = 256;"), 1)
+        validator = self.html.split("function validateFullBackup(backup) {", 1)[1].split(
+            "function downloadFullBackup(backup)", 1
+        )[0]
+        self.assertIn("backup.messages.length > STORED_MESSAGE_LIMIT", validator)
+        self.assertIn("at most ${STORED_MESSAGE_LIMIT} entries", validator)
+        self.assertNotIn("backup.messages.length > 64", validator)
+        self.assertNotIn("at most 64 entries", validator)
+        self.assertEqual(self.html.count("validateFullBackup(backup);"), 2)
+        self.assertIn("const SCREEN_H = 64;", self.html)
+        self.assertIn("const NOTIFICATION_MELODY_MAX_NOTES = 64;", self.html)
+
+    def test_stored_message_actions_use_generations_and_common_refresh(self):
+        for element_id in (
+            "btnSelectAllMessages",
+            "btnClearMessageSelection",
+            "btnBulkMarkRead",
+            "btnBulkMarkUnread",
+            "btnBulkDeleteMessages",
+            "messageSelectionStatus",
+            "messageActionStatus",
+        ):
+            self.assertEqual(self.html.count(f'id="{element_id}"'), 1)
+        self.assertIn("timestamp = 0, storedIndex = null)", self.html)
+        self.assertIn("if (hasStoredIndex) entry.dataset.storedIndex", self.html)
+        self.assertIn("`MSG_DELETE ${index} ${generation}`", self.html)
+        self.assertIn("`MSG_READ ${index} ${readState} ${generation}`", self.html)
+        self.assertIn("`MSG_CLEAR ${generation}`", self.html)
+        self.assertIn("operation === 'delete' ? b - a : a - b", self.html)
+        self.assertIn("if (position + 1 < orderedIndices.length)", self.html)
+        self.assertIn("await refreshStoredMessageList(true);", self.html)
+        self.assertIn("mutateStoredMessages([], 'clear')", self.html)
+        self.assertIn("parseCustomMessageMutation(command)", self.html)
+        self.assertIn("runCustomMessageMutation(command, messageMutation)", self.html)
+        self.assertIn("Usage: MSG_DELETE <index> [generation]", self.html)
+        self.assertIn("Usage: MSG_READ <index> <0|1> [generation]", self.html)
+        self.assertIn("Usage: MSG_CLEAR [generation]", self.html)
+        self.assertIn("await refreshStoredMessagesFromDevice();", self.html)
+        self.assertIn("const messages = messageResult.messages;", self.html)
+        connect = self.html.split("async function connect() {", 1)[1].split(
+            "async function disconnect()", 1
+        )[0]
+        self.assertIn("await refreshStoredMessagesFromDevice();", connect)
+        self.assertNotIn("sendCommand('MSG_GET'", connect)
+        self.assertEqual(self.html.count("sendCommand('MSG_GET'"), 1)
+        self.assertIn("Clear Feed above only clears this browser view", self.html)
+
+    def test_bulk_continuation_revalidates_generation_and_identity(self):
+        self.assertIn("let lastValidatedMessageRows = [];", self.html)
+        render = self.html.split("function renderStoredMessageFeed(result) {", 1)[1].split(
+            "function clearFeed", 1
+        )[0]
+        self.assertIn(
+            "messages.map((message, index) => canonicalMessageRow(message, index))", render
+        )
+        self.assertIn("lastValidatedMessageRows = canonicalRows;", render)
+        mutation = self.html.split("async function mutateStoredMessages(indices, operation) {", 1)[1].split(
+            "function parseCustomMessageMutation", 1
+        )[0]
+        self.assertIn("if (orderedIndices.length > 1)", mutation)
+        self.assertIn("snapshotBulkContinuationTargets(orderedIndices)", mutation)
+        self.assertIn("parseBulkUint32Generation(lastValidatedMessageGeneration);", self.html)
+        self.assertIn("return current === 4294967295 ? 0 : current + 1;", self.html)
+        self.assertIn("value > 4294967295", self.html)
+        self.assertIn("targets.slice(position + 1)", self.html)
+        self.assertIn("lastValidatedMessageRows[target.index] !== target.identity", self.html)
+        self.assertIn("bulkContinuationTargets, position, generation", mutation)
+        refresh = mutation.split("if (position + 1 < orderedIndices.length) {", 1)[1]
+        self.assertLess(refresh.index("await refreshStoredMessageList(true);"), refresh.index("validateBulkContinuation("))
+
+    def test_validated_message_stream_generations_timeouts_and_drains(self):
+        self.assertIn("const MSG_GET_TOTAL_TIMEOUT_MS = 30000;", self.html)
+        self.assertIn("const MSG_GET_INACTIVITY_TIMEOUT_MS = 2500;", self.html)
+        self.assertIn("const MSG_GET_DRAIN_TIMEOUT_MS = 30000;", self.html)
+        self.assertIn("request.writeCompleted = true;", self.html)
+        self.assertIn("armMessageRequestTimers(request);", self.html)
+        self.assertIn("touchMessageRequest(request);", self.html)
+        self.assertIn("parseMessageBoundary(line, 'MSGS_BEGIN')", self.html)
+        self.assertIn("parseMessageBoundary(line, 'MSGS_END')", self.html)
+        self.assertIn("MSGS_BEGIN/MSGS_END generation mismatch", self.html)
+        self.assertIn("request.messages.length >= STORED_MESSAGE_LIMIT", self.html)
+        self.assertIn("request.messages.push(message);", self.html)
+        self.assertIn("result.epoch !== messageViewEpoch", self.html)
+        self.assertIn("await waitForMessageDrain();", self.html)
+        self.assertIn("error.code !== 'MSG_REQUEST_BUSY'", self.html)
+        self.assertIn("function handleMessageDrainLine(line, begin, end)", self.html)
+        self.assertIn("function fenceMessageDrain(drain)", self.html)
+        self.assertIn("Legacy MSG_GET stream has no generation", self.html)
+        for stale in (
+            "messagePollActive",
+            "messagePollNextIndex",
+            "messageStorageGeneration",
+            "settleMessageExport",
+            "Ignored invalid stored message",
+        ):
+            self.assertNotIn(stale, self.html)
+
+    def test_live_events_and_writer_fences_cancel_stale_mutations(self):
+        handle_line = self.html.split("function handleLine(line) {", 1)[1].split(
+            "// Serialized write queue", 1
+        )[0]
+        self.assertEqual(handle_line.count("invalidateStoredIndicesForLiveEvent();"), 2)
+        invalidation = self.html.split("function invalidateStoredIndices(reason, advanceEpoch = true) {", 1)[1].split(
+            "function invalidateStoredIndicesForLiveEvent()", 1
+        )[0]
+        self.assertIn("messageViewEpoch += 1;", invalidation)
+        self.assertIn("messageIndicesStale = true;", invalidation)
+        self.assertIn("messageMutationCancelEpoch = messageViewEpoch;", invalidation)
+        writer = self.html.split("function messageMutationWriteBlockReason(pending) {", 1)[1].split(
+            "function settlePing(value)", 1
+        )[0]
+        self.assertIn("pending.epoch !== messageViewEpoch", writer)
+        self.assertIn("lastValidatedMessageGeneration !== pending.generation", writer)
+        self.assertIn("options.messageMutation", writer)
+        self.assertGreaterEqual(writer.count("fenceError = writeFenceError();"), 3)
+        self.assertLess(writer.rindex("fenceError = writeFenceError();"), writer.index("localWriter.write(payload)"))
+        self.assertIn("failMessageRequest(activeMessageRequest", self.html)
+
+    def test_flash_entry_points_share_serial_operation_guards(self):
+        guard = self.html.split("function serialOperationBlockReason() {", 1)[1].split(
+            "function settleMessageMutation", 1
+        )[0]
+        for source in (
+            "messageMutationActive || messageMutationPending",
+            "messageExportActive || activeMessageRequest",
+            "messageStreamDrain",
+            "messageRestorePending",
+            "configUploadActive || configUploadPending || configExportResolve",
+            "fullBackupInProgress",
+        ):
+            self.assertIn(source, guard)
+        self.assertGreaterEqual(self.html.count("const serialBlock = serialOperationBlockReason();"), 6)
+        controls = self.html.split("function updateFlashOperationControls() {", 1)[1].split(
+            "function setInstallReady()", 1
+        )[0]
+        self.assertIn("$('btnOpenUpdate').disabled = blocked;", controls)
+        self.assertIn("$('btnEraseFlash').disabled = blocked;", controls)
+        self.assertIn("if (!beginFlashOperation()) return;", self.html)
+
     def test_tx_controls_are_absent(self):
         for identifier in (
             "POCSAG_TX",

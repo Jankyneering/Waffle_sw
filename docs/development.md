@@ -175,13 +175,29 @@ python tests/host/run_tests.py
 
 The Python code uses the standard library. Workflow tests also invoke the
 Bash and `sed` executables, so both must be on `PATH`. A host C++ compiler or
-Zig is required for the compiled repeater-name behavior test. On Windows, use
-Git Bash or WSL; Windows test execution is not verified by repository automation.
+Zig is required for the compiled repeater-name, radio-handoff,
+scrolling-configuration, and message-store behavior tests. On Windows, use Git
+Bash or WSL; Windows test execution is not verified by repository automation.
 
 The tests check packaging rules, factory data privacy, workflow syntax, WebUI
-controls, repeater-name sanitization and expiry, the known RX start sequence,
-and documentation consistency. They do not test radio registers, over-air
-reception, RSSI/WiFi expiry, or on-pager behavior.
+controls, repeater-name sanitization and expiry, radio-handoff policy (mode
+strings, timeout limits, exact timer boundaries, and RF-activity timer reset),
+handoff integration/source checks for factory defaults, legacy migration,
+runtime guards, and serial upload/status, scrolling-speed configuration and
+pager/WebUI application, rolling 256-message append/migration, valid-index
+read/unread/delete edits, staged append/clear failure preservation, checked
+recovery and commit rollback, boot compaction, restore cancellation,
+summary-read failure handling, validity-latched rebuild retries,
+map-before-generation publication, notification store-lock/generation checks,
+store-generation invalidation,
+generation-checked serial edits, embedded-HTML bulk identity/generation checks,
+strict serial parsing, write-failure preservation, SPIFFS capacity reserves,
+radio stop/start driver source invariants, the known RX start sequence, and
+documentation consistency. They do not exercise physical radio registers,
+over-air reception, actual RSSI/WiFi expiry, RF sleep/wake, WiFi disconnect
+timing, SPIFFS wear from staged full-store rewrites, task stack high-water
+marks, or on-pager behavior. Auto handoff, RF sleep/wake, rolling storage on the
+device, and the new scrolling/display behavior still require hardware verification.
 
 Test the code-generated UI documentation separately with a host C++ compiler:
 
