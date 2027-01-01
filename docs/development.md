@@ -185,8 +185,12 @@ strings, timeout limits, exact timer boundaries, and RF-activity timer reset),
 handoff integration/source checks for factory defaults, legacy migration,
 runtime guards, and serial upload/status, scrolling-speed configuration and
 pager/WebUI application, rolling 256-message append/migration, valid-index
-read/unread/delete edits, staged append/clear failure preservation, checked
-recovery and commit rollback, boot compaction, restore cancellation,
+read/unread/delete edits, staged append/clear failure preservation, read-only
+ambiguity checks, explicit message-only reset, SPIFFS shared-object alias and
+interrupted-copy and aliased-restore commit regressions, four-name reset,
+boot compaction, on-demand mount/ready recovery, active-restore mutation blocking,
+explicit abort and idle expiration, empty-alias and cleanup-failure regressions,
+failed-mutation generation invalidation,
 summary-read failure handling, validity-latched rebuild retries,
 map-before-generation publication, notification store-lock/generation checks,
 store-generation invalidation,

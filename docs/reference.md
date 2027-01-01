@@ -62,9 +62,9 @@ The firmware uses these mount settings:
 | `/spiffs/config.json` | JSON object with the configuration keys listed below. This includes RICs, WiFi passwords, and DAPNET/ntfy credentials. | Direct truncate-and-write. No temporary or backup file is used. |
 | `/spiffs/ringtones.json` | JSON object with the `CUSTOM_RINGTONES` array for IDs 6–15. | Writes a temporary file, rotates the old file to a backup, then renames the new file. |
 | `/spiffs/messages.csv` | One stored message per physical row. Canonical rows use version 3; the parser also accepts version 2. | Every append, clear, read/unread, and delete edit streams a complete replacement through a temporary file. At 256 valid messages, an append replaces the oldest. |
-| `/spiffs/messages.temp` | Temporary canonical message CSV used by appends, clears, and read/unread/delete edits. | Renamed over the current file after a successful rewrite; removed on failure or recovery. |
-| `/spiffs/messages.restore` | Temporary canonical CSV for an active staged restore. | Written one row at a time, then renamed over the current file by `MSG_RESTORE_END`. |
-| `/spiffs/messages.backup` | Previous message CSV retained during edit or restore rotation. | Removed after a successful commit, or restored if the current file is missing during recovery. |
+| `/spiffs/messages.temp` | Temporary canonical message CSV used by appends, clears, and read/unread/delete edits. | After a complete rewrite, commit removes the old current name, copies into a newly created current, byte-verifies it, removes staging, and reads current back. Failure leaves evidence for explicit reset. |
+| `/spiffs/messages.restore` | Temporary canonical CSV for an active staged restore. | Written one row at a time, then committed by `MSG_RESTORE_END` using the same remove-current/new-current copy and readback sequence. |
+| `/spiffs/messages.backup` | Legacy message-rotation name. | Never automatically restored or removed during probing; its presence is ambiguous and triggers the explicit message-only reset policy. |
 | `/spiffs/dapnet_last.txt` | One newline-terminated decimal Unix timestamp. It records the newest fetched DAPNET timestamp. | Direct truncate-and-write after the timestamp advances. |
 | `/spiffs/ntfy_last.txt` | Three newline-terminated text lines: configuration hash, last message ID, and timestamp baseline. | Direct truncate-and-write when the polling state changes. |
 
@@ -97,22 +97,46 @@ a new state file. Neither state file uses temporary-file rotation.
 | `/spiffs/ringtones.json.tmp` | Staged replacement for the custom-ringtone store |
 | `/spiffs/ringtones.json.bak` | Previous custom-ringtone store during replacement |
 | `/spiffs/messages.restore` | Staged canonical v3 rows during message restore |
-| `/spiffs/messages.backup` | Previous message store during edit or restore rotation |
+| `/spiffs/messages.backup` | Legacy message-rotation name; treated as ambiguous rather than automatically restored |
 | `/spiffs/messages.temp` | Staged canonical v3 rows during appends, clears, and read/unread/delete edits |
 
-These files are normally absent after a successful operation. During boot
-recovery, the firmware handles message and ringtone files in the same way:
+These files are normally absent after a successful operation. Custom-ringtone
+temporary/backup handling is separate from the message-store policy below.
 
-- If the active file is missing and its backup exists, it renames the backup to
-  the active path.
-- If both the active file and backup exist, it removes the backup.
-- It removes the staged temporary file.
+Message commits never rename a staged file over current. After validating both
+names, commit removes the old current name and verifies it is absent before
+creating the replacement. This prevents destination truncation of a possibly
+aliased object. The staged bytes are copied and compared, staging is removed,
+and current is read back; success requires a readable committed file. An alias
+therefore fails the copy/readback instead of being acknowledged as committed.
 
-Message recovery and commit errors are checked. A failed mutation is aborted,
-and a failed rollback preserves the backup for a later recovery attempt.
-Recovery also compacts a legacy oversized message store to the newest 256 valid
-rows before storage commands are enabled. Storage commands return
-`ERR:Storage not ready` until mounting, recovery, and compaction succeed.
+The library recovery probe is read-only: it rejects staged-name ambiguity and
+checks the complete current file for read errors. At boot, or before a pager
+action, an ambiguous message state causes an explicit reset of
+`messages.restore`, `messages.backup`, `messages.temp`, and `messages.csv`,
+followed by creation of an empty current file. An ordinary action that discovers
+ambiguity aborts; on-demand recovery retries before later radio/serial use.
+This favors availability over salvaging message history after an interrupted
+write. The reset does not remove or rewrite `config.json` or `ringtones.json`.
+That preservation guarantee is specific to message recovery: the pre-existing
+`format_if_mount_failed = true` mount policy can still format the whole
+partition after a mount failure, as noted above.
+
+An active staged restore is not treated as stale merely because it exists.
+Ordinary actions, including `MSG_GET` and competing radio/UI/serial mutations,
+are blocked without resetting its staged file. `MSG_RESTORE_END` uses a separate
+non-destructive validator. `MSG_RESTORE_ABORT` explicitly resets message history;
+60 seconds without restore activity also triggers that reset when the pager next
+checks the store, allowing later messages to be received. Aborted and boot-time
+stale restores use the same on-demand recovery path.
+
+Recovery compacts a clean legacy oversized message store to the newest 256 valid
+rows. A failed mount/recovery attempt returns `ERR:Storage not ready`, but it
+does not permanently latch that state: later radio and serial users retry
+SPIFFS registration and message-only recovery, marking storage ready only after
+success. Every on-demand recovery attempt and every restore-begin attempt
+reloads summaries and advances the generation before any following command,
+because current may already have changed on either outcome.
 
 An interrupted direct write to `config.json`, `dapnet_last.txt`, or
 `ntfy_last.txt` has no equivalent backup recovery.
@@ -124,9 +148,9 @@ An interrupted direct write to `config.json`, `dapnet_last.txt`, or
 - `uploadfs` writes the host `waffle_platformio/data/` image. It can replace the
   device configuration, ringtones, and messages. Back up the pager first. See
   [Erase operations](development.md#erase-operations).
-- `MSG_CLEAR` cancels a staged restore and commits an empty staged file over
-  `/spiffs/messages.csv` using the same checked backup rotation as other message
-  edits. Other files remain.
+- `MSG_CLEAR` is rejected while a staged restore is active; otherwise it commits
+  an empty staged file as the new `/spiffs/messages.csv` using the same checked
+  copy as other message edits. Other files remain.
 - `FACTORY_RESET` removes `/spiffs/config.json`, `/spiffs/messages.csv`, the
   active/temporary/backup custom-ringtone files, and the message
   restore/backup/temporary files. It then restarts. It does not remove
@@ -358,7 +382,7 @@ Canonical version-3 CSV rows have this form:
   most 256 messages.
 - Using the 640-byte row-buffer limit as a conservative bound, 256 rows occupy
   at most 163840 bytes of payload per file before SPIFFS overhead. The
-  partition is 983040 bytes. Normal edit/restore rotation needs two complete
+  partition is 983040 bytes. Normal edit/restore copy needs two complete
   copies; the host capacity test conservatively reserves three copies plus 25%
   for filesystem overhead and other data.
 
@@ -370,36 +394,49 @@ compacts a legacy oversized store before reading it; the WebUI does not
 truncate a backup to make it fit.
 
 Every append, read/unread, delete, and clear canonicalizes the valid rows into a
-complete staged file and drops invalid physical rows. The original remains in
-place until the staged file is complete and committed. A failed write, close,
-or commit leaves the original file in place; if commit rollback itself fails,
-the backup is preserved for recovery. Invalid outgoing addresses, timestamps,
-read flags, and unterminated text are rejected before modification. Staged
-appends are failure-atomic but rewrite the store on every message, increasing
-SPIFFS write amplification; device wear testing remains necessary.
+complete staged file and drops invalid physical rows. Commit validates the
+staged and current files, removes the old current name, and copies the staged
+bytes into a newly created current. It byte-compares the copy, removes staging,
+and reads current back. A failure before commit leaves the original in place;
+a power loss or write failure after current removal can leave a partial new
+current plus the staged file. The next recovery explicitly resets all message
+names rather than risking alias cleanup or permanently blocking storage.
+Message history can therefore be lost after an interrupted commit; the
+message-only reset preserves configuration and custom ringtones. Invalid
+outgoing addresses, timestamps, read flags, and unterminated text are rejected
+before modification. Every append still rewrites the store, increasing SPIFFS
+write amplification; device wear testing remains necessary.
 
 A store-generation change cancels stale pager popup actions, queued actions,
 and notifications from older generations. The firmware rebuilds the summary and
 index map before publishing a new generation; a summary read, seek, or close
 failure clears the map instead of publishing partial indices. Recovery runs
-before action validation and `MSG_GET`. If recovery restores a backup, it too
-reloads the map before advancing the generation; if that rebuild fails, recovery
-returns an error after invalidating the old generation. Summary validity stays
-latched false until a complete reload succeeds, so later actions and `MSG_GET`
-retry the rebuild instead of using an empty or partial map. Notification dequeue
+before action validation and `MSG_GET`. An explicit message-only reset rebuilds
+the empty map before advancing the generation and aborts the ordinary action
+that discovered the ambiguity; if that rebuild fails, the old generation is
+still invalidated. Every radio/UI/serial mutation attempt also reloads the map
+and advances the generation, even when commit reports failure, because current
+may already have been removed or replaced. Summary validity stays latched false
+until a complete reload succeeds, so later actions and `MSG_GET` retry the
+rebuild instead of using an empty or partial map. Notification dequeue
 and popup publication use the same store lock, with a final generation check after
 ringtones or flashes. These rules prevent a rollover, restore, recovery, or
 message-order change from turning an old message index into an action on a
 different row. WebUI edits also supply the generation
 returned by `MSG_GET`; a stale generation is rejected before the device mutates
-the store.
+the store. Boot holds the store lock through recovery, configuration loading,
+final summary reload, and generation publication so the early diagnostic serial
+task cannot observe an intermediate index map.
 
-Message restore uses the same checked temporary-file commit and backup
-rotation as other edits. Any append, read/unread, delete, clear, or factory
-mutation cancels an active staged restore before changing the current store;
-later restore commands then report that no restore is active. Configuration is
-written before messages during a full WebUI restore. A later message failure
-can therefore leave the new configuration active.
+Message restore uses the same checked new-current copy-and-readback commit as
+other edits. Any append, read/unread, delete, or clear is rejected while a
+restore is active, preserving the staged file instead of cancelling it.
+`MSG_RESTORE_ABORT` explicitly discards message history and resets the four
+message names; 60 seconds of restore inactivity has the same effect when the
+store is next checked. Factory reset remains an intentional separate
+destructive operation. Configuration is written before messages during a full
+WebUI restore. A later message failure can therefore leave the new
+configuration active.
 
 ## ntfy operation
 
@@ -579,17 +616,19 @@ full restore.
 
 | Command | Action |
 |---------|--------|
-| `MSG_GET` | Return every parseable v2/v3 row, reformatted as canonical v3, between `MSGS_BEGIN <generation>` and `MSGS_END <generation>`. The rolling store contains at most 256 valid rows. A missing file returns an empty list after checked recovery. Recovery failure returns `ERR:Message read failed` before the begin marker. Read/format/close failures after the begin marker return the same error followed by the matching end marker so the transport can drain; every error stream must be rejected. |
-| `MSG_CLEAR [generation]` | Cancel a restore and commit an empty staged file over `messages.csv`. Refresh UI summaries and return success only after the commit succeeds. |
+| `MSG_GET` | Return every parseable v2/v3 row, reformatted as canonical v3, between `MSGS_BEGIN <generation>` and `MSGS_END <generation>`. The rolling store contains at most 256 valid rows. A missing file returns an empty list after checked recovery. The command is rejected while a restore is active. Recovery failure returns `ERR:Message read failed` before the begin marker; later commands retry recovery. Read/format/close failures after the begin marker return the same error followed by the matching end marker so the transport can drain; every error stream must be rejected. |
+| `MSG_CLEAR [generation]` | Reject the command while a restore is active; otherwise commit an empty staged file over `messages.csv`. Refresh UI summaries and return success only after the commit succeeds. |
 | `MSG_DELETE <index> [generation]` | Delete the zero-based valid-message index at `index`, matching `MSG_GET`, through a streamed temporary-file rewrite. |
 | `MSG_READ <index> [read-state] [generation]` | Set the zero-based valid-message index read state through a streamed rewrite. The state is optional and defaults to `1`; only `0` (unread) and `1` (read) are accepted. Supply the state when supplying a generation. |
 | `MSG_RESTORE_BEGIN` | Start an empty, active-checked transactional message restore. |
 | `MSG_RESTORE <canonical-v3-row>` | Append one exact canonical version-3 row to the active staged restore, up to 256 rows. |
-| `MSG_RESTORE_END` | Replace the active message store with the staged rows and return the restored count. An active restore is required. |
+| `MSG_RESTORE_END` | Replace the active message store with the staged rows through the checked new-current copy/readback commit and return the restored count. An active restore is required. Failure invalidates the generation and forces recovery on the next storage user. |
+| `MSG_RESTORE_ABORT` | Explicitly discard message history, reset all four message names, rebuild summaries, and advance the generation. Configuration and custom ringtones are not targets of this message-only reset. |
 | `FACTORY_RESET` | Remove configuration, messages, custom-ringtone files, and message restore/backup/temporary files, then restart. |
 
-`MSG_CLEAR` and `FACTORY_RESET` are destructive. `MSG_DELETE` and `MSG_READ`
-use the same valid-message indices as `MSG_GET`; invalid physical CSV rows do
+`MSG_CLEAR`, `MSG_RESTORE_ABORT`, and `FACTORY_RESET` are destructive.
+`MSG_DELETE` and `MSG_READ` use the same valid-message indices as `MSG_GET`;
+invalid physical CSV rows do
 not consume an index. A successful edit canonicalizes the valid rows and drops
 invalid physical rows.
 
@@ -601,19 +640,24 @@ error leaves the store and any active restore unchanged. The begin/end markers
 from one `MSG_GET` carry the same generation. Device message actions must not be
 enabled for a stream without a valid, matching generation pair.
 
-An out-of-range edit returns `ERR:Invalid index` without changing the store. A
-read, write, close, or rename failure returns `ERR:Message operation failed` and
-leaves the original file in place. Success is returned only after the temporary
-file is committed.
+An out-of-range edit returns `ERR:Invalid index` without changing current. A
+read, write, close, copy, cleanup, or readback failure returns an operation
+error. Failure before commit preserves the original; failure after current
+removal can replace or damage it, so every attempt refreshes summaries and
+advances the generation and the next storage user performs checked recovery.
+Success is returned only after the new current passes post-cleanup readback.
 
-Successful `MSG_DELETE`, `MSG_READ`, and `MSG_CLEAR` operations refresh the UI
-summaries and index map before acknowledging success. A clear staging, close, or
-commit failure returns `ERR:Message clear failed` and preserves the original.
+`MSG_DELETE`, `MSG_READ`, and `MSG_CLEAR` refresh the UI summaries and index map
+after every mutation attempt, not only successful ones. A clear staging, close,
+or commit failure returns `ERR:Message clear failed`.
 
 A staged restore can contain at most 256 rows. Any inactive-state, row-limit,
-parse, canonical-format, write, or close error aborts the entire staged restore
-and removes its temporary file. `MSG_RESTORE_END` accepts an empty staged
-restore and commits zero rows.
+parse, canonical-format, write, or close error aborts the active session but
+leaves its staged name for checked recovery instead of removing a possible
+alias. The next storage user performs message-only recovery. `MSG_RESTORE_END`
+accepts an empty staged restore and commits zero rows. Use
+`MSG_RESTORE_ABORT` to discard the staged restore immediately; 60 seconds of
+inactivity also expires it when the store is next checked.
 
 `FACTORY_RESET` is not a whole-chip or NVS erase. Other SPIFFS files remain.
 No current serial command transmits POCSAG or a carrier. `SIM_MSG` only injects

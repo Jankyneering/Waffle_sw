@@ -125,7 +125,8 @@ static char operationNewLine[STORED_MESSAGE_ROW_MAX];
 
 static bool validMessagePaths(const StoredMessageFilePaths *paths) {
     return paths != NULL && paths->currentPath != NULL &&
-           paths->temporaryPath != NULL && paths->backupPath != NULL;
+           paths->temporaryPath != NULL && paths->backupPath != NULL &&
+           paths->restorePath != NULL;
 }
 
 static bool statIfExists(const char *path, struct stat *st, bool *exists) {
@@ -144,22 +145,148 @@ static bool removeIfExists(const char *path) {
     return remove(path) == 0 || errno == ENOENT;
 }
 
-bool recoverStoredMessageRewrite(const StoredMessageFilePaths *paths) {
+// These buffers are shared by the serialized message-store callers. Keeping
+// them static avoids putting file-sized buffers on embedded task stacks.
+static unsigned char fileBufferA[256];
+static unsigned char fileBufferB[256];
+
+static bool readFileFully(const char *path) {
+    FILE *input = fopen(path, "rb");
+    if (input == NULL) return false;
+    bool ok = true;
+    for (;;) {
+        size_t count = fread(fileBufferA, 1, sizeof(fileBufferA), input);
+        if (count < sizeof(fileBufferA)) {
+            if (ferror(input)) ok = false;
+            if (feof(input)) break;
+            if (count == 0) {
+                ok = false;
+                break;
+            }
+        }
+    }
+    if (fclose(input) != 0) ok = false;
+    return ok;
+}
+
+static bool filesEqual(const char *firstPath, const char *secondPath) {
+    FILE *first = fopen(firstPath, "rb");
+    if (first == NULL) return false;
+    FILE *second = fopen(secondPath, "rb");
+    if (second == NULL) {
+        fclose(first);
+        return false;
+    }
+    bool ok = true;
+    for (;;) {
+        size_t firstCount = fread(fileBufferA, 1, sizeof(fileBufferA), first);
+        size_t secondCount = fread(fileBufferB, 1, sizeof(fileBufferB), second);
+        if (firstCount != secondCount ||
+            (firstCount > 0 && memcmp(fileBufferA, fileBufferB, firstCount) != 0)) {
+            ok = false;
+            break;
+        }
+        if (firstCount < sizeof(fileBufferA)) {
+            if (ferror(first) || ferror(second)) ok = false;
+            if (feof(first) && feof(second)) break;
+            if (firstCount == 0 || secondCount == 0) {
+                ok = false;
+                break;
+            }
+        }
+    }
+    if (fclose(first) != 0) ok = false;
+    if (fclose(second) != 0) ok = false;
+    return ok;
+}
+
+static bool copyFileVerified(const char *sourcePath, const char *destinationPath) {
+    FILE *source = fopen(sourcePath, "rb");
+    if (source == NULL) return false;
+    FILE *destination = fopen(destinationPath, "wb");
+    if (destination == NULL) {
+        fclose(source);
+        return false;
+    }
+    bool ok = true;
+    while (ok) {
+        size_t count = fread(fileBufferA, 1, sizeof(fileBufferA), source);
+        if (count > 0 && fwrite(fileBufferA, 1, count, destination) != count) {
+            ok = false;
+            break;
+        }
+        if (count < sizeof(fileBufferA)) {
+            if (ferror(source)) ok = false;
+            if (feof(source)) break;
+            if (count == 0) {
+                ok = false;
+                break;
+            }
+        }
+    }
+    if (fflush(destination) != 0) ok = false;
+    if (fclose(source) != 0) ok = false;
+    if (fclose(destination) != 0) ok = false;
+    return ok && filesEqual(sourcePath, destinationPath);
+}
+
+bool resetStoredMessageStore(const StoredMessageFilePaths *paths) {
+    if (!validMessagePaths(paths)) return false;
+    const char *rotationPaths[] = {
+        paths->restorePath, paths->temporaryPath,
+        paths->backupPath, paths->currentPath
+    };
+    bool ok = true;
+    // Remove every possible alias before creating a replacement current file.
+    // If power is lost here, the next boot repeats the reset rather than
+    // mistaking a partially removed alias for a valid store.
+    for (size_t i = 0; i < sizeof(rotationPaths) / sizeof(rotationPaths[0]); i++) {
+        if (!removeIfExists(rotationPaths[i])) ok = false;
+    }
+    struct stat st;
+    for (size_t i = 0; i < sizeof(rotationPaths) / sizeof(rotationPaths[0]); i++) {
+        bool exists = false;
+        if (!statIfExists(rotationPaths[i], &st, &exists) || exists) ok = false;
+    }
+    if (!ok) return false;
+    FILE *output = fopen(paths->currentPath, "wb");
+    if (output == NULL) return false;
+    if (fflush(output) != 0) ok = false;
+    if (fclose(output) != 0) ok = false;
+    return ok;
+}
+
+static bool recoverStoredMessageFiles(const StoredMessageFilePaths *paths,
+                                      bool allowActiveRestore) {
     if (!validMessagePaths(paths)) return false;
     struct stat st;
     bool hasCurrent = false;
+    bool hasTemporary = false;
     bool hasBackup = false;
+    bool hasRestore = false;
     if (!statIfExists(paths->currentPath, &st, &hasCurrent) ||
-        !statIfExists(paths->backupPath, &st, &hasBackup)) {
+        !statIfExists(paths->temporaryPath, &st, &hasTemporary) ||
+        !statIfExists(paths->backupPath, &st, &hasBackup) ||
+        !statIfExists(paths->restorePath, &st, &hasRestore)) {
         return false;
     }
-    if (!hasCurrent && hasBackup) {
-        // Never create a replacement current file if this restoration fails.
-        if (rename(paths->backupPath, paths->currentPath) != 0) return false;
-    } else if (hasCurrent && hasBackup && !removeIfExists(paths->backupPath)) {
+    // SPIFFS rename can leave two names sharing one object after interrupted
+    // writes. Neither name can be removed safely without object identity, so
+    // probing must never clean up these files. The caller may explicitly reset
+    // the message store instead (discarding message history only).
+    if (hasTemporary || hasBackup || (hasRestore && !allowActiveRestore)) {
         return false;
     }
-    return removeIfExists(paths->temporaryPath);
+    if (!hasCurrent) return true;
+    return readFileFully(paths->currentPath);
+}
+
+bool recoverStoredMessageRewrite(const StoredMessageFilePaths *paths) {
+    return recoverStoredMessageFiles(paths, false);
+}
+
+bool recoverStoredMessageRewriteForRestore(const StoredMessageFilePaths *paths) {
+    return recoverStoredMessageFiles(paths, true);
 }
 
 static bool writeCanonicalMessage(FILE *output, const StoredMessage *message) {
@@ -172,26 +299,46 @@ static bool writeCanonicalMessage(FILE *output, const StoredMessage *message) {
 bool commitStoredMessageStagedFile(const StoredMessageFilePaths *paths,
                                    const char *stagedPath) {
     if (!validMessagePaths(paths) || stagedPath == NULL) return false;
+    const bool isTemporary = strcmp(stagedPath, paths->temporaryPath) == 0;
+    const bool isRestore = strcmp(stagedPath, paths->restorePath) == 0;
+    if (!isTemporary && !isRestore) return false;
+    const char *otherStagedPath = isTemporary ? paths->restorePath
+                                               : paths->temporaryPath;
+
     struct stat st;
-    bool hadOriginal = false;
-    if (!statIfExists(paths->currentPath, &st, &hadOriginal)) return false;
-    if (hadOriginal && rename(paths->currentPath, paths->backupPath) != 0) {
-        removeIfExists(stagedPath);
+    bool hasCurrent = false;
+    bool hasBackup = false;
+    bool hasOtherStaged = false;
+    if (!statIfExists(paths->currentPath, &st, &hasCurrent) ||
+        !statIfExists(paths->backupPath, &st, &hasBackup) ||
+        !statIfExists(otherStagedPath, &st, &hasOtherStaged) ||
+        hasBackup || hasOtherStaged) {
         return false;
     }
-    if (rename(stagedPath, paths->currentPath) != 0) {
-        if (hadOriginal) {
-            if (rename(paths->backupPath, paths->currentPath) != 0) {
-                // Keep both files so a later recovery can retry the rollback.
-                return false;
-            }
-        }
-        removeIfExists(stagedPath);
+    // Validate both names before changing anything. In particular, never
+    // truncate a current header whose data pages have already been deleted.
+    if (!readFileFully(stagedPath) ||
+        (hasCurrent && !readFileFully(paths->currentPath))) {
         return false;
     }
-    // The new current file is committed even if stale-backup cleanup fails.
-    if (hadOriginal) removeIfExists(paths->backupPath);
-    return true;
+
+    // Remove the old current name before opening the destination. The new
+    // current is therefore a new object, not a truncate of a possibly aliased
+    // object. If current and staged were aliases, removing current invalidates
+    // the source and the copy/readback below fails instead of reporting success.
+    if (hasCurrent && !removeIfExists(paths->currentPath)) return false;
+    bool currentExists = true;
+    if (!statIfExists(paths->currentPath, &st, &currentExists) || currentExists) {
+        return false;
+    }
+    if (!copyFileVerified(stagedPath, paths->currentPath)) return false;
+
+    // Cleanup can also expose an alias on filesystems with shared objects.
+    // Read current after staged removal so success always means a readable
+    // committed file, not merely two equal names before cleanup.
+    const bool stagedRemoved = removeIfExists(stagedPath);
+    const bool currentReadable = readFileFully(paths->currentPath);
+    return stagedRemoved && currentReadable;
 }
 
 bool compactStoredMessageStore(const StoredMessageFilePaths *paths) {

@@ -80,10 +80,12 @@ public:
     explicit Fixture(const std::string &directory)
         : current_(directory + "/messages.csv"),
           temporary_(directory + "/messages.temp"),
-          backup_(directory + "/messages.backup") {
+          backup_(directory + "/messages.backup"),
+          restore_(directory + "/messages.restore") {
         paths_.currentPath = current_.c_str();
         paths_.temporaryPath = temporary_.c_str();
         paths_.backupPath = backup_.c_str();
+        paths_.restorePath = restore_.c_str();
         reset();
     }
 
@@ -91,6 +93,7 @@ public:
         remove(current_.c_str());
         remove(temporary_.c_str());
         remove(backup_.c_str());
+        remove(restore_.c_str());
         expect(writeFile(current_, ""), "reset creates an empty store");
     }
 
@@ -98,11 +101,13 @@ public:
     const std::string &current() const { return current_; }
     const std::string &temporary() const { return temporary_; }
     const std::string &backup() const { return backup_; }
+    const std::string &restore() const { return restore_; }
 
 private:
     std::string current_;
     std::string temporary_;
     std::string backup_;
+    std::string restore_;
     StoredMessageFilePaths paths_;
 };
 
@@ -225,27 +230,65 @@ void testFailurePreservesOriginal(Fixture &fixture) {
            "failed read update preserves the original file");
 }
 
-void testRecovery(Fixture &fixture) {
+void testRecoveryRejectsAmbiguityAndExplicitReset(Fixture &fixture) {
     fixture.reset();
     const std::string backupContent = canonicalRow(makeMessage(42));
     expect(writeFile(fixture.backup(), backupContent), "write recovery backup");
     expect(writeFile(fixture.temporary(), "stale"), "write stale temporary file");
     remove(fixture.current().c_str());
-    expect(recoverStoredMessageRewrite(&fixture.paths()), "recovery succeeds");
-    expect(readFile(fixture.current()) == backupContent,
-           "recovery restores a missing current file from backup");
-    expect(!fileExists(fixture.backup()), "recovery consumes restored backup");
-    expect(!fileExists(fixture.temporary()), "recovery removes stale temporary file");
+    expect(!recoverStoredMessageRewrite(&fixture.paths()),
+           "recovery rejects ambiguous rotation files");
+    expect(!fileExists(fixture.current()), "failed recovery does not invent current");
+    expect(readFile(fixture.backup()) == backupContent,
+           "failed recovery preserves the backup for explicit policy");
+    expect(readFile(fixture.temporary()) == "stale",
+           "failed recovery preserves the temporary file");
+    expect(resetStoredMessageStore(&fixture.paths()),
+           "explicit message-store reset succeeds");
+    expect(readFile(fixture.current()).empty(), "reset creates an empty current");
+    expect(!fileExists(fixture.backup()) && !fileExists(fixture.temporary()),
+           "reset removes every rotation name");
 
     const std::string currentContent = canonicalRow(makeMessage(43));
     expect(writeFile(fixture.current(), currentContent), "write current recovery fixture");
     expect(writeFile(fixture.backup(), "stale-backup"), "write stale backup");
     expect(writeFile(fixture.temporary(), "stale-temp"), "write second stale temporary");
-    expect(recoverStoredMessageRewrite(&fixture.paths()), "recovery succeeds");
+    expect(!recoverStoredMessageRewrite(&fixture.paths()),
+           "recovery rejects current plus stale rotation files");
     expect(readFile(fixture.current()) == currentContent,
-           "recovery keeps valid current file");
-    expect(!fileExists(fixture.backup()) && !fileExists(fixture.temporary()),
-           "recovery removes stale rotation files");
+           "read-only recovery keeps current bytes unchanged");
+    expect(resetStoredMessageStore(&fixture.paths()),
+           "second explicit message-store reset succeeds");
+    expect(readFile(fixture.current()).empty() &&
+               !fileExists(fixture.backup()) && !fileExists(fixture.temporary()),
+           "second reset leaves only an empty current");
+}
+
+void testActiveRestoreValidation(Fixture &fixture) {
+    fixture.reset();
+    const std::string currentContent = canonicalRow(makeMessage(44));
+    const std::string restoreContent = canonicalRow(makeMessage(45));
+    expect(writeFile(fixture.current(), currentContent), "write current for restore validation");
+    expect(writeFile(fixture.restore(), restoreContent), "write active restore fixture");
+    expect(!recoverStoredMessageRewrite(&fixture.paths()),
+           "ordinary recovery rejects a stale restore name");
+    expect(recoverStoredMessageRewriteForRestore(&fixture.paths()),
+           "restore commit validation allows the active restore name");
+    expect(readFile(fixture.current()) == currentContent &&
+               readFile(fixture.restore()) == restoreContent,
+           "restore validation does not mutate either file");
+    expect(writeFile(fixture.temporary(), "stale"), "write competing temporary file");
+    expect(!recoverStoredMessageRewriteForRestore(&fixture.paths()),
+           "restore validation still rejects temp/backup ambiguity");
+    expect(readFile(fixture.restore()) == restoreContent,
+           "failed restore validation preserves the staged rows");
+    expect(resetStoredMessageStore(&fixture.paths()),
+           "four-name reset succeeds after restore validation failure");
+    expect(readFile(fixture.current()).empty() &&
+               !fileExists(fixture.temporary()) &&
+               !fileExists(fixture.backup()) &&
+               !fileExists(fixture.restore()),
+           "four-name reset leaves only an empty current");
 }
 
 void testCompaction(Fixture &fixture) {
@@ -330,7 +373,7 @@ void testStagedAppendFailurePreservesOriginal(Fixture &fixture) {
     }
 }
 
-void testRecoveryFailurePreservesBackup(Fixture &fixture) {
+void testRecoveryFailureDoesNotMutateBackup(Fixture &fixture) {
     fixture.reset();
     const std::string backupContent = canonicalRow(makeMessage(42));
     expect(writeFile(fixture.backup(), backupContent), "write backup for failed restore");
@@ -339,7 +382,7 @@ void testRecoveryFailurePreservesBackup(Fixture &fixture) {
     StoredMessageFilePaths failingPaths = fixture.paths();
     failingPaths.currentPath = missingCurrent.c_str();
     expect(!recoverStoredMessageRewrite(&failingPaths),
-           "backup restoration rename failure is reported");
+           "ambiguous backup state is reported without restoration");
     StoredMessage extra = makeMessage(99);
     expect(!appendStoredMessageToFile(&failingPaths, &extra),
            "append aborts after recovery failure");
@@ -374,11 +417,12 @@ int main(int argc, char **argv) {
     testOversizedMigration(fixture);
     testValidIndexReadAndDelete(fixture);
     testFailurePreservesOriginal(fixture);
-    testRecovery(fixture);
+    testRecoveryRejectsAmbiguityAndExplicitReset(fixture);
+    testActiveRestoreValidation(fixture);
     testCompaction(fixture);
     testInvalidOutgoingMessages(fixture);
     testStagedAppendFailurePreservesOriginal(fixture);
-    testRecoveryFailurePreservesBackup(fixture);
+    testRecoveryFailureDoesNotMutateBackup(fixture);
     testMaximumEscapedText(fixture);
     if (failures == 0) std::cout << "All message-store behavior tests passed\n";
     return failures == 0 ? 0 : 1;
