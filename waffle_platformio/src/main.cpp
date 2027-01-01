@@ -115,6 +115,7 @@ static uint32_t messageStoreGeneration = 0;
 static MessageNotification activeNotification;
 static int activePopupPriority = -1;
 static SemaphoreHandle_t messageStoreMutex = NULL;
+static StaticSemaphore_t messageStoreMutexStorage;
 
 class MessageStoreLock {
 public:
@@ -660,6 +661,12 @@ static bool saveCustomRingtones(const CustomRingtone *ringtones);
 static int loadMessageSummaries(int *listedCount = nullptr);
 static void loadRicSummaries();
 static bool recoverMessageRewrite();
+static bool recoverMessageRewriteForRestore();
+static bool recoverMessageStore();
+static bool ensureSpiffsRegistered();
+static bool ensureMessageStoreReady();
+static bool resetMessageStoreFiles();
+static void expireMessageRestoreIfIdle();
 static bool clearStoredMessages();
 
 static void logRicRangeWarning(int index, int address) {
@@ -679,11 +686,13 @@ static void logRicRangeWarning(int index, int address) {
 #define MSG_BACKUP_FILE "/spiffs/messages.backup"
 #define MSG_TEMP_FILE "/spiffs/messages.temp"
 static const StoredMessageFilePaths messageFilePaths = {
-    MSG_FILE, MSG_TEMP_FILE, MSG_BACKUP_FILE
+    MSG_FILE, MSG_TEMP_FILE, MSG_BACKUP_FILE, MSG_RESTORE_FILE
 };
 static volatile bool messageStoreReady = false;
 static bool msgRestoreActive = false;
 static int msgRestoreCount = 0;
+static int64_t msgRestoreLastActivityUs = 0;
+static const int64_t MSG_RESTORE_IDLE_TIMEOUT_US = 60 * 1000000LL;
 static char msgRestoreLine[MSG_LINE_LEN];
 static char msgSerialLine[MSG_LINE_LEN];
 static int msgFileIndices[UI_MSG_LIST_SIZE];
@@ -698,12 +707,13 @@ UIHandler uiHandler(PIN_SDA, PIN_SCL);
 UIHandler uiHandler(MOSI, SCK, LCD_CS, LCD_DC, LCD_RST, LCD_BACKLIGHT);
 #endif
 
-static void cancelMessageRestoreForMutation() {
-    if (!msgRestoreActive) return;
-    msgRestoreActive = false;
-    msgRestoreCount = 0;
-    remove(MSG_RESTORE_FILE);
-    ESP_LOGW(TAG_SPIFFS, "Message restore cancelled by another store mutation");
+static bool cancelMessageRestoreForMutation() {
+    expireMessageRestoreIfIdle();
+    if (!msgRestoreActive) return true;
+    // A staged restore may be the only complete copy. Never remove it to make
+    // room for a competing radio, UI, or serial mutation.
+    ESP_LOGW(TAG_SPIFFS, "Message store mutation blocked while restore is active");
+    return false;
 }
 
 static void noteMessageStoreChanged() {
@@ -712,22 +722,55 @@ static void noteMessageStoreChanged() {
     uiHandler.setMessageStoreGeneration(messageStoreGeneration);
 }
 
-// Recover before validating an action or snapshot generation. If recovery
-// restores the only current file from its backup, publish the rebuilt index map
-// before advancing the generation so no old action can use the new mapping.
+static void expireMessageRestoreIfIdle() {
+    if (!msgRestoreActive) return;
+    const int64_t now = esp_timer_get_time();
+    if (now - msgRestoreLastActivityUs <= MSG_RESTORE_IDLE_TIMEOUT_US) return;
+    ESP_LOGW(TAG_SPIFFS,
+             "Message restore idle timeout; discarding messages only");
+    if (!resetMessageStoreFiles()) messageStoreReady = false;
+    // Even a failed reset may have changed current. Never leave old indices or
+    // generations valid after an expiration attempt.
+    loadMessageSummaries();
+    noteMessageStoreChanged();
+}
+
+// Recovery is deliberately fail-closed inside the library. At the pager
+// policy layer, an ambiguous message history is explicitly discarded so a
+// damaged rotation state cannot permanently lock out new messages. Config and
+// ringtones are separate files and are not touched by this reset.
 static bool recoverMessageStoreForAction() {
     MessageStoreLock lock;
-    struct stat currentStat;
-    struct stat backupStat;
-    const bool hadCurrent = stat(MSG_FILE, &currentStat) == 0;
-    const bool hadBackup = stat(MSG_BACKUP_FILE, &backupStat) == 0;
-    if (!recoverMessageRewrite()) return false;
-    const bool recoveredCurrent = !hadCurrent && hadBackup;
-    if (recoveredCurrent || !messageSummariesValid) {
-        const int loadResult = loadMessageSummaries();
-        // Invalidate actions created while the map was absent or incomplete,
-        // including actions queued during this rebuild attempt.
+    expireMessageRestoreIfIdle();
+    // Ordinary actions never reset an active restore. MSG_RESTORE_END uses a
+    // separate validation path, and explicit abort/timeout performs the reset.
+    if (msgRestoreActive) {
+        ESP_LOGW(TAG_SPIFFS, "Message action blocked while restore is active");
+        return false;
+    }
+    if (!ensureMessageStoreReady()) return false;
+
+    if (!recoverMessageRewrite()) {
+        ESP_LOGW(TAG_SPIFFS,
+                 "Ambiguous message history; resetting messages only (config preserved)");
+        if (!resetMessageStoreFiles()) {
+            messageStoreReady = false;
+            messageSummariesValid = false;
+            loadMessageSummaries();
+            noteMessageStoreChanged();
+            return false;
+        }
+        messageSummariesValid = false;
+        loadMessageSummaries();
+        // Invalidate every UI/serial action that used the old index map. The
+        // current operation aborts; the next operation sees a clean store.
         noteMessageStoreChanged();
+        return false;
+    }
+    if (!messageSummariesValid) {
+        const int loadResult = loadMessageSummaries();
+        noteMessageStoreChanged();
+        if (loadResult < 0) messageStoreReady = false;
         return loadResult >= 0;
     }
     return true;
@@ -747,6 +790,7 @@ esp_vfs_spiffs_conf_t spiffsConfig = {
     .max_files              = 10,
     .format_if_mount_failed = true,
 };
+static bool spiffsRegistered = false;
 
 static void markNetworkStatusPending() {
     MessageStoreLock lock;
@@ -1637,8 +1681,7 @@ static void handleUIActions() {
         int readState = (action == UI_ACTION_MARK_READ) ? 1 : 0;
         int fileIndex = mapMessageFileIndex(msgIndex);
         StoredMessageRewriteResult result = STORED_MESSAGE_REWRITE_INVALID;
-        if (fileIndex >= 0) {
-            cancelMessageRestoreForMutation();
+        if (fileIndex >= 0 && cancelMessageRestoreForMutation()) {
             result = rewriteStoredMessageInFile(
                 &messageFilePaths, fileIndex, false, readState);
             if (result != STORED_MESSAGE_REWRITE_OK) {
@@ -1646,15 +1689,14 @@ static void handleUIActions() {
             }
         }
         loadMessageSummaries();
-        if (result == STORED_MESSAGE_REWRITE_OK) noteMessageStoreChanged();
+        noteMessageStoreChanged();
         break;
     }
 
     case UI_ACTION_DELETE_MSG: {
         int fileIndex = mapMessageFileIndex(msgIndex);
         StoredMessageRewriteResult result = STORED_MESSAGE_REWRITE_INVALID;
-        if (fileIndex >= 0) {
-            cancelMessageRestoreForMutation();
+        if (fileIndex >= 0 && cancelMessageRestoreForMutation()) {
             result = rewriteStoredMessageInFile(
                 &messageFilePaths, fileIndex, true, 0);
             if (result != STORED_MESSAGE_REWRITE_OK) {
@@ -1662,16 +1704,15 @@ static void handleUIActions() {
             }
         }
         loadMessageSummaries();
-        if (result == STORED_MESSAGE_REWRITE_OK) noteMessageStoreChanged();
+        noteMessageStoreChanged();
         break;
     }
 
     case UI_ACTION_ERASE_ALL: {
-        cancelMessageRestoreForMutation();
-        const bool cleared = clearStoredMessages();
+        const bool cleared = cancelMessageRestoreForMutation() && clearStoredMessages();
         if (!cleared) ESP_LOGW(TAG_SPIFFS, "Could not clear stored messages");
         loadMessageSummaries();
-        if (cleared) noteMessageStoreChanged();
+        noteMessageStoreChanged();
         break;
     }
 
@@ -2064,9 +2105,10 @@ static bool processIncomingMessageLocked(int addr, int rssi, const char *incomin
             strncpy(stored.text, incomingMessage, sizeof(stored.text) - 1);
 
             // Store unread, replacing the oldest valid row when all 256 slots
-            // are full. Another mutation cancels any active staged restore.
-            cancelMessageRestoreForMutation();
-            const bool storeOk = recoverMessageStoreForAction() &&
+            // are full. A staged restore blocks competing mutations rather
+            // than being deleted; an unavailable store cannot accept radio data.
+            const bool storeOk = cancelMessageRestoreForMutation() &&
+                recoverMessageStoreForAction() &&
                 appendStoredMessageToFile(&messageFilePaths, &stored);
             if (!storeOk) {
                 ESP_LOGE(TAG_SPIFFS, "Could not store message for RIC=%d", address);
@@ -2088,7 +2130,9 @@ static bool processIncomingMessageLocked(int addr, int rssi, const char *incomin
 
             int listedCount = 0;
             int totalCount = loadMessageSummaries(&listedCount);
-            if (storeOk) noteMessageStoreChanged();
+            // A failed commit may already have replaced current. Always
+            // invalidate old indices/generations after a storage attempt.
+            noteMessageStoreChanged();
 
             // Trigger notifications if enabled for this RIC
             if (rics[i].notify) {
@@ -3232,6 +3276,10 @@ static bool recoverMessageRewrite() {
     return recoverStoredMessageRewrite(&messageFilePaths);
 }
 
+static bool recoverMessageRewriteForRestore() {
+    return recoverStoredMessageRewriteForRestore(&messageFilePaths);
+}
+
 static bool clearStoredMessages() {
     if (!recoverMessageStoreForAction()) return false;
     FILE *output = fopen(MSG_TEMP_FILE, "w");
@@ -3245,15 +3293,92 @@ static bool clearStoredMessages() {
     return commitStoredMessageStagedFile(&messageFilePaths, MSG_TEMP_FILE);
 }
 
+static bool resetMessageStoreFiles() {
+    MessageStoreLock lock;
+    msgRestoreActive = false;
+    msgRestoreCount = 0;
+    msgRestoreLastActivityUs = 0;
+    messageSummariesValid = false;
+    // The library removes restore/temp/backup/current before recreating current.
+    return resetStoredMessageStore(&messageFilePaths);
+}
+
 static bool recoverMessageStore() {
-    if (!recoverMessageRewrite()) return false;
-    if (remove(MSG_RESTORE_FILE) != 0 && errno != ENOENT) return false;
+    MessageStoreLock lock;
+    if (msgRestoreActive) return false;
+    if (!recoverMessageRewrite()) {
+        ESP_LOGW(TAG_SPIFFS,
+                 "Message history is ambiguous; discarding messages only");
+        if (!resetMessageStoreFiles()) return false;
+    }
+    if (compactStoredMessageStore(&messageFilePaths)) return true;
+
+    // A second-pass read/close or compaction failure can also leave a partial
+    // current. Reset once and retry rather than latching storage unavailable.
+    ESP_LOGW(TAG_SPIFFS,
+             "Message compaction failed; resetting messages only and retrying");
+    if (!resetMessageStoreFiles()) return false;
     return compactStoredMessageStore(&messageFilePaths);
+}
+
+static bool ensureSpiffsRegistered() {
+    MessageStoreLock lock;
+    if (spiffsRegistered) return true;
+    const esp_err_t result = esp_vfs_spiffs_register(&spiffsConfig);
+    if (result != ESP_OK) {
+        ESP_LOGW(TAG_SPIFFS, "SPIFFS registration failed: %d", (int)result);
+        return false;
+    }
+    spiffsRegistered = true;
+    return true;
+}
+
+static bool ensureMessageStoreReady() {
+    MessageStoreLock lock;
+    if (messageStoreReady) return true;
+    if (msgRestoreActive || !ensureSpiffsRegistered()) return false;
+    const bool recovered = recoverMessageStore();
+    // Recovery may remove, replace, or compact current on either outcome.
+    // Publish the resulting map before any following command, including an
+    // inactive restore command that only reports an error.
+    messageStoreReady = recovered;
+    messageSummariesValid = false;
+    const int loadResult = loadMessageSummaries();
+    noteMessageStoreChanged();
+    if (!recovered || loadResult < 0) {
+        messageStoreReady = false;
+        return false;
+    }
+    return true;
+}
+
+static bool recoverMessageStoreForRestoreCommit() {
+    MessageStoreLock lock;
+    if (!msgRestoreActive) return false;
+    struct stat restoreStat;
+    if (stat(MSG_RESTORE_FILE, &restoreStat) != 0) return false;
+    // This path is intentionally non-destructive. If validation fails, abort
+    // leaves the staged name for the next ordinary action to reset explicitly.
+    if (!recoverMessageRewriteForRestore()) return false;
+    if (!messageSummariesValid) {
+        const int loadResult = loadMessageSummaries();
+        noteMessageStoreChanged();
+        if (loadResult < 0) messageStoreReady = false;
+        return loadResult >= 0;
+    }
+    return true;
 }
 
 static void abortMessageRestore(const char *error) {
     msgRestoreActive = false;
-    remove(MSG_RESTORE_FILE);
+    msgRestoreCount = 0;
+    msgRestoreLastActivityUs = 0;
+    messageSummariesValid = false;
+    // Force on-demand full recovery before the next storage user. This also
+    // resets any staged name left by an interrupted or rejected restore.
+    messageStoreReady = false;
+    // Leave any staged file for the next explicit message-only recovery reset;
+    // removing one alias can damage another name that shares its SPIFFS object.
     char response[160];
     size_t length = (size_t)snprintf(response, sizeof(response), "ERR:%s\n", error);
     if (length >= sizeof(response)) length = sizeof(response) - 1;
@@ -3578,13 +3703,37 @@ static void serialSendConfig() {
 }
 
 static bool serialHandleMessageRestoreCommand(const char *cmd) {
+    MessageStoreLock lock;
+    expireMessageRestoreIfIdle();
+
+    if (strcmp(cmd, "MSG_RESTORE_ABORT") == 0) {
+        const bool resetOk = ensureSpiffsRegistered() && resetMessageStoreFiles();
+        messageStoreReady = resetOk;
+        // Invalidate indices even if reset only partially completed.
+        loadMessageSummaries();
+        noteMessageStoreChanged();
+        if (resetOk) {
+            serialWrite("OK:MSG_RESTORE_ABORT\n",
+                        sizeof("OK:MSG_RESTORE_ABORT\n") - 1);
+        } else {
+            serialWrite("ERR:Message restore abort failed\n",
+                        sizeof("ERR:Message restore abort failed\n") - 1);
+        }
+        return true;
+    }
     if (strcmp(cmd, "MSG_RESTORE_BEGIN") == 0) {
-        MessageStoreLock lock;
         msgRestoreActive = false;
-        if (!recoverMessageStore()) {
+        const bool recovered = recoverMessageStore();
+        // Boot-style recovery can reset or compact current even when the
+        // following restore cannot start. Publish that state before replying.
+        loadMessageSummaries();
+        noteMessageStoreChanged();
+        if (!recovered) {
+            messageStoreReady = false;
             abortMessageRestore("Message restore recovery failed");
             return true;
         }
+        messageStoreReady = true;
         FILE *f = fopen(MSG_RESTORE_FILE, "w");
         if (f == NULL) {
             abortMessageRestore("Message restore begin failed");
@@ -3595,12 +3744,12 @@ static bool serialHandleMessageRestoreCommand(const char *cmd) {
             return true;
         }
         msgRestoreCount = 0;
+        msgRestoreLastActivityUs = esp_timer_get_time();
         msgRestoreActive = true;
         serialWrite("OK:MSG_RESTORE_BEGIN\n", sizeof("OK:MSG_RESTORE_BEGIN\n") - 1);
         return true;
     }
     if (strncmp(cmd, "MSG_RESTORE ", 12) == 0) {
-        MessageStoreLock lock;
         if (!msgRestoreActive) {
             abortMessageRestore("Message restore not started");
             return true;
@@ -3635,25 +3784,33 @@ static bool serialHandleMessageRestoreCommand(const char *cmd) {
             return true;
         }
         msgRestoreCount++;
+        msgRestoreLastActivityUs = esp_timer_get_time();
         serialWrite("OK:MSG_RESTORE\n", sizeof("OK:MSG_RESTORE\n") - 1);
         return true;
     }
     if (strcmp(cmd, "MSG_RESTORE_END") == 0) {
-        MessageStoreLock lock;
         if (!msgRestoreActive) {
             abortMessageRestore("Message restore not started");
             return true;
         }
-        if (!recoverMessageStoreForAction() ||
-            !commitStoredMessageStagedFile(&messageFilePaths, MSG_RESTORE_FILE)) {
+        msgRestoreLastActivityUs = esp_timer_get_time();
+        const int restoredCount = msgRestoreCount;
+        const bool committed = recoverMessageStoreForRestoreCommit() &&
+            commitStoredMessageStagedFile(&messageFilePaths, MSG_RESTORE_FILE);
+        msgRestoreActive = false;
+        msgRestoreLastActivityUs = 0;
+        // Commit may have removed/replaced current before reporting failure.
+        // Always rebuild and advance before returning either result.
+        loadMessageSummaries();
+        noteMessageStoreChanged();
+        if (!committed) {
+            messageStoreReady = false;
             abortMessageRestore("Message restore commit failed");
             return true;
         }
-        msgRestoreActive = false;
-        loadMessageSummaries();
-        noteMessageStoreChanged();
+        messageStoreReady = true;
         char response[64];
-        int length = snprintf(response, sizeof(response), "OK:MSG_RESTORE_END %d\n", msgRestoreCount);
+        int length = snprintf(response, sizeof(response), "OK:MSG_RESTORE_END %d\n", restoredCount);
         serialWrite(response, length);
         return true;
     }
@@ -3764,9 +3921,12 @@ static MessageGenerationArgument checkMessageGenerationArgument(const char *text
 }
 
 static void serialHandleCommand(const char *cmd) {
-    if (!messageStoreReady &&
-        ((cmd[0] == 'M' && cmd[1] == 'S' && cmd[2] == 'G' && cmd[3] == '_') ||
-         strncmp(cmd, "SIM_MSG", 7) == 0 || strncmp(cmd, "FACTORY_RESET", 13) == 0)) {
+    const bool storageCommand =
+        (cmd[0] == 'M' && cmd[1] == 'S' && cmd[2] == 'G' && cmd[3] == '_') ||
+        strncmp(cmd, "SIM_MSG", 7) == 0 || strncmp(cmd, "FACTORY_RESET", 13) == 0;
+    const bool explicitRestoreAbort = strcmp(cmd, "MSG_RESTORE_ABORT") == 0;
+    if (!messageStoreReady && storageCommand && !explicitRestoreAbort &&
+        !ensureMessageStoreReady()) {
         serialWrite("ERR:Storage not ready\n", sizeof("ERR:Storage not ready\n") - 1);
         return;
     }
@@ -4252,14 +4412,17 @@ static void serialHandleCommand(const char *cmd) {
             }
             return;
         }
-        cancelMessageRestoreForMutation();
-        msgRestoreActive = false;
-        msgRestoreCount = 0;
-        if (!clearStoredMessages()) {
+        if (!cancelMessageRestoreForMutation()) {
+            serialWrite("ERR:Message restore active\n",
+                        sizeof("ERR:Message restore active\n") - 1);
+            return;
+        }
+        const bool cleared = clearStoredMessages();
+        loadMessageSummaries();
+        noteMessageStoreChanged();
+        if (!cleared) {
             serialWrite("ERR:Message clear failed\n", sizeof("ERR:Message clear failed\n") - 1);
         } else {
-            loadMessageSummaries();
-            noteMessageStoreChanged();
             serialWrite("OK:Messages cleared\n", sizeof("OK:Messages cleared\n") - 1);
         }
     } else if (strncmp(cmd, "MSG_DELETE ", 11) == 0) {
@@ -4276,12 +4439,14 @@ static void serialHandleCommand(const char *cmd) {
         if (valid) generationStatus = checkMessageGenerationArgument(end);
         StoredMessageRewriteResult result = STORED_MESSAGE_REWRITE_INVALID;
         if (valid && generationStatus == MESSAGE_GENERATION_ARGUMENT_OK) {
-            cancelMessageRestoreForMutation();
-            result = rewriteStoredMessageInFile(&messageFilePaths, targetIdx, true, 0);
-            if (result == STORED_MESSAGE_REWRITE_OK) {
-                loadMessageSummaries();
-                noteMessageStoreChanged();
+            if (!cancelMessageRestoreForMutation()) {
+                serialWrite("ERR:Message restore active\n",
+                            sizeof("ERR:Message restore active\n") - 1);
+                return;
             }
+            result = rewriteStoredMessageInFile(&messageFilePaths, targetIdx, true, 0);
+            loadMessageSummaries();
+            noteMessageStoreChanged();
         }
         if (generationStatus == MESSAGE_GENERATION_ARGUMENT_STALE) {
             serialWrite("ERR:Stale message index\n", sizeof("ERR:Stale message index\n") - 1);
@@ -4318,13 +4483,15 @@ static void serialHandleCommand(const char *cmd) {
         if (valid) generationStatus = checkMessageGenerationArgument(end);
         StoredMessageRewriteResult result = STORED_MESSAGE_REWRITE_INVALID;
         if (valid && generationStatus == MESSAGE_GENERATION_ARGUMENT_OK) {
-            cancelMessageRestoreForMutation();
+            if (!cancelMessageRestoreForMutation()) {
+                serialWrite("ERR:Message restore active\n",
+                            sizeof("ERR:Message restore active\n") - 1);
+                return;
+            }
             result = rewriteStoredMessageInFile(
                 &messageFilePaths, targetIdx, false, readState);
-            if (result == STORED_MESSAGE_REWRITE_OK) {
-                loadMessageSummaries();
-                noteMessageStoreChanged();
-            }
+            loadMessageSummaries();
+            noteMessageStoreChanged();
         }
         if (generationStatus == MESSAGE_GENERATION_ARGUMENT_STALE) {
             serialWrite("ERR:Stale message index\n", sizeof("ERR:Stale message index\n") - 1);
@@ -4527,9 +4694,11 @@ void vSerialTask(void *pvParameters) {
 void app_main() {
     // Create serial mutex before any task can write to stdout
     serialMutex = xSemaphoreCreateMutex();
-    messageStoreMutex = xSemaphoreCreateRecursiveMutex();
+    messageStoreMutex = xSemaphoreCreateRecursiveMutexStatic(&messageStoreMutexStorage);
     if (messageStoreMutex == NULL) {
         ESP_LOGE(TAG_MAIN, "Failed to create incoming message mutex");
+        esp_restart();
+        return;
     }
     notificationMutex = xSemaphoreCreateMutex();
     if (notificationMutex == NULL) {
@@ -4557,14 +4726,22 @@ void app_main() {
     xTaskCreate(vSerialTask, "SerialTask", 8192, NULL, SerialTaskPriority, NULL);
     ESP_LOGI(TAG_MAIN, "Serial task started early");
 
-    esp_err_t spiffsResult = esp_vfs_spiffs_register(&spiffsConfig);
-    messageStoreReady = spiffsResult == ESP_OK && recoverMessageStore();
-    if (!messageStoreReady) {
-        ESP_LOGE(TAG_SPIFFS, "Message store recovery failed; storage commands are blocked");
+    {
+        // The serial task starts early for diagnostics. Keep storage clients
+        // out until recovery, configuration, the final index map, and its
+        // generation have all been published as one boot state.
+        MessageStoreLock lock;
+        messageStoreReady = ensureSpiffsRegistered() && recoverMessageStore();
+        readConfig();
+        applyTimezone();
+        dumpMessages();
+        loadMessageSummaries();
+        noteMessageStoreChanged();
     }
-    readConfig();
-    applyTimezone();
-    dumpMessages();
+    if (!messageStoreReady) {
+        ESP_LOGE(TAG_SPIFFS,
+                 "Initial message storage recovery failed; later commands will retry");
+    }
 
 #if defined(S3MINI) && defined(ST7567)
     // --- Initialize shared SPI bus for both display (ST7567) and radio ---

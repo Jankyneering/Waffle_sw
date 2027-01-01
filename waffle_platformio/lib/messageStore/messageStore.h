@@ -19,6 +19,7 @@ typedef struct {
     const char *currentPath;
     const char *temporaryPath;
     const char *backupPath;
+    const char *restorePath;
 } StoredMessageFilePaths;
 
 typedef enum {
@@ -27,7 +28,15 @@ typedef enum {
     STORED_MESSAGE_REWRITE_OK = 1,
 } StoredMessageRewriteResult;
 
+// All four names belong to one transaction state. Production callers must
+// serialize these APIs with the pager's store lock and publish UI generations.
+// Ordinary recovery/mutation rejects every staged name; only the explicit
+// restore-commit validator below permits the active restore name.
 bool recoverStoredMessageRewrite(const StoredMessageFilePaths *paths);
+// Validation for MSG_RESTORE_END only: the named active restore is allowed,
+// while current/temp/backup ambiguity still fails without modifying files.
+bool recoverStoredMessageRewriteForRestore(const StoredMessageFilePaths *paths);
+bool resetStoredMessageStore(const StoredMessageFilePaths *paths);
 bool commitStoredMessageStagedFile(const StoredMessageFilePaths *paths,
                                    const char *stagedPath);
 bool compactStoredMessageStore(const StoredMessageFilePaths *paths);
