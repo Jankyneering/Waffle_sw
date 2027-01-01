@@ -5,6 +5,16 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#ifdef ESP_PLATFORM
+#include <esp_log.h>
+#define STORE_LOG_ERROR(...) ESP_LOGE("messageStore", __VA_ARGS__)
+#else
+static void storeLogNoop(const char *format, ...) {
+    (void)format;
+}
+#define STORE_LOG_ERROR(...) storeLogNoop(__VA_ARGS__)
+#endif
+
 static size_t lineTextLength(const char *source, size_t length) {
     if (length > 0 && source[length - 1] == '\n') length--;
     if (length > 0 && source[length - 1] == '\r') length--;
@@ -123,6 +133,40 @@ int formatStoredMessage(char *output, size_t outputSize, const StoredMessage *me
 static char operationLine[STORED_MESSAGE_ROW_MAX];
 static char operationNewLine[STORED_MESSAGE_ROW_MAX];
 
+static void logErrno(const char *operation, const char *path) {
+    int error = errno;
+    STORE_LOG_ERROR("%s failed for %s: errno=%d (%s)",
+                    operation, path, error, strerror(error));
+}
+
+static void logRenameErrno(const char *source, const char *destination) {
+    int error = errno;
+    STORE_LOG_ERROR("rename failed for %s -> %s: errno=%d (%s)",
+                    source, destination, error, strerror(error));
+}
+
+static void logStreamError(const char *operation, const char *path, FILE *stream) {
+    int error = errno;
+    int streamError = ferror(stream);
+    int endOfFile = feof(stream);
+    STORE_LOG_ERROR("%s failed for %s: errno=%d (%s), ferror=%d, feof=%d",
+                    operation, path, error, strerror(error), streamError, endOfFile);
+}
+
+static void checkStream(FILE *stream, const char *path, bool *ok) {
+    if (ferror(stream)) {
+        logStreamError("read", path, stream);
+        *ok = false;
+    }
+}
+
+static void closeStream(FILE *stream, const char *path, bool *ok) {
+    if (fclose(stream) != 0) {
+        logErrno("fclose", path);
+        *ok = false;
+    }
+}
+
 static bool validMessagePaths(const StoredMessageFilePaths *paths) {
     return paths != NULL && paths->currentPath != NULL &&
            paths->temporaryPath != NULL && paths->backupPath != NULL;
@@ -137,11 +181,15 @@ static bool statIfExists(const char *path, struct stat *st, bool *exists) {
         *exists = false;
         return true;
     }
+    logErrno("stat", path);
     return false;
 }
 
 static bool removeIfExists(const char *path) {
-    return remove(path) == 0 || errno == ENOENT;
+    if (remove(path) == 0) return true;
+    if (errno == ENOENT) return true;
+    logErrno("remove", path);
+    return false;
 }
 
 bool recoverStoredMessageRewrite(const StoredMessageFilePaths *paths) {
@@ -155,7 +203,10 @@ bool recoverStoredMessageRewrite(const StoredMessageFilePaths *paths) {
     }
     if (!hasCurrent && hasBackup) {
         // Never create a replacement current file if this restoration fails.
-        if (rename(paths->backupPath, paths->currentPath) != 0) return false;
+        if (rename(paths->backupPath, paths->currentPath) != 0) {
+            logRenameErrno(paths->backupPath, paths->currentPath);
+            return false;
+        }
     } else if (hasCurrent && hasBackup && !removeIfExists(paths->backupPath)) {
         return false;
     }
@@ -176,12 +227,15 @@ bool commitStoredMessageStagedFile(const StoredMessageFilePaths *paths,
     bool hadOriginal = false;
     if (!statIfExists(paths->currentPath, &st, &hadOriginal)) return false;
     if (hadOriginal && rename(paths->currentPath, paths->backupPath) != 0) {
+        logRenameErrno(paths->currentPath, paths->backupPath);
         removeIfExists(stagedPath);
         return false;
     }
     if (rename(stagedPath, paths->currentPath) != 0) {
+        logRenameErrno(stagedPath, paths->currentPath);
         if (hadOriginal) {
             if (rename(paths->backupPath, paths->currentPath) != 0) {
+                logRenameErrno(paths->backupPath, paths->currentPath);
                 // Keep both files so a later recovery can retry the rollback.
                 return false;
             }
@@ -197,24 +251,33 @@ bool commitStoredMessageStagedFile(const StoredMessageFilePaths *paths,
 bool compactStoredMessageStore(const StoredMessageFilePaths *paths) {
     if (!validMessagePaths(paths) || !recoverStoredMessageRewrite(paths)) return false;
     FILE *input = fopen(paths->currentPath, "r");
-    if (input == NULL) return errno == ENOENT;
+    if (input == NULL) {
+        int error = errno;
+        if (error != ENOENT) logErrno("fopen", paths->currentPath);
+        return error == ENOENT;
+    }
 
     StoredMessage parsed;
     int totalCount = 0;
     while (fgets(operationLine, sizeof(operationLine), input)) {
         if (parseStoredMessage(operationLine, &parsed)) totalCount++;
     }
-    bool ok = !ferror(input);
-    if (fclose(input) != 0) ok = false;
+    bool ok = true;
+    checkStream(input, paths->currentPath, &ok);
+    closeStream(input, paths->currentPath, &ok);
     if (!ok) return false;
     if (totalCount <= STORED_MESSAGE_COUNT_MAX) return true;
 
     const int skipCount = totalCount - STORED_MESSAGE_COUNT_MAX;
     input = fopen(paths->currentPath, "r");
-    if (input == NULL) return false;
+    if (input == NULL) {
+        logErrno("fopen", paths->currentPath);
+        return false;
+    }
     FILE *output = fopen(paths->temporaryPath, "w");
     if (output == NULL) {
-        fclose(input);
+        logErrno("fopen", paths->temporaryPath);
+        closeStream(input, paths->currentPath, &ok);
         return false;
     }
 
@@ -223,14 +286,15 @@ bool compactStoredMessageStore(const StoredMessageFilePaths *paths) {
     while (ok && fgets(operationLine, sizeof(operationLine), input)) {
         if (!parseStoredMessage(operationLine, &parsed)) continue;
         if (validIndex >= skipCount && !writeCanonicalMessage(output, &parsed)) {
+            logStreamError("write", paths->temporaryPath, output);
             ok = false;
             break;
         }
         validIndex++;
     }
-    if (ferror(input)) ok = false;
-    if (fclose(input) != 0) ok = false;
-    if (fclose(output) != 0) ok = false;
+    checkStream(input, paths->currentPath, &ok);
+    closeStream(input, paths->currentPath, &ok);
+    closeStream(output, paths->temporaryPath, &ok);
     if (!ok) {
         removeIfExists(paths->temporaryPath);
         return false;
@@ -247,7 +311,10 @@ bool appendStoredMessageToFile(const StoredMessageFilePaths *paths,
     if (!recoverStoredMessageRewrite(paths)) return false;
 
     FILE *input = fopen(paths->currentPath, "r");
-    if (input == NULL && errno != ENOENT) return false;
+    if (input == NULL && errno != ENOENT) {
+        logErrno("fopen", paths->currentPath);
+        return false;
+    }
     StoredMessage parsed;
     int totalCount = 0;
     bool ok = true;
@@ -255,11 +322,14 @@ bool appendStoredMessageToFile(const StoredMessageFilePaths *paths,
         while (fgets(operationLine, sizeof(operationLine), input)) {
             if (parseStoredMessage(operationLine, &parsed)) totalCount++;
         }
-        if (ferror(input)) ok = false;
-        if (ok && fseek(input, 0, SEEK_SET) != 0) ok = false;
+        checkStream(input, paths->currentPath, &ok);
+        if (ok && fseek(input, 0, SEEK_SET) != 0) {
+            logErrno("fseek", paths->currentPath);
+            ok = false;
+        }
     }
     if (!ok) {
-        if (input != NULL) fclose(input);
+        if (input != NULL) closeStream(input, paths->currentPath, &ok);
         return false;
     }
 
@@ -270,7 +340,8 @@ bool appendStoredMessageToFile(const StoredMessageFilePaths *paths,
                               : 0;
     FILE *output = fopen(paths->temporaryPath, "w");
     if (output == NULL) {
-        if (input != NULL) fclose(input);
+        logErrno("fopen", paths->temporaryPath);
+        if (input != NULL) closeStream(input, paths->currentPath, &ok);
         return false;
     }
 
@@ -278,15 +349,19 @@ bool appendStoredMessageToFile(const StoredMessageFilePaths *paths,
     while (ok && input != NULL && fgets(operationLine, sizeof(operationLine), input)) {
         if (!parseStoredMessage(operationLine, &parsed)) continue;
         if (validIndex >= skipCount && !writeCanonicalMessage(output, &parsed)) {
+            logStreamError("write", paths->temporaryPath, output);
             ok = false;
             break;
         }
         validIndex++;
     }
-    if (input != NULL && ferror(input)) ok = false;
-    if (ok && fputs(operationNewLine, output) == EOF) ok = false;
-    if (input != NULL && fclose(input) != 0) ok = false;
-    if (fclose(output) != 0) ok = false;
+    if (input != NULL) checkStream(input, paths->currentPath, &ok);
+    if (ok && fputs(operationNewLine, output) == EOF) {
+        logStreamError("write", paths->temporaryPath, output);
+        ok = false;
+    }
+    if (input != NULL) closeStream(input, paths->currentPath, &ok);
+    closeStream(output, paths->temporaryPath, &ok);
     if (!ok) {
         removeIfExists(paths->temporaryPath);
         return false;
@@ -301,10 +376,15 @@ StoredMessageRewriteResult rewriteStoredMessageInFile(
     if (targetIndex < 0) return STORED_MESSAGE_REWRITE_INVALID;
     if (!recoverStoredMessageRewrite(paths)) return STORED_MESSAGE_REWRITE_ERROR;
     FILE *input = fopen(paths->currentPath, "r");
-    if (input == NULL) return STORED_MESSAGE_REWRITE_ERROR;
+    if (input == NULL) {
+        logErrno("fopen", paths->currentPath);
+        return STORED_MESSAGE_REWRITE_ERROR;
+    }
     FILE *output = fopen(paths->temporaryPath, "w");
     if (output == NULL) {
-        fclose(input);
+        logErrno("fopen", paths->temporaryPath);
+        bool ok = true;
+        closeStream(input, paths->currentPath, &ok);
         return STORED_MESSAGE_REWRITE_ERROR;
     }
 
@@ -323,20 +403,21 @@ StoredMessageRewriteResult rewriteStoredMessageInFile(
             parsed.readFlag = readState ? 1 : 0;
         }
         if (!writeCanonicalMessage(output, &parsed)) {
+            logStreamError("write", paths->temporaryPath, output);
             ok = false;
             break;
         }
         validIndex++;
     }
-    if (ferror(input)) ok = false;
-    if (fclose(input) != 0) ok = false;
-    if (fclose(output) != 0) ok = false;
+    checkStream(input, paths->currentPath, &ok);
+    closeStream(input, paths->currentPath, &ok);
+    closeStream(output, paths->temporaryPath, &ok);
     if (!ok) {
-        remove(paths->temporaryPath);
+        removeIfExists(paths->temporaryPath);
         return STORED_MESSAGE_REWRITE_ERROR;
     }
     if (!targetSeen) {
-        remove(paths->temporaryPath);
+        removeIfExists(paths->temporaryPath);
         return STORED_MESSAGE_REWRITE_INVALID;
     }
     return commitStoredMessageStagedFile(paths, paths->temporaryPath)

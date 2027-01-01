@@ -721,10 +721,16 @@ static bool recoverMessageStoreForAction() {
     struct stat backupStat;
     const bool hadCurrent = stat(MSG_FILE, &currentStat) == 0;
     const bool hadBackup = stat(MSG_BACKUP_FILE, &backupStat) == 0;
-    if (!recoverMessageRewrite()) return false;
+    if (!recoverMessageRewrite()) {
+        ESP_LOGE(TAG_SPIFFS, "Message rotation recovery before action failed");
+        return false;
+    }
     const bool recoveredCurrent = !hadCurrent && hadBackup;
     if (recoveredCurrent || !messageSummariesValid) {
         const int loadResult = loadMessageSummaries();
+        if (loadResult < 0) {
+            ESP_LOGE(TAG_SPIFFS, "Message summary rebuild before action failed");
+        }
         // Invalidate actions created while the map was absent or incomplete,
         // including actions queued during this rebuild attempt.
         noteMessageStoreChanged();
@@ -1493,7 +1499,10 @@ static const char *findRicComment(int address) {
     return "";
 }
 
-static int failMessageSummaryLoad(FILE *file, int *listedCount) {
+static int failMessageSummaryLoad(FILE *file, int *listedCount, const char *operation) {
+    int error = errno;
+    ESP_LOGE(TAG_SPIFFS, "%s failed during message summary load: errno=%d (%s), ferror=%d",
+             operation, error, strerror(error), file != nullptr ? ferror(file) : -1);
     messageSummariesValid = false;
     if (file != nullptr) fclose(file);
     for (int i = 0; i < UI_MSG_LIST_SIZE; i++) msgFileIndices[i] = -1;
@@ -1511,7 +1520,9 @@ static int loadMessageSummaries(int *listedCount) {
 
     FILE *f = fopen("/spiffs/messages.csv", "r");
     if (f == NULL) {
-        if (errno != ENOENT) return failMessageSummaryLoad(nullptr, listedCount);
+        if (errno != ENOENT) {
+            return failMessageSummaryLoad(nullptr, listedCount, "fopen /spiffs/messages.csv");
+        }
         uiHandler.setMessageCount(0);
         uiHandler.setUnreadCount(0);
         uiHandler.setLastMessagePreview(nullptr);
@@ -1526,10 +1537,12 @@ static int loadMessageSummaries(int *listedCount) {
     while (fgets(line, sizeof(line), f)) {
         if (parseStoredMessage(line, &parsed)) totalCount++;
     }
-    if (ferror(f)) return failMessageSummaryLoad(f, listedCount);
+    if (ferror(f)) return failMessageSummaryLoad(f, listedCount, "read /spiffs/messages.csv");
 
     if (totalCount == 0) {
-        if (fclose(f) != 0) return failMessageSummaryLoad(nullptr, listedCount);
+        if (fclose(f) != 0) {
+            return failMessageSummaryLoad(nullptr, listedCount, "fclose /spiffs/messages.csv");
+        }
         uiHandler.setMessageCount(0);
         uiHandler.setUnreadCount(0);
         uiHandler.setLastMessagePreview(nullptr);
@@ -1544,7 +1557,9 @@ static int loadMessageSummaries(int *listedCount) {
     int end = start + UI_MSG_LIST_SIZE;
     if (end > totalCount) end = totalCount;
 
-    if (fseek(f, 0, SEEK_SET) != 0) return failMessageSummaryLoad(f, listedCount);
+    if (fseek(f, 0, SEEK_SET) != 0) {
+        return failMessageSummaryLoad(f, listedCount, "fseek /spiffs/messages.csv");
+    }
     int validIndex = 0;
     int count = 0;
     int unread = 0;
@@ -1567,8 +1582,10 @@ static int loadMessageSummaries(int *listedCount) {
         }
         validIndex++;
     }
-    if (ferror(f)) return failMessageSummaryLoad(f, listedCount);
-    if (fclose(f) != 0) return failMessageSummaryLoad(nullptr, listedCount);
+    if (ferror(f)) return failMessageSummaryLoad(f, listedCount, "read /spiffs/messages.csv");
+    if (fclose(f) != 0) {
+        return failMessageSummaryLoad(nullptr, listedCount, "fclose /spiffs/messages.csv");
+    }
 
     ESP_LOGI(TAG_SPIFFS, "loadMessageSummaries: count=%d unread=%d total=%d newest=%d",
              count, unread, totalCount, MSG_NEWEST_FIRST ? 1 : 0);
@@ -3246,9 +3263,22 @@ static bool clearStoredMessages() {
 }
 
 static bool recoverMessageStore() {
-    if (!recoverMessageRewrite()) return false;
-    if (remove(MSG_RESTORE_FILE) != 0 && errno != ENOENT) return false;
-    return compactStoredMessageStore(&messageFilePaths);
+    if (!recoverMessageRewrite()) {
+        ESP_LOGE(TAG_SPIFFS, "Boot message rotation recovery failed");
+        return false;
+    }
+    if (remove(MSG_RESTORE_FILE) != 0 && errno != ENOENT) {
+        int error = errno;
+        ESP_LOGE(TAG_SPIFFS, "Removing %s failed: errno=%d (%s)",
+                 MSG_RESTORE_FILE, error, strerror(error));
+        return false;
+    }
+    if (!compactStoredMessageStore(&messageFilePaths)) {
+        ESP_LOGE(TAG_SPIFFS, "Boot message store compaction failed");
+        return false;
+    }
+    ESP_LOGI(TAG_SPIFFS, "Message store recovery succeeded");
+    return true;
 }
 
 static void abortMessageRestore(const char *error) {
@@ -4558,9 +4588,15 @@ void app_main() {
     ESP_LOGI(TAG_MAIN, "Serial task started early");
 
     esp_err_t spiffsResult = esp_vfs_spiffs_register(&spiffsConfig);
-    messageStoreReady = spiffsResult == ESP_OK && recoverMessageStore();
-    if (!messageStoreReady) {
-        ESP_LOGE(TAG_SPIFFS, "Message store recovery failed; storage commands are blocked");
+    messageStoreReady = false;
+    if (spiffsResult != ESP_OK) {
+        ESP_LOGE(TAG_SPIFFS, "SPIFFS mount failed: %d; storage commands are blocked",
+                 (int)spiffsResult);
+    } else {
+        messageStoreReady = recoverMessageStore();
+        if (!messageStoreReady) {
+            ESP_LOGE(TAG_SPIFFS, "Message store recovery failed; storage commands are blocked");
+        }
     }
     readConfig();
     applyTimezone();
