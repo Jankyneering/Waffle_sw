@@ -82,7 +82,7 @@
         th { color: #ffd700; font-weight: 600; }
         td input { margin: 0; padding: 4px 8px; font-size: 0.85em; }
         .table-scroll { overflow-x: auto; }
-        .ric-table { min-width: 1180px; }
+        .ric-table { min-width: 1380px; }
         .ric-table select { margin: 0; padding: 4px 6px; font-size: 0.85em; }
         .ric-table .ric-vibration { min-width: 190px; }
         .ric-table .ric-ringtone { min-width: 230px; }
@@ -691,13 +691,13 @@
                     <div class="table-scroll">
                         <table class="ric-table">
                             <thead>
-                                <tr><th>#</th><th>Address</th><th>On</th><th>Notify</th><th>Vib</th><th>Buzz</th><th>Flash</th><th>Comment</th><th>Priority</th><th>Ringtone</th></tr>
+                                <tr><th>#</th><th>Address</th><th>On</th><th>Notify</th><th>Vib</th><th>Buzz</th><th>Flash</th><th>Comment</th><th>Priority</th><th>Ringtone</th><th>Vibration pattern</th></tr>
                             </thead>
                             <tbody id="addressTable"></tbody>
                         </table>
                     </div>
                     <label id="ricRangeWarning" style="display:none; margin-top:8px; color:#ffb020;"></label>
-                    <label style="margin-top:8px">On=store messages · Notify=popup alert · Vib/Buzz/Flash=notification methods (active when Notify is on). Priority is 0–5, with 5 highest; a strictly higher-priority message replaces the current popup. Use ▶ to preview each RIC's ringtone or vibration pattern.</label>
+                    <label style="margin-top:8px">On=store messages · Notify=popup alert · Vib/Buzz/Flash=notification methods (active when Notify is on). Priority is 0–5, with 5 highest; a strictly higher-priority message replaces the current popup. Use ▶ to preview each RIC's ringtone or the Vibration pattern column's low-frequency rumble.</label>
                     <div id="ricPreviewStatus" role="status" style="color:#888;font-size:0.8em;margin-top:6px;"></div>
                 </details>
 
@@ -741,7 +741,7 @@
                     <label style="display:block;margin-top:10px;font-size:0.8em;color:#666;">
                         Click Write to Device in Actions below to save RIC assignments and this shared library.
                         Every ringtone is frequency-driven through PWM and requires a passive piezo buzzer on the BUZZER pin: presets 0–4 use fixed-frequency rhythms, preset 5 plays three rising frequency sweeps, and slots 6–15 play these shared custom melodies. Blank custom slots are silent.
-                        Browser previews use Web Audio and, when available, the browser vibration API. MIDI import converts a monophonic melody to the same bounded notes format; chords are flattened in time order.
+                        Browser ringtone previews use Web Audio. Vibration previews play a low-frequency sawtooth rumble and, when available, also use the browser vibration API. MIDI import converts a monophonic melody to the same bounded notes format; chords are flattened in time order.
                     </label>
                 </details>
 
@@ -1991,13 +1991,7 @@
                     <td><input type="number" id="addr_${i}_a" value="-1" min="-1" max="${POCSAG_MAX_RIC}" style="width:80px" aria-label="Slot ${i} address"></td>
                     <td><input type="checkbox" id="addr_${i}_en" aria-label="Slot ${i} store messages"></td>
                     <td><input type="checkbox" id="addr_${i}_no" aria-label="Slot ${i} notifications"></td>
-                    <td class="ric-vibration">
-                        <div class="ric-vib-controls">
-                            <input type="checkbox" id="addr_${i}_vi" aria-label="Slot ${i} vibration enabled">
-                            <select id="addr_${i}_vb" aria-label="Slot ${i} vibration pattern">${vibrationOptionsHtml()}</select>
-                        </div>
-                        <button type="button" class="ric-preview" id="addr_${i}_vb_preview" title="Preview slot ${i} vibration pattern" aria-label="Preview slot ${i} vibration pattern">▶</button>
-                    </td>
+                    <td><input type="checkbox" id="addr_${i}_vi" aria-label="Slot ${i} vibration enabled"></td>
                     <td><input type="checkbox" id="addr_${i}_bu" aria-label="Slot ${i} buzzer"></td>
                     <td><input type="checkbox" id="addr_${i}_fl" aria-label="Slot ${i} flash"></td>
                     <td><input type="text" id="addr_${i}_c" maxlength="31" placeholder="Comment" aria-label="Slot ${i} comment"></td>
@@ -2005,6 +1999,12 @@
                     <td class="ric-ringtone">
                         <select id="addr_${i}_rt" aria-label="Slot ${i} ringtone">${ringtoneOptionsHtml()}</select>
                         <button type="button" class="ric-preview" id="addr_${i}_rt_preview" title="Preview slot ${i} ringtone" aria-label="Preview slot ${i} ringtone">▶</button>
+                    </td>
+                    <td class="ric-vibration">
+                        <div class="ric-vib-controls">
+                            <select id="addr_${i}_vb" aria-label="Slot ${i} vibration pattern">${vibrationOptionsHtml()}</select>
+                        </div>
+                        <button type="button" class="ric-preview" id="addr_${i}_vb_preview" title="Preview slot ${i} vibration pattern" aria-label="Preview slot ${i} vibration pattern">▶</button>
                     </td>
                 `;
                 tbody.appendChild(tr);
@@ -2372,6 +2372,19 @@
             oscillator.stop(start + durationMs / 1000);
         }
 
+        function scheduleVibrationRumble(context, start, durationMs) {
+            const oscillator = context.createOscillator();
+            const gain = context.createGain();
+            oscillator.type = 'sawtooth';
+            oscillator.frequency.value = 70;
+            gain.gain.setValueAtTime(0.16, start);
+            gain.gain.setValueAtTime(0, start + durationMs / 1000);
+            oscillator.connect(gain);
+            gain.connect(context.destination);
+            oscillator.start(start);
+            oscillator.stop(start + durationMs / 1000);
+        }
+
         async function previewNotificationMelody(notes, status = $('notificationPreviewStatus')) {
             try {
                 const normalized = normalizeNotificationMelody(notes);
@@ -2449,8 +2462,22 @@
             } else {
                 const vibrationPattern = [];
                 for (const [onMs, offMs] of pattern) vibrationPattern.push(onMs, offMs);
-                if (navigator.vibrate) navigator.vibrate(vibrationPattern);
-                status.textContent = `Vibration: ${vibrationPattern.join(' / ')} ms`;
+                try {
+                    if (navigator.vibrate) navigator.vibrate(vibrationPattern);
+                } catch (error) {
+                    console.warn('Browser vibration preview failed; continuing with audio', error);
+                }
+                try {
+                    const context = await notificationAudio();
+                    let cursor = context.currentTime + 0.03;
+                    for (const [onMs, offMs] of pattern) {
+                        if (onMs > 0) scheduleVibrationRumble(context, cursor, onMs);
+                        cursor += (onMs + offMs) / 1000;
+                    }
+                    status.textContent = 'Vibration rumble preview playing';
+                } catch (error) {
+                    status.textContent = error.message;
+                }
             }
         }
 
