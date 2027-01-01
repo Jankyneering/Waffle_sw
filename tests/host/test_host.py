@@ -308,7 +308,10 @@ class WebUiTests(unittest.TestCase):
     def test_ric_patterns_are_edited_in_the_address_table(self):
         self.assertIn("<summary>🎵 Ringtone editor</summary>", self.html)
         self.assertNotIn("RIC notification editor", self.html)
-        self.assertIn("<th>Comment</th><th>Priority</th><th>Ringtone</th>", self.html)
+        self.assertIn(
+            "<th>Comment</th><th>Priority</th><th>Ringtone</th><th>Vibration pattern</th>",
+            self.html,
+        )
         for element_id in (
             "notificationRic",
             "notificationRicLabel",
@@ -327,10 +330,24 @@ class WebUiTests(unittest.TestCase):
             self.assertNotIn(f'type="hidden" id="addr_${{i}}_{control}"', build)
         self.assertIn("previewRicNotificationPattern(i, true)", build)
         self.assertIn("previewRicNotificationPattern(i, false)", build)
+        self.assertLess(build.index('id="addr_${i}_vi"'), build.index('id="addr_${i}_bu"'))
+        self.assertLess(build.index('id="addr_${i}_rt"'), build.index('id="addr_${i}_vb"'))
         refresh = self.html.split("function refreshRingtoneOptions() {", 1)[1].split(
             "function setNotificationNotesStatus", 1
         )[0]
         self.assertIn("selects.push($(`addr_${i}_rt`))", refresh)
+        preview = self.html.split(
+            "async function previewRicNotificationPattern(slot, ringtone) {", 1
+        )[1].split("function readMidiVariableLength", 1)[0]
+        self.assertIn("scheduleVibrationRumble(context, cursor, onMs)", preview)
+        self.assertIn("Browser vibration preview failed; continuing with audio", preview)
+        self.assertIn("Vibration rumble preview playing", preview)
+        self.assertNotIn("Vibration: ${vibrationPattern.join(' / ')} ms", preview)
+        rumble = self.html.split("function scheduleVibrationRumble", 1)[1].split(
+            "async function previewNotificationMelody", 1
+        )[0]
+        self.assertIn("oscillator.type = 'sawtooth'", rumble)
+        self.assertIn("oscillator.frequency.value = 70", rumble)
         self.assertEqual(self.html.count('id="ricPreviewStatus"'), 1)
         self.assertEqual(self.html.count('id="notificationPreviewStatus"'), 1)
         self.assertNotIn("refreshNotificationEditor", self.html)
