@@ -147,7 +147,7 @@ class MessageStoreIntegrationTests(unittest.TestCase):
         )
         self.assertIn("if (ferror(f)) return failMessageSummaryLoad", main)
         self.assertIn("if (fseek(f, 0, SEEK_SET) != 0)", main)
-        self.assertIn("if (fclose(f) != 0) return failMessageSummaryLoad", main)
+        self.assertIn("fclose /spiffs/messages.csv", main)
         send = main.split("static void serialSendStoredMessages()", 1)[1].split(
             "static bool trailingSpacesOnly", 1
         )[0]
@@ -155,6 +155,32 @@ class MessageStoreIntegrationTests(unittest.TestCase):
             send.index("recoverMessageStoreForAction()"),
             send.index('serialWriteMessageStoreMarker("MSGS_BEGIN")'),
         )
+
+    def test_storage_failures_include_operation_path_and_errno_diagnostics(self):
+        source = (LIB_DIR / "messageStore.cpp").read_text()
+        main = MAIN.read_text()
+        for diagnostic in (
+            'logErrno("stat", path)',
+            'logErrno("remove", path)',
+            "logRenameErrno(paths->backupPath, paths->currentPath)",
+            'logErrno("fopen", paths->currentPath)',
+            'logErrno("fopen", paths->temporaryPath)',
+            'logErrno("fseek", paths->currentPath)',
+            'logStreamError("write", paths->temporaryPath, output)',
+            "checkStream(input, paths->currentPath, &ok)",
+            "closeStream(output, paths->temporaryPath, &ok)",
+            "errno=%d (%s), ferror=%d, feof=%d",
+        ):
+            self.assertIn(diagnostic, source)
+        for diagnostic in (
+            "SPIFFS mount failed: %d; storage commands are blocked",
+            "Boot message rotation recovery failed",
+            "Boot message store compaction failed",
+            "Message rotation recovery before action failed",
+            "Message summary rebuild before action failed",
+            "failed during message summary load: errno=%d (%s), ferror=%d",
+        ):
+            self.assertIn(diagnostic, main)
 
     def test_summary_validity_latch_retries_failed_rebuild(self):
         main = MAIN.read_text()

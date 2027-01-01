@@ -68,6 +68,11 @@ The firmware uses these mount settings:
 | `/spiffs/dapnet_last.txt` | One newline-terminated decimal Unix timestamp. It records the newest fetched DAPNET timestamp. | Direct truncate-and-write after the timestamp advances. |
 | `/spiffs/ntfy_last.txt` | Three newline-terminated text lines: configuration hash, last message ID, and timestamp baseline. | Direct truncate-and-write when the polling state changes. |
 
+Message-store failures log the failing operation and path with `errno`; stream
+failures also include `ferror` and `feof`. Boot logging distinguishes mount,
+rotation recovery, and compaction failures so hardware errors can be diagnosed
+without erasing the store.
+
 `saveConfig()` does not write `CUSTOM_RINGTONES` into `config.json`. The custom
 melodies have their own file. `CONFIG_GET` and WebUI configuration backups add
 `CUSTOM_RINGTONES` to the returned configuration object from
